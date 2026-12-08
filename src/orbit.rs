@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 
 pub const C: f64 = 299_792_458.0;
 const MU: f64 = 3.986004418e14;
-const EARTH_RATE: f64 = 7.2921151467e-5;
+pub(crate) const EARTH_RATE: f64 = 7.2921151467e-5;
 pub type Vec3 = [f64; 3];
 
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
@@ -39,7 +39,7 @@ pub fn site_ecef(site: &Site) -> (Vec3, Vec3) {
     )
 }
 
-fn rotate_z(v: Vec3, theta: f64) -> Vec3 {
+pub(crate) fn rotate_z(v: Vec3, theta: f64) -> Vec3 {
     let (s, c) = theta.sin_cos();
     [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]]
 }

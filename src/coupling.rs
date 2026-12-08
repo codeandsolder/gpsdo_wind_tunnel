@@ -1,0 +1,230 @@
+//! Reusable reduced-order perturbation ports. One physical source can feed
+//! multiple transfer functions, preserving the resulting correlation.
+use crate::noise::{Ou, normal};
+use crate::plant::PlantSample;
+use serde::{Deserialize, Serialize};
+use std::f64::consts::TAU;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Input {
+    External,
+    AmbientC,
+    OvenC,
+    CrystalC,
+    HeaterW,
+    Command,
+    SupplyV,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    AmbientK,
+    SensorK,
+    HeaterW,
+    SupplyV,
+    OscillatorFrequency,
+    ActuatorFrequency,
+    ReceiverDelayS,
+    OutputDelayS,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pole {
+    pub gain: f64,
+    pub tau_s: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transfer {
+    pub target: Target,
+    pub direct_gain: f64,
+    #[serde(default)]
+    pub poles: Vec<Pole>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TracePoint {
+    pub time_s: f64,
+    pub value: f64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Coupling {
+    pub name: String,
+    pub input: Input,
+    /// Reference input subtracted from the physical source.
+    pub reference: f64,
+    pub bias: f64,
+    pub sine_amplitude: f64,
+    pub sine_period_s: f64,
+    pub ou_sigma: f64,
+    pub ou_tau_s: f64,
+    /// Per-sample sigma; use OU or an explicitly bandwidth-limited trace for
+    /// step-invariant colored noise.
+    pub sample_sigma: f64,
+    pub trace: Vec<TracePoint>,
+    pub outputs: Vec<Transfer>,
+}
+impl Default for Coupling {
+    fn default() -> Self {
+        Self {
+            name: "disturbance".into(),
+            input: Input::External,
+            reference: 0.0,
+            bias: 0.0,
+            sine_amplitude: 0.0,
+            sine_period_s: 86400.0,
+            ou_sigma: 0.0,
+            ou_tau_s: 60.0,
+            sample_sigma: 0.0,
+            trace: vec![],
+            outputs: vec![],
+        }
+    }
+}
+pub fn validate(couplings: &[Coupling]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    if couplings.len() > 256 {
+        return Err("too many coupling sources".into());
+    }
+    for c in couplings {
+        if c.name.is_empty()
+            || !names.insert(&c.name)
+            || c.sine_period_s <= 0.0
+            || c.ou_tau_s <= 0.0
+            || c.ou_sigma < 0.0
+            || c.sample_sigma < 0.0
+            || c.outputs.len() > 64
+            || c.trace.windows(2).any(|p| p[0].time_s >= p[1].time_s)
+            || c.outputs
+                .iter()
+                .any(|o| o.poles.len() > 64 || o.poles.iter().any(|p| p.tau_s <= 0.0))
+        {
+            return Err(format!("invalid coupling {}", c.name));
+        }
+    }
+    Ok(())
+}
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Effects {
+    pub ambient_k: f64,
+    pub sensor_k: f64,
+    pub heater_w: f64,
+    pub supply_v: f64,
+    pub oscillator_frequency: f64,
+    pub actuator_frequency: f64,
+    pub receiver_delay_s: f64,
+    pub output_delay_s: f64,
+}
+impl Effects {
+    fn add(&mut self, target: Target, value: f64) {
+        *match target {
+            Target::AmbientK => &mut self.ambient_k,
+            Target::SensorK => &mut self.sensor_k,
+            Target::HeaterW => &mut self.heater_w,
+            Target::SupplyV => &mut self.supply_v,
+            Target::OscillatorFrequency => &mut self.oscillator_frequency,
+            Target::ActuatorFrequency => &mut self.actuator_frequency,
+            Target::ReceiverDelayS => &mut self.receiver_delay_s,
+            Target::OutputDelayS => &mut self.output_delay_s,
+        } += value;
+    }
+}
+struct SourceState {
+    noise: Ou,
+    outputs: Vec<Vec<Option<f64>>>,
+}
+pub struct Couplings<'a> {
+    cfg: &'a [Coupling],
+    state: Vec<SourceState>,
+    seed: u64,
+}
+fn trace_value(trace: &[TracePoint], t: f64) -> f64 {
+    let upper = trace.partition_point(|p| p.time_s < t);
+    if upper == 0 {
+        return trace.first().map_or(0.0, |p| p.value);
+    }
+    let a = trace[upper - 1];
+    let Some(b) = trace.get(upper) else {
+        return a.value;
+    };
+    a.value + (b.value - a.value) * (t - a.time_s) / (b.time_s - a.time_s)
+}
+impl<'a> Couplings<'a> {
+    pub fn new(cfg: &'a [Coupling], seed: u64) -> Self {
+        Self {
+            cfg,
+            seed,
+            state: cfg
+                .iter()
+                .map(|c| SourceState {
+                    noise: Ou::default(),
+                    outputs: c
+                        .outputs
+                        .iter()
+                        .map(|o| vec![None; o.poles.len()])
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+    /// Evaluate internal sources from the previous plant sample (causal explicit
+    /// coupling); external traces are linearly interpolated in simulation time.
+    /// Each real pole follows its exact zero-order-hold update. Frequency and
+    /// delay outputs are sampled at the plant step; reduce the step for fast ports.
+    pub fn advance(
+        &mut self,
+        plant: PlantSample,
+        command: f64,
+        time_s: f64,
+        dt: f64,
+        sample: u64,
+    ) -> Effects {
+        let mut effects = Effects::default();
+        for (i, (c, state)) in self.cfg.iter().zip(&mut self.state).enumerate() {
+            let input = match c.input {
+                Input::External => 0.0,
+                Input::AmbientC => plant.ambient_c,
+                Input::OvenC => plant.oven_c,
+                Input::CrystalC => plant.crystal_c,
+                Input::HeaterW => plant.heater_w,
+                Input::Command => command,
+                Input::SupplyV => plant.supply_v,
+            } - c.reference
+                + c.bias
+                + trace_value(&c.trace, time_s)
+                + c.sine_amplitude * (TAU * time_s / c.sine_period_s).sin()
+                + state.noise.advance(
+                    c.ou_sigma,
+                    c.ou_tau_s,
+                    dt,
+                    normal(self.seed, 200, i as u64, sample),
+                )
+                + c.sample_sigma * normal(self.seed, 201, i as u64, sample);
+            for (output, states) in c.outputs.iter().zip(&mut state.outputs) {
+                let mut value = output.direct_gain * input;
+                for (pole, stored) in output.poles.iter().zip(states) {
+                    let target = pole.gain * input;
+                    let previous = stored.unwrap_or(target);
+                    let decay = -(-dt / pole.tau_s).exp_m1();
+                    let next = previous + decay * (target - previous);
+                    *stored = Some(next);
+                    // Use the interval mean for frequency-like injected effects;
+                    // sampled delay and temperature use the end value.
+                    value += if dt > 0.0
+                        && matches!(
+                            output.target,
+                            Target::OscillatorFrequency | Target::ActuatorFrequency
+                        ) {
+                        target + (previous - target) * pole.tau_s / dt * decay
+                    } else {
+                        next
+                    };
+                }
+                effects.add(output.target, value);
+            }
+        }
+        effects
+    }
+}

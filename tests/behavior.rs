@@ -288,3 +288,129 @@ fn frequency_response_has_expected_low_frequency_rejection() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{EphemerisPoint, interpolate};
+    let mut points: Vec<_> = (0..12)
+        .map(|i| {
+            let t = f64::from(i) * 30.0;
+            EphemerisPoint {
+                time_s: t,
+                position_m: [26e6 + t * t * 0.02, 1000.0 * t, 3.0 * t],
+                clock_s: 1e-6 + t * 1e-10,
+                break_before: false,
+            }
+        })
+        .collect();
+    let t = 143.5;
+    let s = interpolate(&points, t, 60.0).ok_or("missing")?;
+    assert!((s.position_m[0] - (26e6 + t * t * 0.02)).abs() < 1e-7);
+    assert!((s.position_m[1] - 1000.0 * t).abs() < 1e-7);
+    assert!((s.clock_s - (1e-6 + t * 1e-10)).abs() < 1e-18);
+    points[5].break_before = true;
+    assert!(interpolate(&points, t, 60.0).is_none());
+    assert!(interpolate(&points, -1.0, 60.0).is_none());
+    assert!(interpolate(&points, 400.0, 60.0).is_none());
+    Ok(())
+}
+
+#[test]
+fn sp3_import_handles_epoch_alignment_and_units() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::import_sp3;
+    let header = |day: i32| {
+        format!(
+            "{:<46}IGS20 FIT TEST\n## 2448 0.00000000 900.00000000 0 0\n%c G  cc GPS ccc cccc\n",
+            format!("#dP2026 12 {day:02} 00 00 00.00000000")
+        )
+    };
+    let record =
+        |x: f64, clock: f64| format!("PG01{x:14.6}{:14.6}{:14.6}{clock:14.6}\n", 10000.0, 20000.0);
+    let truth = format!(
+        "{}*  2026 12 07 23 45 00.00000000\n{}*  2026 12 08 00 00 00.00000000\n{}*  2026 12 08 00 15 00.00000000\n{}EOF\n",
+        header(7),
+        record(10000.0, 1.0),
+        record(10001.0, 2.0),
+        record(10002.0, 3.0)
+    );
+    let model = format!(
+        "{}*  2026 12 08 00 00 00.00000000\n{}*  2026 12 08 00 15 00.00000000\n{}EOF\n",
+        header(8),
+        record(10001.1, 2.1),
+        record(10002.1, 3.1)
+    );
+    let sky = import_sp3(&truth, Some(&model))?;
+    assert_eq!(sky.tracks.len(), 1);
+    let t = &sky.tracks[0];
+    assert!((t.model[0].time_s - 900.0).abs() < 1e-9);
+    assert!((t.truth[0].position_m[0] - 10e6).abs() < 1e-9);
+    assert!((t.truth[1].clock_s - 2e-6).abs() < 1e-18);
+    assert!(import_sp3(&truth.replace(" GPS ", " UTC "), None).is_err());
+    Ok(())
+}
+
+#[test]
+fn physical_disturbance_couples_to_multiple_ports_without_truth_leak() -> Result<(), String> {
+    use gpsdo_wind_tunnel::coupling::{Coupling, Pole, Target, TracePoint, Transfer};
+    let mut cfg = no_noise();
+    cfg.duration_s = 1000.0;
+    cfg.warmup_s = 0.0;
+    cfg.controller.mode = ControlMode::FreeRunning;
+    cfg.oscillator.initial_fractional_frequency = 0.0;
+    cfg.couplings = vec![Coupling {
+        name: "load step".into(),
+        trace: vec![
+            TracePoint {
+                time_s: 0.0,
+                value: 0.0,
+            },
+            TracePoint {
+                time_s: 100.0,
+                value: 0.0,
+            },
+            TracePoint {
+                time_s: 101.0,
+                value: 1.0,
+            },
+        ],
+        outputs: vec![
+            Transfer {
+                target: Target::OscillatorFrequency,
+                direct_gain: 1e-9,
+                poles: vec![],
+            },
+            Transfer {
+                target: Target::OutputDelayS,
+                direct_gain: 0.0,
+                poles: vec![Pole {
+                    gain: 1e-8,
+                    tau_s: 20.0,
+                }],
+            },
+            Transfer {
+                target: Target::ReceiverDelayS,
+                direct_gain: 2e-9,
+                poles: vec![],
+            },
+        ],
+        ..Coupling::default()
+    }];
+    let rows = run(&cfg)?;
+    let end = rows.last().ok_or("missing rows")?;
+    assert!((end.core_phase_s - 900e-9).abs() < 1e-16);
+    assert!((end.phase_s - end.core_phase_s - 1e-8).abs() < 1e-16);
+    assert!((end.receiver_delay_s - 2e-9).abs() < 1e-16);
+    assert!((rows[101].output_delay_s - 1e-8 * (1.0 - (-1.0_f64 / 20.0).exp())).abs() < 1e-18);
+    assert!((end.fix_phase_s.ok_or("no fix")? - end.core_phase_s - 2e-9).abs() < 2e-10);
+    Ok(())
+}
+
+#[test]
+fn reference_acquisition_fails_when_oscillator_is_outside_search() -> Result<(), String> {
+    let mut cfg = no_noise();
+    cfg.rx.acquisition_search_hz = 1.0;
+    cfg.controller.mode = ControlMode::FreeRunning;
+    let rows = run(&cfg)?;
+    assert!(rows.iter().all(|r| r.fix_phase_s.is_none()));
+    Ok(())
+}

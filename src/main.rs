@@ -25,13 +25,13 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     let mut w = BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         w,
-        "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage"
+        "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage,core_phase_s,core_fractional_frequency,output_delay_s,receiver_delay_s,supply_v"
     )?;
     let opt = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
     for r in rows {
         writeln!(
             w,
-            "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e}",
             r.time_s,
             r.phase_s,
             r.fractional_frequency,
@@ -48,14 +48,19 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
             opt(r.fix_age_s),
             r.satellites,
             r.receiver_epoch,
-            r.outage
+            r.outage,
+            r.core_phase_s,
+            r.core_fractional_frequency,
+            r.output_delay_s,
+            r.receiver_delay_s,
+            r.supply_v
         )?;
     }
     w.flush()?;
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -65,6 +70,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         [cmd] if cmd == "default-study" => {
             println!("{}", serde_json::to_string_pretty(&Study::default())?)
+        }
+        [cmd, truth, out] if cmd == "import-sp3" => {
+            import(truth, None, out)?;
+        }
+        [cmd, truth, model, out] if cmd == "import-sp3" => {
+            import(truth, Some(model), out)?;
         }
         [cmd, path, out] if cmd == "run" => {
             let cfg: Scenario = read(path)?;
@@ -144,4 +155,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err(usage().into()),
     }
     Ok(())
+}
+
+fn import(
+    truth: &str,
+    model: Option<&String>,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let truth = std::fs::read_to_string(truth)?;
+    let model = model.map(std::fs::read_to_string).transpose()?;
+    let recorded = gpsdo_wind_tunnel::ephemeris::import_sp3(&truth, model.as_deref())?;
+    let mut cfg = Scenario::default();
+    let end = recorded
+        .tracks
+        .iter()
+        .flat_map(|t| t.truth.last().into_iter().chain(t.model.last()))
+        .map(|p| p.time_s)
+        .fold(f64::INFINITY, f64::min);
+    let start = recorded
+        .tracks
+        .iter()
+        .flat_map(|t| t.truth.first().into_iter().chain(t.model.first()))
+        .map(|p| p.time_s)
+        .fold(0.0_f64, f64::max)
+        + 1.0;
+    cfg.duration_s = (end - start).floor().min(86400.0);
+    cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
+    cfg.sky.recorded = recorded;
+    cfg.sky.recorded.start_offset_s = start;
+    // Recorded truth and model already contain orbit/clock discrepancies;
+    // explicit stochastic overlays can be added in the scenario.
+    cfg.sky.ephemeris_sigma_m = 0.0;
+    cfg.sky.satellite_clock_sigma_s = 0.0;
+    cfg.validate()?;
+    write_json(Path::new(out), &cfg)
 }

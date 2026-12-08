@@ -16,6 +16,7 @@ pub struct Scenario {
     pub thermal: Thermal,
     pub controller: Controller,
     pub outages: Vec<Outage>,
+    pub couplings: Vec<crate::coupling::Coupling>,
 }
 
 impl Default for Scenario {
@@ -33,6 +34,7 @@ impl Default for Scenario {
             thermal: Thermal::default(),
             controller: Controller::default(),
             outages: vec![],
+            couplings: vec![],
         }
     }
 }
@@ -81,6 +83,7 @@ pub struct Sky {
     pub multipath_correlation_s: f64,
     pub carrier_multipath_ratio: f64,
     pub zenith_cn0_dbhz: f64,
+    pub recorded: crate::ephemeris::RecordedSky,
 }
 impl Default for Sky {
     fn default() -> Self {
@@ -104,6 +107,7 @@ impl Default for Sky {
             multipath_correlation_s: 60.0,
             carrier_multipath_ratio: 0.02,
             zenith_cn0_dbhz: 46.0,
+            recorded: crate::ephemeris::RecordedSky::default(),
         }
     }
 }
@@ -155,6 +159,9 @@ pub struct Receiver {
     pub tracking_cn0_dbhz: f64,
     pub acquisition_s: f64,
     pub cycle_slip_rate_per_s: f64,
+    pub acquisition_search_hz: f64,
+    pub tracking_residual_limit_hz: f64,
+    pub tracking_slew_limit_hz_per_s: f64,
     pub measurement_mode: ObservationMode,
     pub hatch_window_s: f64,
     pub min_satellites: u32,
@@ -200,6 +207,9 @@ impl Default for Receiver {
             tracking_cn0_dbhz: 26.0,
             acquisition_s: 5.0,
             cycle_slip_rate_per_s: 1e-5,
+            acquisition_search_hz: 10000.0,
+            tracking_residual_limit_hz: 1000.0,
+            tracking_slew_limit_hz_per_s: 1000.0,
             measurement_mode: ObservationMode::CarrierSmoothedCode,
             hatch_window_s: 100.0,
             min_satellites: 4,
@@ -371,6 +381,8 @@ impl Scenario {
             return Err("nonfinite configuration value".into());
         }
         let s = &self.sky;
+        s.recorded.validate()?;
+        crate::coupling::validate(&self.couplings)?;
         let r = &self.rx;
         let o = &self.oscillator;
         let t = &self.thermal;
@@ -389,6 +401,9 @@ impl Scenario {
             r.dll_bandwidth_hz,
             r.pll_bandwidth_hz,
             r.coherent_integration_s,
+            r.acquisition_search_hz,
+            r.tracking_residual_limit_hz,
+            r.tracking_slew_limit_hz_per_s,
             r.hatch_window_s,
             o.nominal_hz,
             o.supply_correlation_s,

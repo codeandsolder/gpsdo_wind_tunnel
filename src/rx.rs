@@ -40,6 +40,8 @@ struct Channel {
     code_track: Option<f64>,
     carrier_track: Option<f64>,
     prev_carrier: Option<f64>,
+    physical_carrier: Option<f64>,
+    residual_rate_hz: Option<f64>,
     hatch: Option<f64>,
     hatch_age: f64,
 }
@@ -50,6 +52,8 @@ impl Channel {
         self.code_track = None;
         self.carrier_track = None;
         self.prev_carrier = None;
+        self.physical_carrier = None;
+        self.residual_rate_hz = None;
         self.hatch = None;
         self.hatch_age = 0.0;
         self.dll_noise = Ou::default();
@@ -82,16 +86,19 @@ pub struct Fix {
     pub position_delta_m: Vec3,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ReceiverEpoch {
+    pub phase_s: f64,
+    pub fractional_frequency: f64,
+    pub temperature_c: f64,
+    pub extra_delay_s: f64,
+    pub sample: u64,
+    pub time_s: f64,
+    pub dt: f64,
+    pub outage: bool,
+}
 pub trait TimingReceiver {
-    fn observe(
-        &mut self,
-        phase_s: f64,
-        temperature_c: f64,
-        sample: u64,
-        time_s: f64,
-        dt: f64,
-        outage: bool,
-    ) -> Option<Fix>;
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix>;
 }
 
 pub struct GnssReceiver<'a> {
@@ -112,7 +119,11 @@ pub struct GnssReceiver<'a> {
 impl<'a> GnssReceiver<'a> {
     pub fn new(cfg: &'a Scenario) -> Self {
         let (site, up) = orbit::site_ecef(&cfg.site);
-        let count = cfg.sky.planes * cfg.sky.satellites_per_plane;
+        let count = if cfg.sky.recorded.tracks.is_empty() {
+            (cfg.sky.planes * cfg.sky.satellites_per_plane) as usize
+        } else {
+            cfg.sky.recorded.tracks.len()
+        };
         Self {
             cfg,
             channels: (0..count).map(|_| Channel::default()).collect(),
@@ -124,7 +135,7 @@ impl<'a> GnssReceiver<'a> {
             tropo: Ou::default(),
             common_clock: Ou::default(),
             rf_delay: vec![Ou::default(); cfg.rx.stages.len()],
-            observations: Vec::with_capacity(count as usize),
+            observations: Vec::with_capacity(count),
             queue: VecDeque::new(),
         }
     }
@@ -133,15 +144,17 @@ impl<'a> GnssReceiver<'a> {
         &self.observations
     }
 
-    fn measure(
-        &mut self,
-        phase_s: f64,
-        temperature_c: f64,
-        sample: u64,
-        time_s: f64,
-        dt: f64,
-        outage: bool,
-    ) -> Option<Fix> {
+    fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
+        let ReceiverEpoch {
+            phase_s,
+            fractional_frequency,
+            temperature_c,
+            extra_delay_s,
+            sample,
+            time_s,
+            dt,
+            outage,
+        } = epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
         let seed = self.cfg.seed;
@@ -164,7 +177,7 @@ impl<'a> GnssReceiver<'a> {
             dt,
             z(3, 0),
         );
-        let mut delay = -r.calibrated_delay_s;
+        let mut delay = extra_delay_s - r.calibrated_delay_s;
         for (i, (state, stage)) in self.rf_delay.iter_mut().zip(&r.stages).enumerate() {
             delay += stage.delay_s
                 + stage.delay_tempco_s_per_k * (temperature_c - self.cfg.thermal.ambient_c)
@@ -179,7 +192,6 @@ impl<'a> GnssReceiver<'a> {
         for (i, ch) in self.channels.iter_mut().enumerate() {
             let id = i as u32;
             let key = i as u64;
-            let predicted = orbit::received_position(s, id, time_s, self.assumed_site);
             let error = std::array::from_fn(|axis| {
                 ch.orbit[axis].advance(
                     s.ephemeris_sigma_m,
@@ -188,10 +200,6 @@ impl<'a> GnssReceiver<'a> {
                     z(10 + axis as u64, key),
                 )
             });
-            let actual = add(predicted, error);
-            let true_vector = sub(actual, self.site);
-            let true_distance = norm(true_vector);
-            let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up);
             let clock = ch.clock.advance(
                 s.satellite_clock_sigma_s,
                 s.satellite_clock_correlation_s,
@@ -204,6 +212,43 @@ impl<'a> GnssReceiver<'a> {
                 dt,
                 z(14, key),
             );
+            let (predicted, truth, clock_residual) = if let Some(track) = s.recorded.tracks.get(i) {
+                let epoch = time_s + s.recorded.start_offset_s;
+                let model = if track.model.is_empty() {
+                    &track.truth
+                } else {
+                    &track.model
+                };
+                let truth = crate::ephemeris::receive(epoch, self.site, |t| {
+                    crate::ephemeris::interpolate(&track.truth, t, s.recorded.max_gap_s)
+                });
+                let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
+                    crate::ephemeris::interpolate(model, t, s.recorded.max_gap_s)
+                });
+                let Some((truth, predicted)) = truth.zip(predicted) else {
+                    ch.lose_lock();
+                    continue;
+                };
+                (
+                    predicted.position_m,
+                    truth.position_m,
+                    truth.clock_s - predicted.clock_s,
+                )
+            } else {
+                {
+                    let nominal = orbit::received_position(s, id, time_s, self.site);
+                    let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
+                        nominal
+                    } else {
+                        orbit::received_position(s, id, time_s, self.assumed_site)
+                    };
+                    (predicted, nominal, 0.0)
+                }
+            };
+            let actual = add(truth, error);
+            let true_vector = sub(actual, self.site);
+            let true_distance = norm(true_vector);
+            let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up).clamp(-1.0, 1.0);
             if outage || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
                 ch.lose_lock();
                 continue;
@@ -222,6 +267,10 @@ impl<'a> GnssReceiver<'a> {
                 ch.lose_lock();
             }
             if !ch.locked {
+                if (fractional_frequency * r.carrier_hz).abs() > r.acquisition_search_hz {
+                    ch.lose_lock();
+                    continue;
+                }
                 ch.acquisition_elapsed += dt;
                 if ch.acquisition_elapsed < r.acquisition_s {
                     continue;
@@ -235,9 +284,26 @@ impl<'a> GnssReceiver<'a> {
                 sub(true_vector, estimated_vector),
                 add(true_vector, estimated_vector),
             ) / (true_distance + norm(estimated_vector));
-            let nondispersive = geometric + C * (phase_s - clock - common + delay) + tropo / sin_el;
+            let nondispersive = geometric
+                + C * (phase_s - clock - clock_residual - common + delay)
+                + tropo / sin_el;
             let code = nondispersive + iono / sin_el + mp / sin_el;
             let carrier = nondispersive - iono / sin_el + s.carrier_multipath_ratio * mp / sin_el;
+            let residual_rate = ch
+                .physical_carrier
+                .map_or(fractional_frequency * r.carrier_hz, |last| {
+                    (carrier - last) / dt * r.carrier_hz / C
+                });
+            if residual_rate.abs() > r.tracking_residual_limit_hz
+                || ch.residual_rate_hz.is_some_and(|last| {
+                    (residual_rate - last).abs() / dt > r.tracking_slew_limit_hz_per_s
+                })
+            {
+                ch.lose_lock();
+                continue;
+            }
+            ch.physical_carrier = Some(carrier);
+            ch.residual_rate_hz = Some(residual_rate);
             let cn0 = 10.0_f64.powf(cn0_dbhz / 10.0);
             let wavelength = C / r.carrier_hz;
             // Small-error thermal approximations; effective code RMS bandwidth represents
@@ -341,16 +407,8 @@ impl<'a> GnssReceiver<'a> {
 }
 
 impl TimingReceiver for GnssReceiver<'_> {
-    fn observe(
-        &mut self,
-        phase_s: f64,
-        temperature_c: f64,
-        sample: u64,
-        time_s: f64,
-        dt: f64,
-        outage: bool,
-    ) -> Option<Fix> {
-        let fix = self.measure(phase_s, temperature_c, sample, time_s, dt, outage);
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
+        let fix = self.measure(epoch);
         self.queue.push_back(fix);
         if self.queue.len() > self.cfg.rx.latency_epochs as usize {
             self.queue.pop_front().flatten()

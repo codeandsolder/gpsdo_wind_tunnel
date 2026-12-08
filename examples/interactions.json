@@ -1,0 +1,10 @@
+{
+  "seeds":[1,2,3],
+  "taus_s":[1,10,100,1000,10000],
+  "interventions":[
+    {"name":"better oscillator","changes":[{"path":"/oscillator/white_fm_1s","factor":0.5},{"path":"/oscillator/rw_fm","factor":0.5},{"path":"/oscillator/flicker_fm_per_pole","factor":0.5}]},
+    {"name":"finer actuator","changes":[{"path":"/oscillator/actuator_step","factor":0.5}]},
+    {"name":"slower discipline","changes":[{"path":"/controller/natural_period_s","factor":2}]}
+  ],
+  "pair_interactions":true
+}

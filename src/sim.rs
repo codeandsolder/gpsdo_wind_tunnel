@@ -2,14 +2,20 @@
 //! state; samples at t>0 represent the average frequency of the preceding step.
 use crate::config::Scenario;
 use crate::control::{Discipline, Loop};
+use crate::coupling::{Couplings, Effects};
 use crate::plant::{ClockPlant, Plant};
-use crate::rx::{Fix, GnssReceiver, TimingReceiver};
+use crate::rx::{Fix, GnssReceiver, ReceiverEpoch, TimingReceiver};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Sample {
     pub time_s: f64,
     pub phase_s: f64,
+    pub core_phase_s: f64,
+    pub core_fractional_frequency: f64,
+    pub output_delay_s: f64,
+    pub receiver_delay_s: f64,
+    pub supply_v: f64,
     pub fractional_frequency: f64,
     pub free_frequency: f64,
     pub applied_frequency: f64,
@@ -34,11 +40,24 @@ impl Sample {
         fix: Option<Fix>,
         receiver_epoch: bool,
         outage: bool,
+        effects: Effects,
+        previous_output_delay_s: f64,
+        dt: f64,
     ) -> Self {
         Self {
             time_s: t,
-            phase_s: p.phase_s,
-            fractional_frequency: p.fractional_frequency,
+            phase_s: p.phase_s + effects.output_delay_s,
+            core_phase_s: p.phase_s,
+            core_fractional_frequency: p.fractional_frequency,
+            output_delay_s: effects.output_delay_s,
+            receiver_delay_s: effects.receiver_delay_s,
+            supply_v: p.supply_v,
+            fractional_frequency: p.fractional_frequency
+                + if dt > 0.0 {
+                    (effects.output_delay_s - previous_output_delay_s) / dt
+                } else {
+                    0.0
+                },
             free_frequency: p.free_frequency,
             applied_frequency: p.applied_frequency,
             command,
@@ -83,10 +102,24 @@ pub fn simulate(
     let rx_dt = dt * f64::from(cfg.receiver_period_steps);
     let mut rows = Vec::with_capacity(steps as usize + 1);
     let mut command = 0.0;
-    rows.push(Sample::new(0.0, plant.state(), command, None, false, false));
+    let mut couplings = Couplings::new(&cfg.couplings, cfg.seed);
+    let mut effects = couplings.advance(plant.state(), command, 0.0, 0.0, 0);
+    rows.push(Sample::new(
+        0.0,
+        plant.state(),
+        command,
+        None,
+        false,
+        false,
+        effects,
+        effects.output_delay_s,
+        0.0,
+    ));
     for n in 1..=steps {
         let t = n as f64 * dt;
-        let p = plant.advance(command, n, (n - 1) as f64 * dt, dt);
+        let previous_delay = effects.output_delay_s;
+        effects = couplings.advance(plant.state(), command, t, dt, n);
+        let p = plant.advance(command, n, (n - 1) as f64 * dt, dt, effects);
         let epoch = n % u64::from(cfg.receiver_period_steps) == 0;
         let outage = cfg.outages.iter().any(|o| t >= o.start_s && t < o.end_s);
         // Any outage intersecting the interval destroys continuous carrier tracking.
@@ -95,13 +128,24 @@ pub fn simulate(
             .iter()
             .any(|o| t > o.start_s && t - rx_dt < o.end_s);
         let fix = if epoch {
-            rx.observe(p.phase_s, p.ambient_c, n, t, rx_dt, outage || interrupted)
+            rx.observe(ReceiverEpoch {
+                phase_s: p.phase_s,
+                fractional_frequency: p.fractional_frequency,
+                temperature_c: p.ambient_c,
+                extra_delay_s: effects.receiver_delay_s,
+                sample: n,
+                time_s: t,
+                dt: rx_dt,
+                outage: outage || interrupted,
+            })
         } else {
             None
         };
         command = discipline.advance(fix, t, dt);
         if ![
             p.phase_s,
+            p.phase_s + effects.output_delay_s,
+            effects.receiver_delay_s,
             p.fractional_frequency,
             p.free_frequency,
             p.applied_frequency,
@@ -113,7 +157,17 @@ pub fn simulate(
         {
             return Err(format!("simulation diverged at {t} s"));
         }
-        rows.push(Sample::new(t, p, command, fix, epoch, outage));
+        rows.push(Sample::new(
+            t,
+            p,
+            command,
+            fix,
+            epoch,
+            outage,
+            effects,
+            previous_delay,
+            dt,
+        ));
     }
     Ok(rows)
 }

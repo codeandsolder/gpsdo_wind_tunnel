@@ -14,11 +14,19 @@ pub struct PlantSample {
     pub oven_c: f64,
     pub crystal_c: f64,
     pub heater_w: f64,
+    pub supply_v: f64,
 }
 
 pub trait ClockPlant {
     fn state(&self) -> PlantSample;
-    fn advance(&mut self, command: f64, sample: u64, time_s: f64, dt: f64) -> PlantSample;
+    fn advance(
+        &mut self,
+        command: f64,
+        sample: u64,
+        time_s: f64,
+        dt: f64,
+        effects: crate::coupling::Effects,
+    ) -> PlantSample;
 }
 
 pub struct Plant<'a> {
@@ -48,6 +56,7 @@ impl<'a> Plant<'a> {
                 oven_c: t.initial_oven_c,
                 crystal_c: t.initial_oven_c,
                 heater_w: initial_heater,
+                supply_v: 0.0,
             },
             ambient: Ou::default(),
             supply: Ou::default(),
@@ -64,11 +73,19 @@ impl ClockPlant for Plant<'_> {
         self.state
     }
 
-    fn advance(&mut self, command: f64, sample: u64, time_s: f64, dt: f64) -> PlantSample {
+    fn advance(
+        &mut self,
+        command: f64,
+        sample: u64,
+        time_s: f64,
+        dt: f64,
+        effects: crate::coupling::Effects,
+    ) -> PlantSample {
         let t = &self.cfg.thermal;
         let o = &self.cfg.oscillator;
         let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
         let ambient = t.ambient_c
+            + effects.ambient_k
             + t.ambient_daily_amplitude_k * (TAU * time_s / t.ambient_period_s).sin()
             + self.ambient.advance(
                 t.ambient_noise_k,
@@ -77,7 +94,7 @@ impl ClockPlant for Plant<'_> {
                 z(100, 0),
             );
         let sensed = quantize(
-            self.state.oven_c + t.sensor_noise_k * z(101, 0),
+            self.state.oven_c + effects.sensor_k + t.sensor_noise_k * z(101, 0),
             t.sensor_resolution_k,
         );
         let error = t.setpoint_c - sensed;
@@ -96,7 +113,7 @@ impl ClockPlant for Plant<'_> {
         .clamp(t.heater_min_w, t.heater_max_w);
         // Exact solution of two cascaded first-order poles for piecewise constant
         // ambient and heater power, including the coincident-pole limit.
-        let target = ambient + t.heater_k_per_w * heater;
+        let target = ambient + t.heater_k_per_w * (heater + effects.heater_w);
         let oven0 = self.state.oven_c;
         let crystal0 = self.state.crystal_c;
         let a = (-dt / t.oven_tau_s).exp();
@@ -119,7 +136,8 @@ impl ClockPlant for Plant<'_> {
             .sum();
         let supply = self
             .supply
-            .advance(o.supply_noise_v, o.supply_correlation_s, dt, z(104, 0));
+            .advance(o.supply_noise_v, o.supply_correlation_s, dt, z(104, 0))
+            + effects.supply_v;
         let temp = 0.5 * (crystal0 + crystal) - o.turnover_c;
         let free = o.initial_fractional_frequency
             + o.aging_per_s * (time_s + 0.5 * dt)
@@ -129,7 +147,8 @@ impl ClockPlant for Plant<'_> {
             + o.linear_tempco_per_k * temp
             + o.quadratic_tempco_per_k2 * temp.powi(2)
             + o.cubic_tempco_per_k3 * temp.powi(3)
-            + o.supply_tempco_per_v * supply;
+            + o.supply_tempco_per_v * supply
+            + effects.oscillator_frequency;
         let target_command = o.actuator_gain
             * quantize(
                 command.clamp(-o.actuator_range, o.actuator_range),
@@ -141,7 +160,8 @@ impl ClockPlant for Plant<'_> {
         self.actuator += decay * (target_command - self.actuator);
         let applied = target_command
             + (actuator0 - target_command) * o.actuator_tau_s / dt * decay
-            + o.actuator_noise / dt.sqrt() * z(106, 0);
+            + o.actuator_noise / dt.sqrt() * z(106, 0)
+            + effects.actuator_frequency;
         let frequency = free + applied;
         self.state = PlantSample {
             phase_s: self.state.phase_s + frequency * dt,
@@ -151,7 +171,8 @@ impl ClockPlant for Plant<'_> {
             ambient_c: ambient,
             oven_c: oven,
             crystal_c: crystal,
-            heater_w: heater,
+            heater_w: heater + effects.heater_w,
+            supply_v: supply,
         };
         self.state
     }
