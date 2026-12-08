@@ -1,0 +1,7 @@
+{
+  "duration_s": 86400,
+  "warmup_s": 7200,
+  "outages": [{"start_s": 36000, "end_s": 43200}],
+  "controller": {"mode": "pi"},
+  "rx": {"latency_epochs": 1}
+}

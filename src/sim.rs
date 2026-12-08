@@ -1,0 +1,119 @@
+//! Scheduler and signal-path composition. Timestamp zero is the initial plant
+//! state; samples at t>0 represent the average frequency of the preceding step.
+use crate::config::Scenario;
+use crate::control::{Discipline, Loop};
+use crate::plant::{ClockPlant, Plant};
+use crate::rx::{Fix, GnssReceiver, TimingReceiver};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Sample {
+    pub time_s: f64,
+    pub phase_s: f64,
+    pub fractional_frequency: f64,
+    pub free_frequency: f64,
+    pub applied_frequency: f64,
+    pub command: f64,
+    pub ambient_c: f64,
+    pub oven_c: f64,
+    pub crystal_c: f64,
+    pub heater_w: f64,
+    pub fix_phase_s: Option<f64>,
+    pub fix_frequency: Option<f64>,
+    pub fix_sigma_s: Option<f64>,
+    pub fix_age_s: Option<f64>,
+    pub satellites: usize,
+    pub receiver_epoch: bool,
+    pub outage: bool,
+}
+impl Sample {
+    fn new(
+        t: f64,
+        p: crate::plant::PlantSample,
+        command: f64,
+        fix: Option<Fix>,
+        receiver_epoch: bool,
+        outage: bool,
+    ) -> Self {
+        Self {
+            time_s: t,
+            phase_s: p.phase_s,
+            fractional_frequency: p.fractional_frequency,
+            free_frequency: p.free_frequency,
+            applied_frequency: p.applied_frequency,
+            command,
+            ambient_c: p.ambient_c,
+            oven_c: p.oven_c,
+            crystal_c: p.crystal_c,
+            heater_w: p.heater_w,
+            fix_phase_s: fix.map(|f| f.phase_s),
+            fix_frequency: fix.and_then(|f| f.frequency),
+            fix_sigma_s: fix.map(|f| f.phase_sigma_s),
+            fix_age_s: fix.map(|f| t - f.time_s),
+            satellites: fix.map_or(0, |f| f.satellites),
+            receiver_epoch,
+            outage,
+        }
+    }
+}
+
+pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
+    cfg.validate()?;
+    let mut plant = Plant::new(cfg);
+    let mut rx = GnssReceiver::new(cfg);
+    let mut discipline = Loop::new(
+        &cfg.controller,
+        cfg.oscillator.actuator_range,
+        cfg.oscillator.actuator_tau_s,
+        cfg.step_s * f64::from(cfg.receiver_period_steps),
+    );
+    simulate(cfg, &mut plant, &mut rx, &mut discipline)
+}
+
+/// Compose arbitrary plant, receiver and discipline implementations with a common clock.
+pub fn simulate(
+    cfg: &Scenario,
+    plant: &mut impl ClockPlant,
+    rx: &mut impl TimingReceiver,
+    discipline: &mut impl Discipline,
+) -> Result<Vec<Sample>, String> {
+    cfg.validate()?;
+    let steps = (cfg.duration_s / cfg.step_s).round() as u64;
+    let dt = cfg.step_s;
+    let rx_dt = dt * f64::from(cfg.receiver_period_steps);
+    let mut rows = Vec::with_capacity(steps as usize + 1);
+    let mut command = 0.0;
+    rows.push(Sample::new(0.0, plant.state(), command, None, false, false));
+    for n in 1..=steps {
+        let t = n as f64 * dt;
+        let p = plant.advance(command, n, (n - 1) as f64 * dt, dt);
+        let epoch = n % u64::from(cfg.receiver_period_steps) == 0;
+        let outage = cfg.outages.iter().any(|o| t >= o.start_s && t < o.end_s);
+        // Any outage intersecting the interval destroys continuous carrier tracking.
+        let interrupted = cfg
+            .outages
+            .iter()
+            .any(|o| t > o.start_s && t - rx_dt < o.end_s);
+        let fix = if epoch {
+            rx.observe(p.phase_s, p.ambient_c, n, t, rx_dt, outage || interrupted)
+        } else {
+            None
+        };
+        command = discipline.advance(fix, t, dt);
+        if ![
+            p.phase_s,
+            p.fractional_frequency,
+            p.free_frequency,
+            p.applied_frequency,
+            p.crystal_c,
+            command,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        {
+            return Err(format!("simulation diverged at {t} s"));
+        }
+        rows.push(Sample::new(t, p, command, fix, epoch, outage));
+    }
+    Ok(rows)
+}

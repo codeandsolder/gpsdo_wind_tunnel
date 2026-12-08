@@ -1,0 +1,147 @@
+//! Command-line simulator and experiment runner.
+use gpsdo_wind_tunnel::{
+    config::Scenario,
+    metrics::{default_taus, summarize},
+    sim::{Sample, run},
+    study::{Study, evaluate},
+};
+use serde::{Serialize, de::DeserializeOwned};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+fn read<T: DeserializeOwned>(path: &str) -> Result<T, Box<dyn std::error::Error>> {
+    Ok(serde_json::from_reader(std::io::BufReader::new(
+        std::fs::File::open(path)?,
+    ))?)
+}
+fn write_json(path: &Path, v: &impl Serialize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut w = BufWriter::new(std::fs::File::create(path)?);
+    serde_json::to_writer_pretty(&mut w, v)?;
+    w.write_all(b"\n")?;
+    w.flush()?;
+    Ok(())
+}
+fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut w = BufWriter::new(std::fs::File::create(path)?);
+    writeln!(
+        w,
+        "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage"
+    )?;
+    let opt = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
+    for r in rows {
+        writeln!(
+            w,
+            "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{}",
+            r.time_s,
+            r.phase_s,
+            r.fractional_frequency,
+            r.free_frequency,
+            r.applied_frequency,
+            r.command,
+            r.ambient_c,
+            r.oven_c,
+            r.crystal_c,
+            r.heater_w,
+            opt(r.fix_phase_s),
+            opt(r.fix_frequency),
+            opt(r.fix_sigma_s),
+            opt(r.fix_age_s),
+            r.satellites,
+            r.receiver_epoch,
+            r.outage
+        )?;
+    }
+    w.flush()?;
+    Ok(())
+}
+fn usage() -> &'static str {
+    "gpsdo_wind_tunnel default | default-study | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [cmd] if cmd == "default" => {
+            println!("{}", serde_json::to_string_pretty(&Scenario::default())?)
+        }
+        [cmd] if cmd == "default-study" => {
+            println!("{}", serde_json::to_string_pretty(&Study::default())?)
+        }
+        [cmd, path, out] if cmd == "run" => {
+            let cfg: Scenario = read(path)?;
+            let rows = run(&cfg)?;
+            let metrics = summarize(
+                &rows,
+                cfg.step_s,
+                cfg.warmup_s,
+                &default_taus(cfg.step_s),
+                cfg.oscillator.actuator_range,
+                cfg.thermal.setpoint_c,
+            )?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
+            write_csv(&out.join("trace.csv"), &rows)?;
+            write_json(&out.join("metrics.json"), &metrics)?;
+            println!("{}", serde_json::to_string_pretty(&metrics)?);
+        }
+        [cmd, path, out] if cmd == "response" => {
+            let cfg: Scenario = read(path)?;
+            let response = gpsdo_wind_tunnel::response::analyze(&cfg, 1024)?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("response.json"), &response)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
+            println!("frequency response written to {}", out.display());
+        }
+        [cmd, path, study, out] if cmd == "study" => {
+            let cfg: Scenario = read(path)?;
+            let study: Study = read(study)?;
+            let result = evaluate(&cfg, &study)?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
+            write_json(&out.join("study.json"), &study)?;
+            write_json(&out.join("results.json"), &result)?;
+            let mut w = BufWriter::new(std::fs::File::create(out.join("ranking.csv"))?);
+            writeln!(
+                w,
+                "metric,rank,intervention,baseline,modified,improvement,standard_error,relative_improvement"
+            )?;
+            if let Some(first) = result.trials.first() {
+                for (i, e) in first.effects.iter().enumerate() {
+                    let mut ranks: Vec<_> = result.trials.iter().collect();
+                    ranks.sort_by(|a, b| {
+                        b.effects[i]
+                            .mean_improvement
+                            .total_cmp(&a.effects[i].mean_improvement)
+                    });
+                    for (rank, trial) in ranks.iter().enumerate() {
+                        let x = &trial.effects[i];
+                        let fmt = |v: Option<f64>| v.map_or_else(String::new, |x| x.to_string());
+                        writeln!(
+                            w,
+                            "{},{},\"{}\",{},{},{},{},{}",
+                            e.metric,
+                            rank + 1,
+                            trial.name.replace('"', "\"\""),
+                            x.baseline_mean,
+                            x.modified_mean,
+                            x.mean_improvement,
+                            fmt(x.improvement_standard_error),
+                            fmt(x.relative_improvement)
+                        )?;
+                    }
+                }
+            }
+            w.flush()?;
+            println!(
+                "{} interventions, {} seeds, {} interactions",
+                result.trials.len(),
+                result.seeds.len(),
+                result.interactions.len()
+            );
+        }
+        _ => return Err(usage().into()),
+    }
+    Ok(())
+}

@@ -1,0 +1,480 @@
+//! SI units except where a field explicitly specifies a different unit.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Scenario {
+    pub duration_s: f64,
+    pub step_s: f64,
+    pub receiver_period_steps: u32,
+    pub warmup_s: f64,
+    pub seed: u64,
+    pub site: Site,
+    pub sky: Sky,
+    pub rx: Receiver,
+    pub oscillator: Oscillator,
+    pub thermal: Thermal,
+    pub controller: Controller,
+    pub outages: Vec<Outage>,
+}
+
+impl Default for Scenario {
+    fn default() -> Self {
+        Self {
+            duration_s: 86_400.0,
+            step_s: 1.0,
+            receiver_period_steps: 1,
+            warmup_s: 7_200.0,
+            seed: 1,
+            site: Site::default(),
+            sky: Sky::default(),
+            rx: Receiver::default(),
+            oscillator: Oscillator::default(),
+            thermal: Thermal::default(),
+            controller: Controller::default(),
+            outages: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Site {
+    pub latitude_deg: f64,
+    pub longitude_deg: f64,
+    pub altitude_m: f64,
+    /// Surveyed position minus actual position, in ECEF meters.
+    pub survey_error_m: [f64; 3],
+    pub elevation_mask_deg: f64,
+}
+impl Default for Site {
+    fn default() -> Self {
+        Self {
+            latitude_deg: 52.4,
+            longitude_deg: 16.9,
+            altitude_m: 80.0,
+            survey_error_m: [0.0; 3],
+            elevation_mask_deg: 10.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sky {
+    pub planes: u32,
+    pub satellites_per_plane: u32,
+    pub orbit_radius_m: f64,
+    pub inclination_deg: f64,
+    pub orbit_phase_deg: f64,
+    pub eccentricity: f64,
+    pub ephemeris_sigma_m: f64,
+    pub ephemeris_correlation_s: f64,
+    pub satellite_clock_sigma_s: f64,
+    pub satellite_clock_correlation_s: f64,
+    pub common_clock_sigma_s: f64,
+    pub common_clock_correlation_s: f64,
+    pub ionosphere_sigma_m: f64,
+    pub troposphere_sigma_m: f64,
+    pub atmosphere_correlation_s: f64,
+    pub multipath_sigma_m: f64,
+    pub multipath_correlation_s: f64,
+    pub carrier_multipath_ratio: f64,
+    pub zenith_cn0_dbhz: f64,
+}
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            planes: 6,
+            satellites_per_plane: 4,
+            orbit_radius_m: 26_560_000.0,
+            inclination_deg: 55.0,
+            orbit_phase_deg: 13.0,
+            eccentricity: 0.01,
+            ephemeris_sigma_m: 0.7,
+            ephemeris_correlation_s: 7200.0,
+            satellite_clock_sigma_s: 1.5e-9,
+            satellite_clock_correlation_s: 1800.0,
+            common_clock_sigma_s: 0.3e-9,
+            common_clock_correlation_s: 3600.0,
+            ionosphere_sigma_m: 0.5,
+            troposphere_sigma_m: 0.1,
+            atmosphere_correlation_s: 900.0,
+            multipath_sigma_m: 0.4,
+            multipath_correlation_s: 60.0,
+            carrier_multipath_ratio: 0.02,
+            zenith_cn0_dbhz: 46.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RfStage {
+    pub name: String,
+    pub gain_db: f64,
+    pub noise_figure_db: f64,
+    pub implementation_loss_db: f64,
+    pub delay_s: f64,
+    pub delay_tempco_s_per_k: f64,
+    pub delay_noise_s: f64,
+    pub delay_correlation_s: f64,
+}
+impl Default for RfStage {
+    fn default() -> Self {
+        Self {
+            name: "stage".into(),
+            gain_db: 0.0,
+            noise_figure_db: 0.0,
+            implementation_loss_db: 0.0,
+            delay_s: 0.0,
+            delay_tempco_s_per_k: 0.0,
+            delay_noise_s: 0.0,
+            delay_correlation_s: 60.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationMode {
+    Code,
+    CarrierSmoothedCode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Receiver {
+    pub stages: Vec<RfStage>,
+    pub carrier_hz: f64,
+    pub code_rms_bandwidth_hz: f64,
+    pub dll_bandwidth_hz: f64,
+    pub pll_bandwidth_hz: f64,
+    pub coherent_integration_s: f64,
+    pub acquisition_cn0_dbhz: f64,
+    pub tracking_cn0_dbhz: f64,
+    pub acquisition_s: f64,
+    pub cycle_slip_rate_per_s: f64,
+    pub measurement_mode: ObservationMode,
+    pub hatch_window_s: f64,
+    pub min_satellites: u32,
+    pub timestamp_resolution_s: f64,
+    pub timestamp_jitter_s: f64,
+    pub calibrated_delay_s: f64,
+    pub interference_loss_db: f64,
+    pub latency_epochs: u32,
+    pub estimate_position: bool,
+}
+impl Default for Receiver {
+    fn default() -> Self {
+        Self {
+            stages: vec![
+                RfStage {
+                    name: "antenna_lna".into(),
+                    gain_db: 22.0,
+                    noise_figure_db: 1.0,
+                    ..RfStage::default()
+                },
+                RfStage {
+                    name: "cable".into(),
+                    gain_db: -3.0,
+                    noise_figure_db: 3.0,
+                    delay_s: 25e-9,
+                    delay_tempco_s_per_k: 15e-12,
+                    ..RfStage::default()
+                },
+                RfStage {
+                    name: "front_end_adc".into(),
+                    gain_db: 20.0,
+                    noise_figure_db: 5.0,
+                    implementation_loss_db: 1.0,
+                    ..RfStage::default()
+                },
+            ],
+            carrier_hz: 1_575_420_000.0,
+            code_rms_bandwidth_hz: 1.0e6,
+            dll_bandwidth_hz: 0.5,
+            pll_bandwidth_hz: 10.0,
+            coherent_integration_s: 0.02,
+            acquisition_cn0_dbhz: 30.0,
+            tracking_cn0_dbhz: 26.0,
+            acquisition_s: 5.0,
+            cycle_slip_rate_per_s: 1e-5,
+            measurement_mode: ObservationMode::CarrierSmoothedCode,
+            hatch_window_s: 100.0,
+            min_satellites: 4,
+            timestamp_resolution_s: 0.5e-9,
+            timestamp_jitter_s: 0.2e-9,
+            calibrated_delay_s: 25e-9,
+            interference_loss_db: 0.0,
+            latency_epochs: 0,
+            estimate_position: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Oscillator {
+    pub nominal_hz: f64,
+    pub initial_phase_s: f64,
+    pub initial_fractional_frequency: f64,
+    /// One-second averaged white FM standard deviation.
+    pub white_fm_1s: f64,
+    /// Random-walk FM diffusion, fractional frequency / sqrt(second).
+    pub rw_fm: f64,
+    /// Standard deviation of each log-spaced OU flicker approximation pole.
+    pub flicker_fm_per_pole: f64,
+    pub flicker_tau_s: Vec<f64>,
+    pub aging_per_s: f64,
+    pub turnover_c: f64,
+    pub linear_tempco_per_k: f64,
+    pub quadratic_tempco_per_k2: f64,
+    pub cubic_tempco_per_k3: f64,
+    pub supply_tempco_per_v: f64,
+    pub supply_noise_v: f64,
+    pub supply_correlation_s: f64,
+    pub actuator_range: f64,
+    pub actuator_step: f64,
+    pub actuator_gain: f64,
+    pub actuator_tau_s: f64,
+    pub actuator_noise: f64,
+}
+impl Default for Oscillator {
+    fn default() -> Self {
+        Self {
+            nominal_hz: 26e6,
+            initial_phase_s: 0.0,
+            initial_fractional_frequency: 1e-8,
+            white_fm_1s: 2e-11,
+            rw_fm: 2e-13,
+            flicker_fm_per_pole: 3e-12,
+            flicker_tau_s: vec![1.0, 10.0, 100.0, 1000.0, 10000.0],
+            aging_per_s: 1e-15,
+            turnover_c: 55.0,
+            linear_tempco_per_k: 1e-10,
+            quadratic_tempco_per_k2: 5e-11,
+            cubic_tempco_per_k3: 0.0,
+            supply_tempco_per_v: 1e-9,
+            supply_noise_v: 1e-3,
+            supply_correlation_s: 30.0,
+            actuator_range: 1e-6,
+            actuator_step: 2.4e-10,
+            actuator_gain: 1.0,
+            actuator_tau_s: 2.0,
+            actuator_noise: 1e-12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Thermal {
+    pub ambient_c: f64,
+    pub ambient_daily_amplitude_k: f64,
+    pub ambient_noise_k: f64,
+    pub ambient_noise_correlation_s: f64,
+    pub ambient_period_s: f64,
+    pub initial_oven_c: f64,
+    pub setpoint_c: f64,
+    pub oven_tau_s: f64,
+    pub crystal_tau_s: f64,
+    pub heater_k_per_w: f64,
+    pub heater_max_w: f64,
+    pub heater_min_w: f64,
+    pub heater_step_w: f64,
+    pub sensor_noise_k: f64,
+    pub sensor_resolution_k: f64,
+    pub kp_w_per_k: f64,
+    pub ki_w_per_k_s: f64,
+}
+impl Default for Thermal {
+    fn default() -> Self {
+        Self {
+            ambient_c: 22.0,
+            ambient_daily_amplitude_k: 5.0,
+            ambient_noise_k: 0.2,
+            ambient_noise_correlation_s: 300.0,
+            ambient_period_s: 86400.0,
+            initial_oven_c: 55.0,
+            setpoint_c: 55.0,
+            oven_tau_s: 100.0,
+            crystal_tau_s: 20.0,
+            heater_k_per_w: 30.0,
+            heater_max_w: 3.0,
+            heater_min_w: 0.0,
+            heater_step_w: 0.001,
+            sensor_noise_k: 0.003,
+            sensor_resolution_k: 0.001,
+            kp_w_per_k: 0.2,
+            ki_w_per_k_s: 0.001,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlMode {
+    FreeRunning,
+    Pi,
+    Kalman,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Controller {
+    pub mode: ControlMode,
+    pub natural_period_s: f64,
+    pub damping: f64,
+    pub kalman_frequency_rw: f64,
+    pub kalman_phase_white_fm: f64,
+    pub kalman_measurement_floor_s: f64,
+    pub kalman_initial_frequency_sigma: f64,
+    pub kalman_initial_phase_sigma_s: f64,
+}
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            mode: ControlMode::Pi,
+            natural_period_s: 1800.0,
+            damping: 0.8,
+            kalman_frequency_rw: 2e-13,
+            kalman_phase_white_fm: 2e-11,
+            kalman_measurement_floor_s: 1e-9,
+            kalman_initial_frequency_sigma: 1e-7,
+            kalman_initial_phase_sigma_s: 1e-6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outage {
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+impl Scenario {
+    /// Validate numerical invariants and bound allocations before simulation.
+    pub fn validate(&self) -> Result<(), String> {
+        let v = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        fn finite(v: &serde_json::Value) -> bool {
+            match v {
+                serde_json::Value::Null => false,
+                serde_json::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+                serde_json::Value::Array(a) => a.iter().all(finite),
+                serde_json::Value::Object(o) => o.values().all(finite),
+                _ => true,
+            }
+        }
+        if !finite(&v) {
+            return Err("nonfinite configuration value".into());
+        }
+        let s = &self.sky;
+        let r = &self.rx;
+        let o = &self.oscillator;
+        let t = &self.thermal;
+        let c = &self.controller;
+        let positive = [
+            self.step_s,
+            self.duration_s,
+            s.orbit_radius_m,
+            s.ephemeris_correlation_s,
+            s.satellite_clock_correlation_s,
+            s.common_clock_correlation_s,
+            s.atmosphere_correlation_s,
+            s.multipath_correlation_s,
+            r.carrier_hz,
+            r.code_rms_bandwidth_hz,
+            r.dll_bandwidth_hz,
+            r.pll_bandwidth_hz,
+            r.coherent_integration_s,
+            r.hatch_window_s,
+            o.nominal_hz,
+            o.supply_correlation_s,
+            o.actuator_range,
+            o.actuator_tau_s,
+            t.ambient_noise_correlation_s,
+            t.ambient_period_s,
+            t.oven_tau_s,
+            t.crystal_tau_s,
+            t.heater_k_per_w,
+            c.natural_period_s,
+            c.damping,
+            c.kalman_measurement_floor_s,
+            c.kalman_initial_frequency_sigma,
+            c.kalman_initial_phase_sigma_s,
+        ];
+        let nonnegative = [
+            self.warmup_s,
+            s.ephemeris_sigma_m,
+            s.satellite_clock_sigma_s,
+            s.common_clock_sigma_s,
+            s.ionosphere_sigma_m,
+            s.troposphere_sigma_m,
+            s.multipath_sigma_m,
+            s.carrier_multipath_ratio,
+            r.acquisition_s,
+            r.cycle_slip_rate_per_s,
+            r.timestamp_resolution_s,
+            r.timestamp_jitter_s,
+            r.interference_loss_db,
+            o.white_fm_1s,
+            o.rw_fm,
+            o.flicker_fm_per_pole,
+            o.supply_noise_v,
+            o.actuator_step,
+            o.actuator_gain,
+            o.actuator_noise,
+            t.ambient_daily_amplitude_k,
+            t.ambient_noise_k,
+            t.heater_step_w,
+            t.sensor_noise_k,
+            t.sensor_resolution_k,
+            t.kp_w_per_k,
+            t.ki_w_per_k_s,
+            c.kalman_frequency_rw,
+            c.kalman_phase_white_fm,
+        ];
+        let epochs = self.duration_s / self.step_s;
+        if positive.iter().any(|&x| x <= 0.0)
+            || nonnegative.iter().any(|&x| x < 0.0)
+            || epochs > 10_000_000.0
+            || epochs < 3.0
+            || (epochs - epochs.round()).abs() > 1e-7
+            || self.warmup_s >= self.duration_s - 2.0 * self.step_s
+            || self.receiver_period_steps == 0
+            || f64::from(self.receiver_period_steps) > epochs
+            || s.planes == 0
+            || s.satellites_per_plane == 0
+            || s.planes.saturating_mul(s.satellites_per_plane) > 256
+            || !(0.0..0.2).contains(&s.eccentricity)
+            || s.orbit_radius_m * (1.0 - s.eccentricity) <= 6.5e6
+            || self.site.latitude_deg.abs() > 90.0
+            || !(0.0..90.0).contains(&self.site.elevation_mask_deg)
+            || r.min_satellites == 0
+            || r.acquisition_cn0_dbhz < r.tracking_cn0_dbhz
+            || r.latency_epochs > 10000
+            || r.stages.len() > 128
+            || r.coherent_integration_s > self.step_s * f64::from(self.receiver_period_steps)
+            || t.heater_max_w < t.heater_min_w
+            || o.flicker_tau_s.len() > 128
+            || o.flicker_tau_s.iter().any(|&x| x <= 0.0)
+            || r.stages.iter().any(|x| {
+                x.noise_figure_db < 0.0
+                    || x.implementation_loss_db < 0.0
+                    || x.delay_noise_s < 0.0
+                    || x.delay_correlation_s <= 0.0
+                    || x.gain_db.abs() > 100.0
+                    || x.noise_figure_db > 100.0
+            })
+            || self
+                .outages
+                .iter()
+                .any(|x| x.start_s < 0.0 || x.end_s <= x.start_s)
+        {
+            return Err("configuration outside supported numerical domain".into());
+        }
+        Ok(())
+    }
+}

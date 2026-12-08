@@ -1,0 +1,290 @@
+use gpsdo_wind_tunnel::{
+    config::{ControlMode, ObservationMode, Outage, Receiver, RfStage, Scenario},
+    metrics::{stability, summarize},
+    noise::{Ou, normal},
+    orbit::{norm, position, site_ecef},
+    response::analyze,
+    rx::{Observation, rf_budget, solve},
+    sim::run,
+    study::{Change, Intervention, Study, apply, evaluate},
+};
+
+fn no_noise() -> Scenario {
+    let mut c = Scenario::default();
+    c.duration_s = 3600.0;
+    c.warmup_s = 1800.0;
+    c.sky.ephemeris_sigma_m = 0.0;
+    c.sky.satellite_clock_sigma_s = 0.0;
+    c.sky.common_clock_sigma_s = 0.0;
+    c.sky.ionosphere_sigma_m = 0.0;
+    c.sky.troposphere_sigma_m = 0.0;
+    c.sky.multipath_sigma_m = 0.0;
+    c.sky.zenith_cn0_dbhz = 100.0;
+    c.rx.stages.clear();
+    c.rx.calibrated_delay_s = 0.0;
+    c.rx.timestamp_resolution_s = 0.0;
+    c.rx.timestamp_jitter_s = 0.0;
+    c.rx.cycle_slip_rate_per_s = 0.0;
+    c.rx.acquisition_s = 0.0;
+    c.rx.min_satellites = 1;
+    c.rx.measurement_mode = ObservationMode::Code;
+    c.rx.dll_bandwidth_hz = 2.0;
+    c.oscillator.white_fm_1s = 0.0;
+    c.oscillator.rw_fm = 0.0;
+    c.oscillator.flicker_fm_per_pole = 0.0;
+    c.oscillator.aging_per_s = 0.0;
+    c.oscillator.supply_noise_v = 0.0;
+    c.oscillator.actuator_noise = 0.0;
+    c.oscillator.actuator_step = 0.0;
+    c.oscillator.linear_tempco_per_k = 0.0;
+    c.oscillator.quadratic_tempco_per_k2 = 0.0;
+    c.oscillator.cubic_tempco_per_k3 = 0.0;
+    c.thermal.ambient_daily_amplitude_k = 0.0;
+    c.thermal.ambient_noise_k = 0.0;
+    c.thermal.sensor_noise_k = 0.0;
+    c.thermal.sensor_resolution_k = 0.0;
+    c.thermal.heater_step_w = 0.0;
+    c.controller.natural_period_s = 300.0;
+    c
+}
+
+#[test]
+fn free_run_integrates_fractional_frequency() -> Result<(), String> {
+    let mut c = no_noise();
+    c.controller.mode = ControlMode::FreeRunning;
+    let rows = run(&c)?;
+    let end = rows.last().ok_or("no data")?;
+    assert!((end.phase_s - c.duration_s * c.oscillator.initial_fractional_frequency).abs() < 1e-16);
+    assert!((end.crystal_c - c.thermal.setpoint_c).abs() < 1e-9);
+    Ok(())
+}
+
+#[test]
+fn pi_rejects_initial_offset_at_multiple_receiver_cadences() -> Result<(), String> {
+    for period in [1, 5, 10] {
+        let mut c = no_noise();
+        c.receiver_period_steps = period;
+        let rows = run(&c)?;
+        let m = summarize(
+            &rows,
+            c.step_s,
+            c.warmup_s,
+            &[1.0, 10.0, 100.0],
+            c.oscillator.actuator_range,
+            c.thermal.setpoint_c,
+        )?;
+        assert!(m.phase_rms_s < 1e-9, "cadence {period}: {}", m.phase_rms_s);
+        assert!(m.frequency_rms < 1e-10);
+        assert!(m.fix_availability > 0.95);
+    }
+    Ok(())
+}
+
+#[test]
+fn kalman_discipline_converges_without_truth() -> Result<(), String> {
+    let mut c = no_noise();
+    c.controller.mode = ControlMode::Kalman;
+    let rows = run(&c)?;
+    let m = summarize(
+        &rows,
+        c.step_s,
+        c.warmup_s,
+        &[10.0],
+        c.oscillator.actuator_range,
+        c.thermal.setpoint_c,
+    )?;
+    assert!(m.phase_rms_s < 2e-9, "{}", m.phase_rms_s);
+    Ok(())
+}
+
+#[test]
+fn no_gnss_holds_previous_command_and_recovers() -> Result<(), String> {
+    let mut c = no_noise();
+    c.outages = vec![Outage {
+        start_s: 1000.0,
+        end_s: 1500.0,
+    }];
+    c.rx.latency_epochs = 3;
+    let rows = run(&c)?;
+    let hold = rows[1010].command;
+    assert!(
+        rows[1010..1500]
+            .iter()
+            .all(|r| r.fix_phase_s.is_none() && r.command == hold)
+    );
+    assert!(rows[1510..].iter().any(|r| r.fix_phase_s.is_some()));
+    Ok(())
+}
+
+#[test]
+fn surveyed_wls_and_position_recovery() -> Result<(), String> {
+    let directions = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let obs: Vec<_> = directions
+        .iter()
+        .map(|&l| Observation {
+            sat_id: 0,
+            elevation_deg: 60.0,
+            cn0_dbhz: 45.0,
+            line_of_sight: l,
+            code_residual_m: 7.0 - l[0] * 2.0 + l[1] * 3.0 - l[2] * 4.0,
+            carrier_residual_m: 0.0,
+            range_rate_residual_mps: None,
+            code_sigma_m: 1.0,
+            rate_sigma_mps: 1.0,
+        })
+        .collect();
+    let (x, _) = solve(&obs, true, false).ok_or("singular")?;
+    for (a, b) in x.into_iter().zip([7.0, 2.0, -3.0, 4.0]) {
+        assert!((a - b).abs() < 1e-12);
+    }
+    assert!(solve(&obs[..2], true, false).is_none());
+    Ok(())
+}
+
+#[test]
+fn friis_rejects_downstream_noise_after_lna() {
+    let mut rx = Receiver {
+        stages: vec![
+            RfStage {
+                gain_db: 20.0,
+                noise_figure_db: 3.0,
+                ..RfStage::default()
+            },
+            RfStage {
+                gain_db: 0.0,
+                noise_figure_db: 10.0,
+                ..RfStage::default()
+            },
+        ],
+        ..Receiver::default()
+    };
+    let forward = rf_budget(&rx);
+    let expected = 10.0 * (10.0_f64.powf(0.3) + 0.09).log10();
+    assert!((forward.noise_figure_db - expected).abs() < 1e-12);
+    rx.stages.reverse();
+    assert!(rf_budget(&rx).noise_figure_db > forward.noise_figure_db + 7.0);
+}
+
+#[test]
+fn orbit_radius_and_wgs84_geometry() {
+    let c = Scenario::default();
+    for t in [0.0, 1000.0, 10000.0, 80000.0] {
+        let r = norm(position(&c.sky, 0, t));
+        assert!(r >= c.sky.orbit_radius_m * (1.0 - c.sky.eccentricity) - 1e-6);
+        assert!(r <= c.sky.orbit_radius_m * (1.0 + c.sky.eccentricity) + 1e-6);
+    }
+    let (p, u) = site_ecef(&c.site);
+    assert!((norm(u) - 1.0).abs() < 1e-12);
+    assert!((6.35e6..6.39e6).contains(&norm(p)));
+}
+
+#[test]
+fn allan_deviation_reference_signals() -> Result<(), String> {
+    let constant: Vec<_> = (0..100).map(|i| f64::from(i) * 0.125).collect();
+    let m = stability(&constant, 1.0, 4).ok_or("missing metric")?;
+    assert!(m.overlapping_adev.abs() < 1e-15);
+    assert!((m.mtie_s - 0.5).abs() < 1e-15);
+    let drift: Vec<_> = (0..100).map(|i| 0.5 * f64::from(i).powi(2)).collect();
+    for k in [1, 2, 5, 10] {
+        let m = stability(&drift, 1.0, k).ok_or("missing metric")?;
+        assert!((m.overlapping_adev - k as f64 / 2.0_f64.sqrt()).abs() < 1e-12);
+        assert!((m.modified_adev.ok_or("missing mdev")? - m.overlapping_adev).abs() < 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn ou_stationary_variance_and_correlation() {
+    let mut ou = Ou::default();
+    let mut ss = 0.0;
+    let mut cross = 0.0;
+    let mut last = 0.0;
+    for i in 0..100_000 {
+        let x = ou.advance(2.0, 3.0, 1.0, normal(17, 2, 0, i));
+        if i > 0 {
+            ss += x * x;
+            cross += x * last;
+        }
+        last = x;
+    }
+    assert!((ss / 99999.0 - 4.0).abs() < 0.15);
+    assert!((cross / ss - (-1.0_f64 / 3.0).exp()).abs() < 0.02);
+}
+
+#[test]
+fn pair_interaction_and_seed_reproducibility() -> Result<(), String> {
+    let mut c = no_noise();
+    c.duration_s = 1000.0;
+    c.warmup_s = 0.0;
+    c.controller.mode = ControlMode::FreeRunning;
+    c.oscillator.white_fm_1s = 1e-9;
+    let study = Study {
+        seeds: vec![8, 9],
+        taus_s: vec![1.0, 10.0],
+        interventions: vec![
+            Intervention {
+                name: "white fm".into(),
+                changes: vec![Change {
+                    path: "/oscillator/white_fm_1s".into(),
+                    factor: 0.0,
+                }],
+            },
+            Intervention {
+                name: "timestamp".into(),
+                changes: vec![Change {
+                    path: "/rx/timestamp_jitter_s".into(),
+                    factor: 0.0,
+                }],
+            },
+        ],
+        pair_interactions: true,
+    };
+    let res = evaluate(&c, &study)?;
+    let base = res.baseline[0].stability[0].overlapping_adev;
+    assert!((0.8e-9..1.2e-9).contains(&base));
+    assert!(res.trials[0].metrics[0].stability[0].overlapping_adev < 1e-17);
+    assert_eq!(res.trials[1].metrics[0].stability[0].overlapping_adev, base);
+    assert!(
+        res.interactions[0]
+            .effects
+            .iter()
+            .all(|e| e.mean_improvement.abs() < 1e-14)
+    );
+    assert!(
+        apply(
+            &c,
+            &[Change {
+                path: "/does_not_exist".into(),
+                factor: 0.5
+            }]
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn frequency_response_has_expected_low_frequency_rejection() -> Result<(), String> {
+    let c = Scenario::default();
+    let r = analyze(&c, 512)?;
+    let first = r.points.first().ok_or("no response")?;
+    let last = r.points.last().ok_or("no response")?;
+    assert!(first.phase_disturbance_gain.ok_or("no gain")? < 1e-4);
+    assert!(first.ambient_to_crystal_gain.ok_or("no gain")? < 1e-2);
+    assert!(last.measurement_phase_to_output_gain.ok_or("no gain")? < 0.1);
+    assert!(
+        r.gpsdo
+            .ok_or("no margin")?
+            .phase_margin_deg
+            .ok_or("no crossing")?
+            > 0.0
+    );
+    Ok(())
+}
