@@ -1,0 +1,18 @@
+{
+  "gpsdo": {
+    "peak_sensitivity": 1.0133590973474236,
+    "min_distance_to_minus_one": 0.9868170154268191,
+    "first_unity_gain_hz": 0.0009475364132995363,
+    "phase_margin_deg": 69.04197166822036,
+    "first_minus_180_hz": 0.15292948870561918,
+    "gain_margin_db": 51.78432027768391
+  },
+  "oven": {
+    "peak_sensitivity": 1.0310067142545527,
+    "min_distance_to_minus_one": 0.9699257882360431,
+    "first_unity_gain_hz": 0.00947536126757276,
+    "phase_margin_deg": 93.03913081969573,
+    "first_minus_180_hz": null,
+    "gain_margin_db": null
+  }
+}

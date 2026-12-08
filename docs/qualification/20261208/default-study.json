@@ -1,0 +1,154 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "taus_s": [],
+  "interventions": [
+    {
+      "name": "ephemeris",
+      "changes": [
+        {
+          "path": "/sky/ephemeris_sigma_m",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "satellite_clock",
+      "changes": [
+        {
+          "path": "/sky/satellite_clock_sigma_s",
+          "factor": 0.5
+        },
+        {
+          "path": "/sky/common_clock_sigma_s",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "atmosphere",
+      "changes": [
+        {
+          "path": "/sky/ionosphere_sigma_m",
+          "factor": 0.5
+        },
+        {
+          "path": "/sky/troposphere_sigma_m",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "multipath",
+      "changes": [
+        {
+          "path": "/sky/multipath_sigma_m",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "receiver_tracking",
+      "changes": [
+        {
+          "path": "/rx/dll_bandwidth_hz",
+          "factor": 0.5
+        },
+        {
+          "path": "/rx/pll_bandwidth_hz",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "timestamp",
+      "changes": [
+        {
+          "path": "/rx/timestamp_resolution_s",
+          "factor": 0.5
+        },
+        {
+          "path": "/rx/timestamp_jitter_s",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "oscillator_noise",
+      "changes": [
+        {
+          "path": "/oscillator/white_fm_1s",
+          "factor": 0.5
+        },
+        {
+          "path": "/oscillator/rw_fm",
+          "factor": 0.5
+        },
+        {
+          "path": "/oscillator/flicker_fm_per_pole",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "thermal_sensitivity",
+      "changes": [
+        {
+          "path": "/oscillator/linear_tempco_per_k",
+          "factor": 0.5
+        },
+        {
+          "path": "/oscillator/quadratic_tempco_per_k2",
+          "factor": 0.5
+        },
+        {
+          "path": "/oscillator/cubic_tempco_per_k3",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "power_supply",
+      "changes": [
+        {
+          "path": "/oscillator/supply_noise_v",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "actuation",
+      "changes": [
+        {
+          "path": "/oscillator/actuator_step",
+          "factor": 0.5
+        },
+        {
+          "path": "/oscillator/actuator_noise",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "oven_sensor",
+      "changes": [
+        {
+          "path": "/thermal/sensor_noise_k",
+          "factor": 0.5
+        },
+        {
+          "path": "/thermal/sensor_resolution_k",
+          "factor": 0.5
+        },
+        {
+          "path": "/thermal/heater_step_w",
+          "factor": 0.5
+        }
+      ]
+    }
+  ],
+  "pair_interactions": false
+}
