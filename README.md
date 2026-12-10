@@ -9,6 +9,8 @@ cargo run --release --locked -- default > examples/baseline.json
 cargo run --release --locked -- default-study > examples/study.json
 cargo run --release --locked -- run examples/baseline.json results/baseline
 cargo run --release --locked -- response examples/baseline.json results/response
+cargo run --release --locked -- budget examples/baseline.json results/budget
+cargo run --release --locked -- spectrum examples/baseline.json 8192 results/spectrum
 cargo run --release --locked -- study examples/baseline.json examples/study.json results/study
 ```
 
@@ -24,7 +26,7 @@ All configuration fields use SI units unless the name indicates otherwise. Parti
 - PI, two-state Kalman and free-running alternatives, no true phase or frequency leakage into the control law.
 - OADEV, MDEV, TDEV, MTIE, absolute time error, holdover, availability, frequency RMS, thermal RMS and saturation.
 - Deterministic independent random streams per source/channel/epoch, paired multi-seed sensitivity experiments, uncertainty of the paired mean, pair interactions.
-- Nominal sampled PI and thermal frequency response including actuator and measurement latency. Margins are sampled diagnostics, not a proof of stability.
+- Sampled PI and thermal frequency response including actuator, steady common-mode DLL/PLL/Hatch and measurement latency. Conditional linear phase-noise and Allan variance budgets account for multirate aliases and correlated temperature paths; empirical Welch auto/cross spectra retain correlations and missing epochs. Margins are sampled diagnostics, not a proof of stability.
 
 See [model equations and limitations](docs/model.md). The defaults are illustrative priors, not characterized hardware. The Rust traits ClockPlant, TimingReceiver and Discipline support alternate implementations. The scenario and results are intended to be reproducible and usable with bench measurements and circuit characterization.
 
