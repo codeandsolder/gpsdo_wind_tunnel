@@ -1,0 +1,11 @@
+{
+  "plant_segments": 18,
+  "receiver_segments": 18,
+  "resolution_hz": 0.0001220703125,
+  "equivalent_noise_bandwidth_hz": 0.00018310546875000054,
+  "core_psd_power_balance_max_absolute_error_relative_to_peak": 1.0268449859065247e-12,
+  "integrated_free_frequency_variance": 4.741079486285446e-22,
+  "integrated_applied_frequency_variance": 4.122312563363165e-21,
+  "integrated_twice_cross_covariance": -1.1238031462291668e-22,
+  "integrated_core_frequency_variance": 4.4840401973688146e-21
+}

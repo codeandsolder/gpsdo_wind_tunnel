@@ -21,3 +21,9 @@ gpsdo_wind_tunnel run rapid.json rapid-results
 The importer chooses the union of usable satellite coverage, allows one second for transmit-time iteration, caps duration at a day, chooses up to two hours warmup, and disables synthetic independent satellite orbit and clock errors. Other default plant/receiver/environment parameters are unchanged. Broadcast navigation message availability uses the RINEX transmission timestamp and 30 s decode delay; precise products are retrospective. The final product is a comparison reference, not independent UTC truth. The output is simulated GPSDO phase, not a reconstruction of the measured WROC receiver clock. The previous WROC observation analysis and its independent comparison metrics live alongside the raw archive.
 
 Raw products, expanded scenario JSON and full traces are intentionally not committed; the input manifest and commands are sufficient to reproduce them.
+
+## Results
+
+The updated simulator's debug binary successfully imported both full-day products and executed both replays. The exact input and output metadata are retained in the metrics files. `wroc-common-interval.json` aligns the two output traces to the common post-warmup grid, so the final 30-second coverage difference is not a confounder. This is a one-seed comparison with fixed synthetic receiver/plant noise and real product differences, not a measured station-clock fit.
+
+The linear noise budget and cross-spectral analyzer were also exercised on the default synthetic scenario. `default-linear-budget.json` retains all Allan variance contributions. `default-spectrum-summary.json` verifies the measured PSD identity `S_core = S_free + S_applied + 2 Re(S_free,applied)` across all bins, demonstrating that closed-loop cancellation is retained rather than incorrectly summing independent powers. Full spectra and large traces are reproducible and omitted from Git.
