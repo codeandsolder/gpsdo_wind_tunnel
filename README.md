@@ -16,10 +16,10 @@ All configuration fields use SI units unless the name indicates otherwise. Parti
 
 ## Modeling boundary
 
-- GPS SP3-c/d truth and model import, or synthetic Kepler orbits, ECEF geometry, receive/transmit time, separate ephemeris and satellite clock residuals, common reference errors, correlated ionosphere/troposphere and multipath.
+- GPS SP3-c/d orbit and independent RINEX CLK truth/model import, causal RINEX 3 GPS LNAV model, or synthetic Kepler orbits, ECEF geometry, receive/transmit time, separate ephemeris and satellite clock residuals, common reference errors, correlated ionosphere/troposphere and multipath.
 - Configurable RF cascade with Friis noise figure, implementation loss, delay and temperature drift. Per-channel C/N0, acquisition/lock, DLL/PLL reduced-order response and noise, cycle slips, code and carrier residuals, carrier-derived Doppler and Hatch smoothing.
 - Surveyed position or joint position-clock weighted least squares, timestamp jitter, quantization and latency.
-- White/flicker/random-walk FM, aging, temperature polynomial, supply pushing, quantized bounded actuator with first-order dynamics, two-node thermal plant and oven PI.
+- White/flicker/random-walk FM with exact stochastic interval integration, aging, temperature polynomial, supply pushing, quantized bounded actuator with first-order dynamics, two-node thermal plant and oven PI.
 - Shared measured or stochastic disturbance ports with direct gain and first-order transfer poles; separate core phase, receiver delay and output delay.
 - PI, two-state Kalman and free-running alternatives, no true phase or frequency leakage into the control law.
 - OADEV, MDEV, TDEV, MTIE, absolute time error, holdover, availability, frequency RMS, thermal RMS and saturation.
@@ -30,7 +30,7 @@ See [model equations and limitations](docs/model.md). The defaults are illustrat
 
 ## Measured inputs and coupling
 
-Use `import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json` to replace synthetic geometry and clock errors with actual GPS orbit/clock products. Both products must use GPS time and the same reference frame. See `examples/coupled.json` for one measured disturbance driving several transfer functions, and `examples/interactions.json` for paired factorial studies.
+Use `import-products TRUTH.sp3 SCENARIO.json --truth-clock TRUTH.clk --broadcast NAV.rnx --site-ecef X Y Z` for causal GPS LNAV model replay against precise truth, or `--model-orbit MODEL.sp3 --model-clock MODEL.clk` for retrospective precise-product comparisons. Clock and orbit files can have independent sample rates. Precise products must use GPS time and matching reference frames. The convenience `import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json` uses embedded SP3 clocks. See `examples/coupled.json` for one measured disturbance driving several transfer functions, and `examples/interactions.json` for paired factorial studies.
 
 ## Validation
 
