@@ -12,9 +12,10 @@ cargo run --release --locked -- response examples/baseline.json results/response
 cargo run --release --locked -- budget examples/baseline.json results/budget
 cargo run --release --locked -- spectrum examples/baseline.json 8192 results/spectrum
 cargo run --release --locked -- study examples/baseline.json examples/study.json results/study
+cargo run --release --locked -- study examples/baseline.json examples/controller-grid.json results/grid
 ```
 
-All configuration fields use SI units unless the name indicates otherwise. Partial JSON objects inherit defaults; unknown fields fail rather than silently changing the experiment. Output includes resolved configuration, trace.csv and metrics.json or results.json/ranking.csv. The study's JSON pointer changes are multiplicative, and can target any numeric parameter, including a particular RF stage. The sign of an improvement is baseline minus intervention; a negative value means the intervention made things worse. Compare rankings at each tau, not just a scalar aggregate. Set pair_interactions to true to measure synergy or antagonism between changes.
+All configuration fields use SI units unless the name indicates otherwise. Partial JSON objects inherit defaults; unknown fields fail rather than silently changing the experiment. Output includes resolved configuration, trace.csv and metrics.json or results.json/ranking.csv. Study changes use typed JSON-pointer operations: `{"operation":"scale","path":"/oscillator/white_fm_1s","factor":0.5}` or `{"operation":"set","path":"/controller/mode","value":"kalman"}`. They can target numeric, categorical or composite configuration values, including a particular RF stage. The sign of an improvement is baseline minus intervention; a negative value means the intervention made things worse. Compare rankings at each tau, not just a scalar aggregate. Set pair_interactions to true to measure synergy or antagonism between changes.
 
 ## Modeling boundary
 
