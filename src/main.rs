@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -95,6 +95,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             write_csv(&out.join("trace.csv"), &rows)?;
             write_json(&out.join("metrics.json"), &metrics)?;
             println!("{}", serde_json::to_string_pretty(&metrics)?);
+        }
+        [cmd, path, out] if cmd == "budget" => {
+            let cfg: Scenario = read(path)?;
+            let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
+            let taus: Vec<_> = default_taus(period)
+                .into_iter()
+                .filter(|t| *t <= cfg.duration_s * 0.5)
+                .collect();
+            let bins = taus
+                .last()
+                .map_or(4096, |t| ((t / period * 16.0).ceil() as usize).max(4096));
+            let budget = gpsdo_wind_tunnel::budget::analyze(&cfg, &taus, bins)?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("budget.json"), &budget)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
+            println!(
+                "{} sources, {} averaging intervals",
+                budget.sources.len(),
+                budget.allan.len()
+            );
+        }
+        [cmd, path, segment, out] if cmd == "spectrum" => {
+            let cfg: Scenario = read(path)?;
+            let rows = run(&cfg)?;
+            let spectra =
+                gpsdo_wind_tunnel::spectrum::analyze_trace(&rows, &cfg, segment.parse()?)?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("spectrum.json"), &spectra)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
+            println!(
+                "{} complete plant segments",
+                spectra.plant.accepted_segments
+            );
         }
         [cmd, path, out] if cmd == "response" => {
             let cfg: Scenario = read(path)?;

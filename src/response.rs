@@ -1,25 +1,25 @@
 //! Small-signal discrete-time frequency response around unsaturated operation.
 //! The GPSDO response isolates the PI clock loop; receiver tracking and nonlinear
 //! phenomena are evaluated by the observation-domain time simulation.
-use crate::config::{ControlMode, Scenario};
+use crate::config::{ControlMode, ObservationMode, Scenario};
 use serde::Serialize;
 use std::f64::consts::TAU;
 use std::ops::{Add, Div, Mul, Sub};
 
 #[derive(Clone, Copy)]
-struct Complex {
+pub(crate) struct Complex {
     re: f64,
     im: f64,
 }
 impl Complex {
-    fn real(re: f64) -> Self {
+    pub(crate) fn real(re: f64) -> Self {
         Self { re, im: 0.0 }
     }
-    fn unit(phase: f64) -> Self {
+    pub(crate) fn unit(phase: f64) -> Self {
         let (im, re) = phase.sin_cos();
         Self { re, im }
     }
-    fn abs(self) -> f64 {
+    pub(crate) fn abs(self) -> f64 {
         self.re.hypot(self.im)
     }
     fn phase(self) -> f64 {
@@ -71,6 +71,8 @@ pub struct ResponsePoint {
     pub open_loop_phase_deg: Option<f64>,
     pub phase_disturbance_gain: Option<f64>,
     pub measurement_phase_to_output_gain: Option<f64>,
+    pub reference_phase_to_output_gain: Option<f64>,
+    pub receiver_common_tracking_gain: Option<f64>,
     pub free_frequency_to_phase_s: Option<f64>,
     pub oven_open_loop_gain: Option<f64>,
     pub oven_open_loop_phase_deg: Option<f64>,
@@ -147,60 +149,50 @@ fn first_pole(tau: f64, dt: f64, z: Complex) -> Complex {
     Complex::real(1.0 - a) / (z - Complex::real(a))
 }
 
-/// Frequency response over the smaller of the plant and receiver Nyquist
-/// intervals. Margins are sampled diagnostics, not a proof of closed-loop stability.
-pub fn analyze(cfg: &Scenario, points: usize) -> Result<Response, String> {
-    cfg.validate()?;
-    if !(16..=100_000).contains(&points) {
-        return Err("response requires 16–100000 points".into());
+#[derive(Clone, Copy)]
+pub(crate) struct ClockTransfers {
+    open_loop: Option<Complex>,
+    pub(crate) disturbance: f64,
+    pub(crate) measurement: f64,
+    pub(crate) reference: f64,
+    pub(crate) free_frequency: f64,
+    pub(crate) tracking: f64,
+    pub(crate) free_frequency_end: Complex,
+    pub(crate) reference_bias: Complex,
+}
+
+fn tracking(cfg: &Scenario, period: f64, z: Complex) -> Complex {
+    // At a valid steady epoch the DLL/PLL states incorporate the current
+    // input, so their ZOH transfer has a numerator z, not a sample delay.
+    let sampled_pole = |bandwidth: f64| {
+        let a = (-4.0 * bandwidth * period).exp();
+        Complex::real(1.0 - a) * z / (z - Complex::real(a))
+    };
+    let code = sampled_pole(cfg.rx.dll_bandwidth_hz);
+    match cfg.rx.measurement_mode {
+        ObservationMode::Code => code,
+        ObservationMode::CarrierSmoothedCode => {
+            let alpha = (period / cfg.rx.hatch_window_s).min(1.0);
+            let beta = Complex::real(1.0 - alpha);
+            let inv_z = Complex::real(1.0) / z;
+            (Complex::real(alpha) * code
+                + beta * (Complex::real(1.0) - inv_z) * sampled_pole(cfg.rx.pll_bandwidth_hz))
+                / (Complex::real(1.0) - beta * inv_z)
+        }
     }
-    let dt = cfg.step_s;
-    let period = dt * f64::from(cfg.receiver_period_steps);
-    let hi = 0.49 / period;
-    let lo = (1.0 / cfg.duration_s / 10.0).min(hi * 1e-4);
-    let mut out = Vec::with_capacity(points);
-    let mut gps = Vec::new();
-    let mut oven = Vec::new();
-    let t = &cfg.thermal;
-    for i in 0..points {
-        let f = (lo.ln() + (hi.ln() - lo.ln()) * i as f64 / (points - 1) as f64).exp();
-        let z = Complex::unit(TAU * f * dt);
-        let one = Complex::real(1.0);
-        let p = first_pole(t.oven_tau_s, dt, z);
-        let a = (-dt / t.oven_tau_s).exp();
-        let b = (-dt / t.crystal_tau_s).exp();
-        let k = if (t.oven_tau_s - t.crystal_tau_s).abs() < 1e-8 * t.oven_tau_s.max(t.crystal_tau_s)
-        {
-            dt / t.crystal_tau_s * b
-        } else {
-            t.oven_tau_s / (t.oven_tau_s - t.crystal_tau_s) * (a - b)
-        };
-        // Exact cascaded RC ZOH (includes input feedthrough in the crystal state update).
-        let cascade = (Complex::real(k) * p + Complex::real(1.0 - b - k)) / (z - Complex::real(b));
-        let heater = Complex::real(t.heater_k_per_w);
-        let oc = pi(t.kp_w_per_k, t.ki_w_per_k_s, dt, z);
-        let ol = p * heater * oc;
-        let os = one / (one + ol);
-        oven.push((f, ol));
-        let mut row = ResponsePoint {
-            frequency_hz: f,
-            open_loop_gain: None,
-            open_loop_phase_deg: None,
-            phase_disturbance_gain: None,
-            measurement_phase_to_output_gain: None,
-            free_frequency_to_phase_s: None,
-            oven_open_loop_gain: Some(ol.abs()),
-            oven_open_loop_phase_deg: Some(ol.phase().to_degrees()),
-            ambient_to_crystal_gain: Some((cascade * os).abs()),
-            sensor_noise_to_crystal_gain: Some((cascade * heater * oc * os).abs()),
-            heater_noise_to_crystal_k_per_w: Some((cascade * heater * os).abs()),
-        };
-        let z = Complex::unit(TAU * f * period);
-        let plant_free = Complex::real(period) / (z - one);
-        if matches!(cfg.controller.mode, ControlMode::Pi) {
+}
+
+pub(crate) fn clock_transfers(cfg: &Scenario, f: f64) -> Option<ClockTransfers> {
+    let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
+    let z = Complex::unit(TAU * f * period);
+    let one = Complex::real(1.0);
+    let plant_free = Complex::real(period) / (z - one);
+    let tracking = tracking(cfg, period, z);
+    match cfg.controller.mode {
+        ControlMode::Pi => {
             let tau = cfg.oscillator.actuator_tau_s;
             let a = (-period / tau).exp();
-            let b = tau * (1.0 - a);
+            let b = tau * (-(-period / tau).exp_m1());
             let plant = Complex::real(cfg.oscillator.actuator_gain)
                 * (Complex::real(period - b)
                     + Complex::real(b) * Complex::real(1.0 - a) / (z - Complex::real(a)))
@@ -208,20 +200,114 @@ pub fn analyze(cfg: &Scenario, points: usize) -> Result<Response, String> {
             let w = TAU / cfg.controller.natural_period_s;
             let control = pi(2.0 * cfg.controller.damping * w, w * w, period, z);
             let delay = Complex::unit(-TAU * f * period * f64::from(cfg.rx.latency_epochs));
-            let l = plant * control * delay;
+            let forward = plant * control * delay;
+            let l = forward * tracking;
             let s = one / (one + l);
-            gps.push((f, l));
-            row.open_loop_gain = Some(l.abs());
-            row.open_loop_phase_deg = Some(l.phase().to_degrees());
-            row.phase_disturbance_gain = Some(s.abs());
-            row.measurement_phase_to_output_gain = Some((plant * control * s).abs());
-            row.free_frequency_to_phase_s = Some((plant_free * s).abs());
-        } else if matches!(cfg.controller.mode, ControlMode::FreeRunning) {
-            row.phase_disturbance_gain = Some(1.0);
-            row.measurement_phase_to_output_gain = Some(0.0);
-            row.free_frequency_to_phase_s = Some(plant_free.abs());
+            Some(ClockTransfers {
+                open_loop: Some(l),
+                disturbance: s.abs(),
+                measurement: (forward * s).abs(),
+                reference: (l * s).abs(),
+                free_frequency: (plant_free * s).abs(),
+                tracking: tracking.abs(),
+                free_frequency_end: plant_free * s * z,
+                reference_bias: Complex::real(-1.0) * l * s,
+            })
         }
-        out.push(row);
+        ControlMode::FreeRunning => Some(ClockTransfers {
+            open_loop: None,
+            disturbance: 1.0,
+            measurement: 0.0,
+            reference: 0.0,
+            free_frequency: plant_free.abs(),
+            tracking: tracking.abs(),
+            free_frequency_end: plant_free * z,
+            reference_bias: Complex::real(0.0),
+        }),
+        ControlMode::Kalman => None,
+    }
+}
+
+pub(crate) struct ThermalTransfers {
+    open_loop: Complex,
+    pub(crate) ambient: f64,
+    pub(crate) sensor: f64,
+    pub(crate) heater: f64,
+    pub(crate) ambient_complex: Complex,
+    pub(crate) sensor_complex: Complex,
+}
+
+pub(crate) fn thermal_transfers(cfg: &Scenario, f: f64) -> ThermalTransfers {
+    let t = &cfg.thermal;
+    let dt = cfg.step_s;
+    let z = Complex::unit(TAU * f * dt);
+    let one = Complex::real(1.0);
+    let p = first_pole(t.oven_tau_s, dt, z);
+    let a = (-dt / t.oven_tau_s).exp();
+    let b = (-dt / t.crystal_tau_s).exp();
+    let k = if (t.oven_tau_s - t.crystal_tau_s).abs() < 1e-8 * t.oven_tau_s.max(t.crystal_tau_s) {
+        dt / t.crystal_tau_s * b
+    } else {
+        t.oven_tau_s / (t.oven_tau_s - t.crystal_tau_s) * (a - b)
+    };
+    let cascade = (Complex::real(k) * p + Complex::real(1.0 - b - k)) / (z - Complex::real(b));
+    let heater = Complex::real(t.heater_k_per_w);
+    let oc = pi(t.kp_w_per_k, t.ki_w_per_k_s, dt, z);
+    let ol = p * heater * oc;
+    let os = one / (one + ol);
+    ThermalTransfers {
+        open_loop: ol,
+        ambient: (cascade * os).abs(),
+        sensor: (cascade * heater * oc * os).abs(),
+        heater: (cascade * heater * os).abs(),
+        ambient_complex: cascade * os,
+        sensor_complex: Complex::real(-1.0) * cascade * heater * oc * os,
+    }
+}
+
+/// Frequency response over the smaller of the plant and receiver Nyquist
+/// intervals. The GPSDO model includes steady locked common-mode DLL/PLL
+/// and Hatch tracking, nominal actuator, PI controller and receiver latency.
+/// Margins are sampled diagnostics, not a proof of closed-loop stability.
+///
+/// # Errors
+/// Invalid scenario or number of response points.
+pub fn analyze(cfg: &Scenario, points: usize) -> Result<Response, String> {
+    cfg.validate()?;
+    if !(16..=100_000).contains(&points) {
+        return Err("response requires 16–100000 points".into());
+    }
+    let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
+    let hi = 0.49 / period;
+    let lo = (1.0 / cfg.duration_s / 10.0).min(hi * 1e-4);
+    let mut out = Vec::with_capacity(points);
+    let mut gps = Vec::new();
+    let mut oven = Vec::new();
+    for i in 0..points {
+        let f = (lo.ln() + (hi.ln() - lo.ln()) * i as f64 / (points - 1) as f64).exp();
+        let thermal = thermal_transfers(cfg, f);
+        oven.push((f, thermal.open_loop));
+        let clock = clock_transfers(cfg, f);
+        if let Some(l) = clock.and_then(|c| c.open_loop) {
+            gps.push((f, l));
+        }
+        out.push(ResponsePoint {
+            frequency_hz: f,
+            open_loop_gain: clock.and_then(|c| c.open_loop).map(Complex::abs),
+            open_loop_phase_deg: clock
+                .and_then(|c| c.open_loop)
+                .map(|l| l.phase().to_degrees()),
+            phase_disturbance_gain: clock.map(|c| c.disturbance),
+            measurement_phase_to_output_gain: clock.map(|c| c.measurement),
+            reference_phase_to_output_gain: clock.map(|c| c.reference),
+            receiver_common_tracking_gain: clock.map(|c| c.tracking),
+            free_frequency_to_phase_s: clock.map(|c| c.free_frequency),
+            oven_open_loop_gain: Some(thermal.open_loop.abs()),
+            oven_open_loop_phase_deg: Some(thermal.open_loop.phase().to_degrees()),
+            ambient_to_crystal_gain: Some(thermal.ambient),
+            sensor_noise_to_crystal_gain: Some(thermal.sensor),
+            heater_noise_to_crystal_k_per_w: Some(thermal.heater),
+        });
     }
     Ok(Response {
         gpsdo: if gps.is_empty() {

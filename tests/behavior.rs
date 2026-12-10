@@ -546,3 +546,182 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
     assert!(norm(sub(xyz, recovered)) < 1e-6);
     Ok(())
 }
+
+#[test]
+fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
+    use std::f64::consts::TAU;
+    let n = 256;
+    let k = 16;
+    let dt = 0.25;
+    let shift = 0.7;
+    let x: Vec<_> = (0..4 * n)
+        .map(|i| Some(2.0 * (TAU * f64::from(k * i) / f64::from(n)).cos()))
+        .collect();
+    let y: Vec<_> = (0..4 * n)
+        .map(|i| Some(6.0 * (TAU * f64::from(k * i) / f64::from(n) + shift).cos()))
+        .collect();
+    let sum: Vec<_> = x
+        .iter()
+        .zip(&y)
+        .map(|(x, y)| x.zip(*y).map(|(a, b)| a + b))
+        .collect();
+    let s = welch(
+        &[
+            Signal {
+                name: "x",
+                unit: "V",
+                values: &x,
+            },
+            Signal {
+                name: "y",
+                unit: "V",
+                values: &y,
+            },
+            Signal {
+                name: "sum",
+                unit: "V",
+                values: &sum,
+            },
+        ],
+        WelchConfig {
+            step_s: dt,
+            segment_samples: n as usize,
+            hop_samples: n as usize / 2,
+        },
+    )?;
+    let energy = s.auto[0].density.iter().sum::<f64>() * s.resolution_hz;
+    assert!((energy - 2.0).abs() < 1e-12);
+    let cross = &s.cross[0];
+    assert!(
+        (cross.transfer_real[k as usize].ok_or("missing transfer")? - 3.0 * shift.cos()).abs()
+            < 1e-12
+    );
+    assert!(
+        (cross.transfer_imaginary[k as usize].ok_or("missing transfer")? - 3.0 * shift.sin()).abs()
+            < 1e-12
+    );
+    assert!((cross.coherence[k as usize].ok_or("missing coherence")? - 1.0).abs() < 1e-12);
+    for j in 0..s.frequencies_hz.len() {
+        let predicted = s.auto[0].density[j] + s.auto[1].density[j] + 2.0 * cross.real[j];
+        assert!((predicted - s.auto[2].density[j]).abs() < 1e-10);
+    }
+    Ok(())
+}
+
+#[test]
+fn welch_white_noise_normalization_and_missing_windows() -> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
+    let n = 256;
+    let mut x: Vec<_> = (0..256 * 128).map(|i| Some(normal(16, 3, 0, i))).collect();
+    x[10] = None;
+    let y = x.clone();
+    let s = welch(
+        &[
+            Signal {
+                name: "x",
+                unit: "s",
+                values: &x,
+            },
+            Signal {
+                name: "y",
+                unit: "s",
+                values: &y,
+            },
+        ],
+        WelchConfig {
+            step_s: 2.0,
+            segment_samples: n,
+            hop_samples: n,
+        },
+    )?;
+    assert_eq!(s.candidate_segments, 128);
+    assert_eq!(s.accepted_segments, 127);
+    let variance = s.auto[0].density.iter().sum::<f64>() * s.resolution_hz;
+    assert!((variance - 1.0).abs() < 0.05);
+    assert!(
+        s.cross[0]
+            .coherence
+            .iter()
+            .flatten()
+            .all(|v| (*v - 1.0).abs() < 1e-10)
+    );
+    assert!(
+        welch(
+            &[Signal {
+                name: "x",
+                unit: "s",
+                values: &x[..n]
+            }],
+            WelchConfig {
+                step_s: 2.0,
+                segment_samples: n,
+                hop_samples: n
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn analytical_noise_budget_matches_white_and_random_walk_fm() -> Result<(), String> {
+    let mut cfg = no_noise();
+    cfg.controller.mode = ControlMode::FreeRunning;
+    cfg.oscillator.initial_fractional_frequency = 0.0;
+    cfg.oscillator.white_fm_1s = 2e-10;
+    cfg.oscillator.rw_fm = 1e-11;
+    cfg.oscillator.flicker_fm_per_pole = 3e-11;
+    cfg.oscillator.flicker_tau_s = vec![0.7];
+    for cadence in [1, 5, 10] {
+        cfg.receiver_period_steps = cadence;
+        let tau = 10.0 * f64::from(cadence);
+        let budget = gpsdo_wind_tunnel::budget::analyze(&cfg, &[tau], 4096)?;
+        let b = &budget.allan[0];
+        let by_name = |name: &str| {
+            budget
+                .sources
+                .iter()
+                .position(|v| v == name)
+                .map(|i| b.component_adev[i])
+                .ok_or("missing source")
+        };
+        let white = by_name("white_fm")?;
+        assert!((white / (cfg.oscillator.white_fm_1s / tau.sqrt()) - 1.0).abs() < 1e-6);
+        let rw = by_name("random_walk_fm")?;
+        assert!((rw / (cfg.oscillator.rw_fm * (tau / 3.0).sqrt()) - 1.0).abs() < 1e-6);
+        let ratio = tau / 0.7;
+        let expected = cfg.oscillator.flicker_fm_per_pole
+            * ((2.0 * ratio - 3.0 + 4.0 * (-ratio).exp() - (-2.0 * ratio).exp()) / ratio.powi(2))
+                .sqrt();
+        let actual = by_name("flicker_fm")?;
+        assert!((actual / expected - 1.0).abs() < 1e-6);
+        assert!((b.component_variance_fraction.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn analytic_budget_correlates_shared_ambient_paths() -> Result<(), String> {
+    let mut cfg = no_noise();
+    cfg.duration_s = 3600.0;
+    cfg.warmup_s = 0.0;
+    cfg.thermal.ambient_noise_k = 1.0;
+    cfg.thermal.ambient_noise_correlation_s = 50.0;
+    cfg.oscillator.linear_tempco_per_k = 1e-9;
+    cfg.rx.stages = vec![RfStage {
+        delay_tempco_s_per_k: 1e-8,
+        ..RfStage::default()
+    }];
+    cfg.receiver_period_steps = 5;
+    let tau = [100.0];
+    let correlated = gpsdo_wind_tunnel::budget::analyze(&cfg, &tau, 4096)?;
+    cfg.rx.stages[0].delay_tempco_s_per_k = 0.0;
+    let thermal = gpsdo_wind_tunnel::budget::analyze(&cfg, &tau, 4096)?;
+    cfg.rx.stages[0].delay_tempco_s_per_k = 1e-8;
+    cfg.oscillator.linear_tempco_per_k = 0.0;
+    let rf = gpsdo_wind_tunnel::budget::analyze(&cfg, &tau, 4096)?;
+    let v = |b: &gpsdo_wind_tunnel::budget::NoiseBudget| b.allan[0].total_adev.powi(2);
+    assert!((v(&correlated) - v(&thermal) - v(&rf)).abs() > 0.01 * (v(&thermal) + v(&rf)));
+    Ok(())
+}

@@ -64,21 +64,10 @@ impl IntegratedOu {
     #[must_use]
     pub fn advance(&mut self, sigma: f64, tau: f64, dt: f64, z: [f64; 3]) -> Interval {
         let start = *self.endpoint.get_or_insert(sigma * z[0]);
-        let ratio = dt / tau;
-        let decay = -(-ratio).exp_m1();
-        let endpoint_var = -(-2.0 * ratio).exp_m1();
-        let endpoint_std = endpoint_var.sqrt();
-        let endpoint = (1.0 - decay) * start + sigma * endpoint_std * z[1];
-        // Integral of (1-exp(-u))^2. The expansion prevents cancellation.
-        let integral = if ratio < 0.01 {
-            ratio.powi(3) * (1.0 / 3.0 + ratio * (-0.25 + ratio * (7.0 / 60.0 - ratio / 24.0)))
-        } else {
-            ratio - 2.0 * decay + endpoint_var * 0.5
-        };
-        let mean_std_squared = 2.0 * integral / ratio.powi(2);
-        let correlated = decay.powi(2) / (ratio * endpoint_std);
-        let bridge = (mean_std_squared - correlated.powi(2)).max(0.0).sqrt();
-        let mean = decay / ratio * start + sigma * (correlated * z[1] + bridge * z[2]);
+        let coeff = ou_coefficients(dt, tau);
+        let endpoint = coeff.endpoint_gain * start + sigma * coeff.endpoint_std * z[1];
+        let mean =
+            coeff.mean_gain * start + sigma * (coeff.correlated * z[1] + coeff.bridge * z[2]);
         self.endpoint = Some(endpoint);
         Interval { endpoint, mean }
     }
@@ -91,5 +80,43 @@ pub fn random_walk_interval(start: f64, diffusion: f64, dt: f64, z: [f64; 2]) ->
     Interval {
         endpoint: start + increment * z[0],
         mean: start + increment * (0.5 * z[0] + z[1] / 12.0_f64.sqrt()),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OuCoefficients {
+    pub(crate) endpoint_gain: f64,
+    pub(crate) endpoint_std: f64,
+    pub(crate) mean_gain: f64,
+    pub(crate) correlated: f64,
+    pub(crate) bridge: f64,
+}
+pub(crate) fn ou_coefficients(dt: f64, tau: f64) -> OuCoefficients {
+    let ratio = dt / tau;
+    if ratio == 0.0 {
+        return OuCoefficients {
+            endpoint_gain: 1.0,
+            endpoint_std: 0.0,
+            mean_gain: 1.0,
+            correlated: 0.0,
+            bridge: 0.0,
+        };
+    }
+    let decay = -(-ratio).exp_m1();
+    let endpoint_var = -(-2.0 * ratio).exp_m1();
+    let endpoint_std = endpoint_var.sqrt();
+    let mean_gain = decay / ratio;
+    let mean_var = if ratio < 0.01 {
+        2.0 * ratio * (1.0 / 3.0 + ratio * (-0.25 + ratio * (7.0 / 60.0 - ratio / 24.0)))
+    } else {
+        2.0 * (1.0 - 2.0 * mean_gain + endpoint_var * 0.5 / ratio) / ratio
+    };
+    let correlated = mean_gain * decay / endpoint_std;
+    OuCoefficients {
+        endpoint_gain: (-ratio).exp(),
+        endpoint_std,
+        mean_gain,
+        correlated,
+        bridge: (mean_var - correlated.powi(2)).max(0.0).sqrt(),
     }
 }
