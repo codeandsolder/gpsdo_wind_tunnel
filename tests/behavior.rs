@@ -291,33 +291,46 @@ fn frequency_response_has_expected_low_frequency_rejection() -> Result<(), Strin
 
 #[test]
 fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
-    use gpsdo_wind_tunnel::ephemeris::{EphemerisPoint, interpolate};
+    use gpsdo_wind_tunnel::ephemeris::{
+        ClockPoint, OrbitPoint, interpolate_clock, interpolate_orbit,
+    };
     let mut points: Vec<_> = (0..12)
         .map(|i| {
             let t = f64::from(i) * 30.0;
-            EphemerisPoint {
+            OrbitPoint {
                 time_s: t,
                 position_m: [26e6 + t * t * 0.02, 1000.0 * t, 3.0 * t],
-                clock_s: 1e-6 + t * 1e-10,
                 break_before: false,
             }
         })
         .collect();
     let t = 143.5;
-    let s = interpolate(&points, t, 60.0).ok_or("missing")?;
-    assert!((s.position_m[0] - (26e6 + t * t * 0.02)).abs() < 1e-7);
-    assert!((s.position_m[1] - 1000.0 * t).abs() < 1e-7);
-    assert!((s.clock_s - (1e-6 + t * 1e-10)).abs() < 1e-18);
+    let (position, velocity) = interpolate_orbit(&points, t, 60.0).ok_or("missing")?;
+    let clocks: Vec<_> = (0..60)
+        .map(|i| {
+            let time_s = f64::from(i) * 5.0;
+            ClockPoint {
+                time_s,
+                clock_s: 1e-6 + time_s * 1e-10,
+                break_before: false,
+            }
+        })
+        .collect();
+    let clock = interpolate_clock(&clocks, t, 7.5).ok_or("missing clock")?;
+    assert!((velocity[0] - 0.04 * t).abs() < 1e-8);
+    assert!((position[0] - (26e6 + t * t * 0.02)).abs() < 1e-7);
+    assert!((position[1] - 1000.0 * t).abs() < 1e-7);
+    assert!((clock - (1e-6 + t * 1e-10)).abs() < 1e-18);
     points[5].break_before = true;
-    assert!(interpolate(&points, t, 60.0).is_none());
-    assert!(interpolate(&points, -1.0, 60.0).is_none());
-    assert!(interpolate(&points, 400.0, 60.0).is_none());
+    assert!(interpolate_orbit(&points, t, 60.0).is_none());
+    assert!(interpolate_orbit(&points, -1.0, 60.0).is_none());
+    assert!(interpolate_orbit(&points, 400.0, 60.0).is_none());
     Ok(())
 }
 
 #[test]
 fn sp3_import_handles_epoch_alignment_and_units() -> Result<(), String> {
-    use gpsdo_wind_tunnel::ephemeris::import_sp3;
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, ModelTrack, PreciseInput, import_products};
     let header = |day: i32| {
         format!(
             "{:<46}IGS20 FIT TEST\n## 2448 0.00000000 900.00000000 0 0\n%c G  cc GPS ccc cccc\n",
@@ -339,13 +352,34 @@ fn sp3_import_handles_epoch_alignment_and_units() -> Result<(), String> {
         record(10001.1, 2.1),
         record(10002.1, 3.1)
     );
-    let sky = import_sp3(&truth, Some(&model))?;
+    let sky = import_products(
+        PreciseInput {
+            sp3: &truth,
+            clock: None,
+        },
+        ModelInput::Precise(PreciseInput {
+            sp3: &model,
+            clock: None,
+        }),
+    )?;
     assert_eq!(sky.tracks.len(), 1);
     let t = &sky.tracks[0];
-    assert!((t.model[0].time_s - 900.0).abs() < 1e-9);
-    assert!((t.truth[0].position_m[0] - 10e6).abs() < 1e-9);
-    assert!((t.truth[1].clock_s - 2e-6).abs() < 1e-18);
-    assert!(import_sp3(&truth.replace(" GPS ", " UTC "), None).is_err());
+    let ModelTrack::Precise { track } = &t.model else {
+        return Err("missing model".into());
+    };
+    assert!((track.orbit[0].time_s - 900.0).abs() < 1e-9);
+    assert!((t.truth.orbit[0].position_m[0] - 10e6).abs() < 1e-9);
+    assert!((t.truth.clock[1].clock_s - 2e-6).abs() < 1e-18);
+    assert!(
+        import_products(
+            PreciseInput {
+                sp3: &truth.replace(" GPS ", " UTC "),
+                clock: None
+            },
+            ModelInput::Truth
+        )
+        .is_err()
+    );
     Ok(())
 }
 
@@ -412,5 +446,103 @@ fn reference_acquisition_fails_when_oscillator_is_outside_search() -> Result<(),
     cfg.controller.mode = ControlMode::FreeRunning;
     let rows = run(&cfg)?;
     assert!(rows.iter().all(|r| r.fix_phase_s.is_none()));
+    Ok(())
+}
+
+#[test]
+fn integrated_frequency_noise_matches_continuous_time_allan_variance() -> Result<(), String> {
+    use gpsdo_wind_tunnel::noise::{IntegratedOu, random_walk_interval};
+    let mut ou = IntegratedOu::default();
+    let mut x = 0.0;
+    let mut rw = 0.0;
+    let mut rw_phase = 0.0;
+    let mut ou_phase = vec![0.0];
+    let mut brownian_phase = vec![0.0];
+    let dt = 2.0;
+    let tau = 0.7;
+    for i in 0..100_000 {
+        let z = |key| normal(314, key, 0, i);
+        let sample = ou.advance(1.0, tau, dt, [z(0), z(1), z(2)]);
+        x += sample.mean * dt;
+        ou_phase.push(x);
+        let sample = random_walk_interval(rw, 1.0, dt, [z(3), z(4)]);
+        rw = sample.endpoint;
+        rw_phase += sample.mean * dt;
+        brownian_phase.push(rw_phase);
+    }
+    for m in [1, 5, 20] {
+        let interval = m as f64 * dt;
+        let r = interval / tau;
+        let expected = (2.0 * r - 3.0 + 4.0 * (-r).exp() - (-2.0 * r).exp()) / r.powi(2);
+        let actual = stability(&ou_phase, dt, m)
+            .ok_or("missing OU stability")?
+            .overlapping_adev
+            .powi(2);
+        assert!(
+            (actual / expected - 1.0).abs() < 0.05,
+            "OU {interval}: {actual} vs {expected}"
+        );
+        let actual = stability(&brownian_phase, dt, m)
+            .ok_or("missing RW stability")?
+            .overlapping_adev
+            .powi(2);
+        assert!(
+            (actual / (interval / 3.0) - 1.0).abs() < 0.05,
+            "RW {interval}: {actual}"
+        );
+    }
+    let mut long = IntegratedOu::default();
+    for i in 0..100 {
+        let s = long.advance(
+            1.0,
+            1e12,
+            0.01,
+            [0.0, normal(1, 1, 1, i), normal(2, 2, 2, i)],
+        );
+        assert!(s.mean.is_finite() && s.endpoint.is_finite());
+    }
+    Ok(())
+}
+
+#[test]
+fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        ephemeris::{ModelInput, ModelTrack, PreciseInput, import_products},
+        orbit::{norm, site_from_ecef, sub},
+    };
+    let sky = import_products(
+        PreciseInput {
+            sp3: include_str!("fixtures/code-g01.sp3"),
+            clock: Some(include_str!("fixtures/code-g01.clk")),
+        },
+        ModelInput::Broadcast(include_str!("fixtures/wroc-g01.nav")),
+    )?;
+    let track = sky.tracks.first().ok_or("missing G01")?;
+    let ModelTrack::Broadcast { messages } = &track.model else {
+        return Err("missing broadcast model".into());
+    };
+    assert_eq!(messages.len(), 1);
+    let eph = &messages[0];
+    assert!(eph.toe_s.abs() < 1e-10);
+    assert!((eph.transmitted_s + 7200.0).abs() < 1e-10);
+    assert!(track.model_state(0.0, -7201.0).is_none());
+    assert!(track.model_state(7201.0, 7201.0).is_none());
+    assert_eq!(track.truth.clock.len(), 5);
+    assert!((track.truth.max_clock_gap_s - 7.5).abs() < 1e-10);
+    assert!((track.truth.clock[1].clock_s - 0.118320110131e-3).abs() < 1e-18);
+    for t in [0.0, 5.0, 17.5, 20.0] {
+        let truth = track.truth.state(t).ok_or("missing precise state")?;
+        let brdc = track
+            .model_state(t, t - 30.0)
+            .ok_or("missing broadcast state")?;
+        let error = norm(sub(truth.position_m, brdc.position_m));
+        assert!(error < 10.0, "orbit disagreement at {t}: {error} m");
+        assert!((truth.clock_s - brdc.clock_s).abs() < 20e-9);
+    }
+    assert!(track.truth.state(21.0).is_none(), "no clock extrapolation");
+    let xyz = [3_835_750.923, 1_177_250.306, 4_941_605.437];
+    let site = site_from_ecef(xyz).ok_or("invalid station")?;
+    let (recovered, _) = site_ecef(&site);
+    assert!(norm(sub(xyz, recovered)) < 1e-6);
     Ok(())
 }

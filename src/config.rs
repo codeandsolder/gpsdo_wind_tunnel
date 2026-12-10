@@ -170,6 +170,7 @@ pub struct Receiver {
     pub calibrated_delay_s: f64,
     pub interference_loss_db: f64,
     pub latency_epochs: u32,
+    pub nav_decode_latency_s: f64,
     pub estimate_position: bool,
 }
 impl Default for Receiver {
@@ -218,6 +219,7 @@ impl Default for Receiver {
             calibrated_delay_s: 25e-9,
             interference_loss_db: 0.0,
             latency_epochs: 0,
+            nav_decode_latency_s: 30.0,
             estimate_position: false,
         }
     }
@@ -430,6 +432,7 @@ impl Scenario {
             s.multipath_sigma_m,
             s.carrier_multipath_ratio,
             r.acquisition_s,
+            r.nav_decode_latency_s,
             r.cycle_slip_rate_per_s,
             r.timestamp_resolution_s,
             r.timestamp_jitter_s,

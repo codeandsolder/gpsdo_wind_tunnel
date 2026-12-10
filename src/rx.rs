@@ -214,16 +214,9 @@ impl<'a> GnssReceiver<'a> {
             );
             let (predicted, truth, clock_residual) = if let Some(track) = s.recorded.tracks.get(i) {
                 let epoch = time_s + s.recorded.start_offset_s;
-                let model = if track.model.is_empty() {
-                    &track.truth
-                } else {
-                    &track.model
-                };
-                let truth = crate::ephemeris::receive(epoch, self.site, |t| {
-                    crate::ephemeris::interpolate(&track.truth, t, s.recorded.max_gap_s)
-                });
+                let truth = crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t));
                 let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
-                    crate::ephemeris::interpolate(model, t, s.recorded.max_gap_s)
+                    track.model_state(t, epoch - r.nav_decode_latency_s)
                 });
                 let Some((truth, predicted)) = truth.zip(predicted) else {
                     ch.lose_lock();

@@ -1,112 +1,219 @@
-//! Recorded ECEF orbit and clock products. GPS SP3-c/d import is intentionally
-//! explicit about the time scale; no UTC/GPS leap-second guess is made.
-use crate::orbit::{C, EARTH_RATE, Vec3, norm, rotate_z, sub};
+//! Recorded ECEF orbit and clock products, with independent sample rates.
+//! All internal times are relative GPS seconds; UTC is not silently accepted.
+use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EphemerisPoint {
+pub struct OrbitPoint {
     pub time_s: f64,
     pub position_m: Vec3,
+    #[serde(default)]
+    pub break_before: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockPoint {
+    pub time_s: f64,
     pub clock_s: f64,
     #[serde(default)]
     pub break_before: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductTrack {
+    pub orbit: Vec<OrbitPoint>,
+    pub clock: Vec<ClockPoint>,
+    pub max_orbit_gap_s: f64,
+    pub max_clock_gap_s: f64,
+    /// Precise IGS/CODE clocks omit the eccentricity relativity correction.
+    pub apply_relativistic_correction: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelTrack {
+    Truth,
+    Precise {
+        track: ProductTrack,
+    },
+    Broadcast {
+        messages: Vec<crate::broadcast::Ephemeris>,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Track {
     pub name: String,
-    pub truth: Vec<EphemerisPoint>,
-    /// Empty means use truth as the receiver's nominal ephemeris.
-    #[serde(default)]
-    pub model: Vec<EphemerisPoint>,
+    pub truth: ProductTrack,
+    pub model: ModelTrack,
 }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RecordedSky {
     pub epoch_label: String,
     pub start_offset_s: f64,
-    pub max_gap_s: f64,
     pub tracks: Vec<Track>,
 }
+
 impl Default for RecordedSky {
     fn default() -> Self {
         Self {
             epoch_label: String::new(),
             start_offset_s: 1.0,
-            max_gap_s: 1200.0,
             tracks: vec![],
         }
     }
 }
+
+impl ProductTrack {
+    fn validate(&self) -> bool {
+        self.max_orbit_gap_s > 0.0
+            && self.max_orbit_gap_s.is_finite()
+            && self.max_clock_gap_s > 0.0
+            && self.max_clock_gap_s.is_finite()
+            && self.orbit.len() >= 2
+            && self.clock.len() >= 2
+            && self.orbit.windows(2).all(|p| p[0].time_s < p[1].time_s)
+            && self.clock.windows(2).all(|p| p[0].time_s < p[1].time_s)
+            && self
+                .orbit
+                .iter()
+                .all(|p| p.time_s.is_finite() && (6.5e6..1e8).contains(&norm(p.position_m)))
+            && self
+                .clock
+                .iter()
+                .all(|p| p.time_s.is_finite() && p.clock_s.is_finite())
+    }
+
+    /// Interpolate orbit and independent clock, without bridging a flagged gap.
+    #[must_use]
+    pub fn state(&self, time_s: f64) -> Option<SatelliteState> {
+        let (position_m, velocity_mps) =
+            interpolate_orbit(&self.orbit, time_s, self.max_orbit_gap_s)?;
+        let clock = interpolate_clock(&self.clock, time_s, self.max_clock_gap_s)?;
+        let correction = if self.apply_relativistic_correction {
+            -2.0 * dot(position_m, velocity_mps) / C.powi(2)
+        } else {
+            0.0
+        };
+        Some(SatelliteState {
+            position_m,
+            clock_s: clock + correction,
+            group_delay_s: 0.0,
+        })
+    }
+
+    fn coverage(&self) -> Option<(f64, f64)> {
+        Some((
+            self.orbit.first()?.time_s.max(self.clock.first()?.time_s),
+            self.orbit.last()?.time_s.min(self.clock.last()?.time_s),
+        ))
+    }
+}
+
+impl Track {
+    #[must_use]
+    pub fn model_state(&self, time_s: f64, received_by_s: f64) -> Option<SatelliteState> {
+        match &self.model {
+            ModelTrack::Truth => self.truth.state(time_s),
+            ModelTrack::Precise { track } => track.state(time_s),
+            ModelTrack::Broadcast { messages } => {
+                crate::broadcast::select(messages, time_s, received_by_s).map(|e| e.state(time_s))
+            }
+        }
+    }
+}
+
 impl RecordedSky {
+    /// Check all tracks, timestamps and product coverage metadata.
+    ///
+    /// # Errors
+    /// Invalid or duplicate satellite tracks and invalid ephemeris data.
     pub fn validate(&self) -> Result<(), String> {
-        if self.max_gap_s <= 0.0 || self.tracks.len() > 256 {
+        if self.tracks.len() > 256 || !self.start_offset_s.is_finite() {
             return Err("invalid recorded orbit dimensions".into());
         }
-        let mut names = std::collections::HashSet::new();
+        let mut names = HashSet::new();
         for track in &self.tracks {
-            if track.name.is_empty() || !names.insert(&track.name) {
-                return Err("duplicate or empty satellite name".into());
-            }
-            for points in [&track.truth, &track.model] {
-                if points.is_empty() && std::ptr::eq(points, &track.model) {
-                    continue;
+            let model_valid = match &track.model {
+                ModelTrack::Truth => true,
+                ModelTrack::Precise { track } => track.validate(),
+                ModelTrack::Broadcast { messages } => {
+                    !messages.is_empty() && messages.iter().all(crate::broadcast::Ephemeris::valid)
                 }
-                if points.len() < 2
-                    || points.windows(2).any(|p| p[0].time_s >= p[1].time_s)
-                    || points.iter().any(|p| {
-                        norm(p.position_m) < 6.5e6
-                            || !p.time_s.is_finite()
-                            || !p.clock_s.is_finite()
-                            || p.position_m.iter().any(|x| !x.is_finite())
-                    })
-                {
-                    return Err(format!("invalid orbit/clock series for {}", track.name));
-                }
+            };
+            if track.name.is_empty()
+                || !names.insert(&track.name)
+                || !track.truth.validate()
+                || !model_valid
+            {
+                return Err(format!("invalid orbit/clock series for {}", track.name));
             }
         }
         Ok(())
     }
+
+    /// Union coverage across satellites; missing satellites at an epoch are
+    /// handled by receiver availability rather than truncating the entire day.
+    #[must_use]
+    pub fn coverage(&self) -> Option<(f64, f64)> {
+        self.tracks
+            .iter()
+            .filter_map(|t| {
+                let (mut start, mut end) = t.truth.coverage()?;
+                if let ModelTrack::Precise { track } = &t.model {
+                    let (a, b) = track.coverage()?;
+                    start = start.max(a);
+                    end = end.min(b);
+                }
+                (end > start).then_some((start, end))
+            })
+            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
 }
+
 #[derive(Debug, Clone, Copy)]
 pub struct SatelliteState {
     pub position_m: Vec3,
+    /// Physical satellite clock offset including orbital relativity.
     pub clock_s: f64,
+    /// Broadcast L1 group delay relative to the ionosphere-free clock datum.
+    pub group_delay_s: f64,
 }
 
-/// Local Lagrange orbit interpolation (up to nine samples), linear clock
-/// interpolation. Never interpolate across a flagged discontinuity or gap.
-pub fn interpolate(
-    points: &[EphemerisPoint],
-    time_s: f64,
-    max_gap_s: f64,
-) -> Option<SatelliteState> {
-    let upper = points.partition_point(|p| p.time_s < time_s);
-    if let Some(p) = points.get(upper)
-        && p.time_s == time_s
-    {
-        return Some(SatelliteState {
-            position_m: p.position_m,
-            clock_s: p.clock_s,
-        });
+fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint]> {
+    if points.len() < 2 || !t.is_finite() {
+        return None;
     }
-    if upper == 0 || upper >= points.len() {
+    let upper = points.partition_point(|p| p.time_s < t);
+    if t < points.first()?.time_s || t > points.last()?.time_s {
         return None;
     }
     let continuous =
         |i: usize| !points[i].break_before && points[i].time_s - points[i - 1].time_s <= max_gap_s;
-    if !continuous(upper) {
-        return None;
+    let exact = points.get(upper).is_some_and(|p| p.time_s == t);
+    let mut lo;
+    let mut hi;
+    if exact {
+        lo = upper;
+        hi = upper + 1;
+    } else {
+        if upper == 0 || upper >= points.len() || !continuous(upper) {
+            return None;
+        }
+        lo = upper - 1;
+        hi = upper + 1;
     }
-    let mut lo = upper - 1;
-    let mut hi = upper + 1;
-    // Expand toward the nearest available point, staying inside the same arc.
     while hi - lo < 9 {
         let left = lo > 0 && continuous(lo);
         let right = hi < points.len() && continuous(hi);
-        if left && (!right || time_s - points[lo - 1].time_s < points[hi].time_s - time_s) {
+        if left && (!right || t - points[lo - 1].time_s < points[hi].time_s - t) {
             lo -= 1;
         } else if right {
             hi += 1;
@@ -114,28 +221,68 @@ pub fn interpolate(
             break;
         }
     }
-    let subset = &points[lo..hi];
-    let mut pos = [0.0; 3];
-    for (i, p) in subset.iter().enumerate() {
-        let mut weight = 1.0;
-        for (j, q) in subset.iter().enumerate() {
-            if i != j {
-                weight *= (time_s - q.time_s) / (p.time_s - q.time_s);
-            }
-        }
-        for (out, &v) in pos.iter_mut().zip(&p.position_m) {
-            *out += weight * v;
-        }
-    }
-    let a = points[upper - 1];
-    let b = points[upper];
-    let w = (time_s - a.time_s) / (b.time_s - a.time_s);
-    Some(SatelliteState {
-        position_m: pos,
-        clock_s: a.clock_s + w * (b.clock_s - a.clock_s),
-    })
+    (hi - lo >= 2).then_some(&points[lo..hi])
 }
 
+/// Local polynomial position and analytic derivative in ECEF. The derivative
+/// is evaluated with the same basis, including at exact sample timestamps.
+#[must_use]
+pub fn interpolate_orbit(
+    points: &[OrbitPoint],
+    time_s: f64,
+    max_gap_s: f64,
+) -> Option<(Vec3, Vec3)> {
+    let points = stencil(points, time_s, max_gap_s)?;
+    // Newton divided differences in normalized time, followed by simultaneous
+    // Horner evaluation of polynomial and derivative. O(n²), no allocation.
+    let scale = (points.last()?.time_s - points.first()?.time_s) / (points.len() - 1) as f64;
+    let mut nodes = [0.0; 9];
+    let mut coefficients = [[0.0; 3]; 9];
+    let n = points.len();
+    for (i, p) in points.iter().enumerate() {
+        nodes[i] = (p.time_s - time_s) / scale;
+        coefficients[i] = p.position_m;
+    }
+    for order in 1..n {
+        for i in (order..n).rev() {
+            let denominator = nodes[i] - nodes[i - order];
+            for axis in 0..3 {
+                coefficients[i][axis] =
+                    (coefficients[i][axis] - coefficients[i - 1][axis]) / denominator;
+            }
+        }
+    }
+    let mut value = coefficients[n - 1];
+    let mut derivative = [0.0; 3];
+    for i in (0..n - 1).rev() {
+        for axis in 0..3 {
+            derivative[axis] = derivative[axis] * (-nodes[i]) + value[axis];
+            value[axis] = value[axis] * (-nodes[i]) + coefficients[i][axis];
+        }
+    }
+    Some((value, derivative.map(|x| x / scale)))
+}
+
+/// Independent linear clock interpolation with an explicit discontinuity gate.
+#[must_use]
+pub fn interpolate_clock(points: &[ClockPoint], time_s: f64, max_gap_s: f64) -> Option<f64> {
+    let upper = points.partition_point(|p| p.time_s < time_s);
+    let b = points.get(upper)?;
+    if b.time_s == time_s {
+        return Some(b.clock_s);
+    }
+    if upper == 0 {
+        return None;
+    }
+    let a = points[upper - 1];
+    if b.break_before || b.time_s - a.time_s > max_gap_s {
+        return None;
+    }
+    let w = (time_s - a.time_s) / (b.time_s - a.time_s);
+    Some(a.clock_s + w * (b.clock_s - a.clock_s))
+}
+
+/// Evaluate at iterated transmit time, then rotate into receive-time ECEF.
 pub fn receive(
     time_s: f64,
     receiver: Vec3,
@@ -153,25 +300,29 @@ pub fn receive(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Epoch {
+pub(crate) struct Epoch {
     day: i64,
     second: f64,
 }
 impl Epoch {
-    fn relative(self, origin: Self) -> f64 {
+    pub(crate) fn relative(self, origin: Self) -> f64 {
         (self.day - origin.day) as f64 * 86400.0 + self.second - origin.second
+    }
+    pub(crate) fn week_seconds(self, week: f64, sow: f64) -> f64 {
+        // Gregorian day index of GPS epoch 1980-01-06 is 722819.
+        (week * 7.0 - (self.day - 722819) as f64) * 86400.0 + sow - self.second
     }
 }
 
-fn parse_epoch(line: &str) -> Result<Epoch, String> {
-    let fields: Vec<_> = line[1..].split_whitespace().collect();
+pub(crate) fn parse_epoch(fields: &str) -> Result<Epoch, String> {
+    let fields: Vec<_> = fields.split_whitespace().collect();
     if fields.len() != 6 {
-        return Err("invalid SP3 epoch".into());
+        return Err("invalid GPS calendar epoch".into());
     }
     let integer = |i: usize| {
         fields[i]
             .parse::<i64>()
-            .map_err(|_| "invalid SP3 calendar".to_string())
+            .map_err(|_| "invalid GPS calendar".to_string())
     };
     let year = integer(0)?;
     let month = integer(1)?;
@@ -180,7 +331,7 @@ fn parse_epoch(line: &str) -> Result<Epoch, String> {
     let minute = integer(4)?;
     let second = fields[5]
         .parse::<f64>()
-        .map_err(|_| "invalid SP3 second".to_string())?;
+        .map_err(|_| "invalid GPS second".to_string())?;
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let months = [
         31,
@@ -221,9 +372,8 @@ fn parse_epoch(line: &str) -> Result<Epoch, String> {
 struct Product {
     origin: Epoch,
     label: String,
-    series: BTreeMap<String, Vec<EphemerisPoint>>,
-    interval_s: f64,
     frame: String,
+    series: BTreeMap<String, ProductTrack>,
 }
 fn parse_sp3(content: &str) -> Result<Product, String> {
     let mut lines = content.lines();
@@ -237,31 +387,32 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
         .trim()
         .to_string();
     if frame.is_empty() {
-        return Err("empty SP3 coordinate frame".into());
+        return Err("empty SP3 frame".into());
     }
-    let interval_s = lines
+    let interval = lines
         .next()
         .and_then(|line| line.split_whitespace().nth(3))
         .ok_or("SP3 interval missing")?
         .parse::<f64>()
         .map_err(|_| "invalid SP3 interval")?;
-    if !interval_s.is_finite() || interval_s <= 0.0 {
+    if !interval.is_finite() || interval <= 0.0 {
         return Err("invalid SP3 interval".into());
     }
     let mut gps = false;
     let mut origin = None;
     let mut label = String::new();
     let mut epoch = None;
-    let mut series: BTreeMap<String, Vec<EphemerisPoint>> = BTreeMap::new();
-    let mut broken = std::collections::HashSet::new();
+    let mut series: BTreeMap<String, ProductTrack> = BTreeMap::new();
+    let mut orbit_break = HashSet::new();
+    let mut clock_break = HashSet::new();
     for line in lines {
         if line.starts_with("%c") {
             gps |= line.split_whitespace().any(|v| v == "GPS");
-        } else if line.starts_with('*') {
-            let parsed = parse_epoch(line)?;
+        } else if let Some(fields) = line.strip_prefix('*') {
+            let parsed = parse_epoch(fields)?;
             if origin.is_none() {
                 origin = Some(parsed);
-                label = line[1..].trim().to_string();
+                label = fields.trim().to_string();
             }
             epoch = Some(parsed.relative(origin.ok_or("SP3 origin missing")?));
         } else if line.starts_with("PG") {
@@ -287,21 +438,33 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 field(32, 46)? * 1000.0,
             ];
             let clock = field(46, 60)?;
-            if norm(pos) < 6.5e6 || clock.abs() >= 999999.0 {
-                broken.insert(name);
-                continue;
-            }
             let flags = line.as_bytes();
-            let event = flags.get(74) == Some(&b'E')
-                || flags.get(78) == Some(&b'M')
-                || broken.remove(&name);
             let time_s = epoch.ok_or("SP3 record before epoch")?;
-            series.entry(name).or_default().push(EphemerisPoint {
-                time_s,
-                position_m: pos,
-                clock_s: clock * 1e-6,
-                break_before: event,
+            let track = series.entry(name.clone()).or_insert_with(|| ProductTrack {
+                orbit: vec![],
+                clock: vec![],
+                max_orbit_gap_s: 1.5 * interval,
+                max_clock_gap_s: 1.5 * interval,
+                apply_relativistic_correction: true,
             });
+            if (6.5e6..1e8).contains(&norm(pos)) {
+                track.orbit.push(OrbitPoint {
+                    time_s,
+                    position_m: pos,
+                    break_before: flags.get(78) == Some(&b'M') || orbit_break.remove(&name),
+                });
+            } else {
+                orbit_break.insert(name.clone());
+            }
+            if clock.abs() < 999999.0 {
+                track.clock.push(ClockPoint {
+                    time_s,
+                    clock_s: clock * 1e-6,
+                    break_before: flags.get(74) == Some(&b'E') || clock_break.remove(&name),
+                });
+            } else {
+                clock_break.insert(name);
+            }
         }
     }
     if !gps {
@@ -309,51 +472,162 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
     }
     let origin = origin.ok_or("SP3 epochs missing")?;
     if series.is_empty() {
-        return Err("no GPS position/clock records".into());
+        return Err("no GPS orbit records".into());
     }
     Ok(Product {
         origin,
         label,
-        series,
-        interval_s,
         frame,
+        series,
     })
 }
 
-/// Convert matching truth/model SP3 products into a scenario-ready recorded
-/// constellation. Products must use the same named ECEF frame and GPS time.
-pub fn import_sp3(truth: &str, model: Option<&str>) -> Result<RecordedSky, String> {
-    let truth = parse_sp3(truth)?;
-    let model = model.map(parse_sp3).transpose()?;
-    if model.as_ref().is_some_and(|m| m.frame != truth.frame) {
-        return Err("SP3 reference frames differ".into());
+fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
+    let mut gps = false;
+    let mut header = false;
+    let mut clock: BTreeMap<String, Vec<ClockPoint>> = BTreeMap::new();
+    for line in content.lines() {
+        if !header {
+            if line.contains("TIME SYSTEM ID") {
+                gps = line.split_whitespace().next() == Some("GPS");
+            }
+            if line.contains("END OF HEADER") {
+                header = true;
+                if !gps {
+                    return Err("RINEX CLK must explicitly use GPS time".into());
+                }
+            }
+            continue;
+        }
+        if !line.starts_with("AS G") {
+            continue;
+        }
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            return Err("truncated RINEX clock record".into());
+        }
+        let epoch = parse_epoch(&fields[2..8].join(" "))?;
+        let time_s = epoch.relative(product.origin);
+        let clock_s = fields[9]
+            .replace('D', "E")
+            .parse::<f64>()
+            .map_err(|_| "invalid RINEX clock value")?;
+        if !clock_s.is_finite() {
+            return Err("nonfinite RINEX clock".into());
+        }
+        clock
+            .entry(fields[1].to_owned())
+            .or_default()
+            .push(ClockPoint {
+                time_s,
+                clock_s,
+                break_before: false,
+            });
+    }
+    if clock.is_empty() {
+        return Err("no GPS satellite clocks in RINEX CLK".into());
+    }
+    for (name, track) in &mut product.series {
+        let Some(mut series) = clock.remove(name) else {
+            track.clock.clear();
+            continue;
+        };
+        series.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        // Preserve discontinuity events known from the corresponding SP3.
+        for event in track.clock.iter().filter(|p| p.break_before) {
+            let next = series.partition_point(|p| p.time_s < event.time_s);
+            if let Some(p) = series.get_mut(next) {
+                p.break_before = true;
+            }
+        }
+        let mut steps: Vec<_> = series
+            .windows(2)
+            .map(|p| p[1].time_s - p[0].time_s)
+            .collect();
+        if steps.is_empty() || steps.iter().any(|&v| v <= 0.0) {
+            return Err(format!("invalid clock series for {name}"));
+        }
+        steps.sort_by(f64::total_cmp);
+        track.max_clock_gap_s = 1.5 * steps[steps.len() / 2];
+        track.clock = series;
+    }
+    Ok(())
+}
+
+pub struct PreciseInput<'a> {
+    pub sp3: &'a str,
+    pub clock: Option<&'a str>,
+}
+pub enum ModelInput<'a> {
+    Truth,
+    Precise(PreciseInput<'a>),
+    Broadcast(&'a str),
+}
+
+fn load(input: PreciseInput<'_>) -> Result<Product, String> {
+    let mut p = parse_sp3(input.sp3)?;
+    if let Some(clock) = input.clock {
+        override_clocks(&mut p, clock)?;
+    }
+    Ok(p)
+}
+
+/// Import independent orbit/clock products or causal GPS LNAV model.
+///
+/// # Errors
+/// Invalid input, mismatched precise ECEF frames, or no usable common tracks.
+pub fn import_products(
+    truth: PreciseInput<'_>,
+    model: ModelInput<'_>,
+) -> Result<RecordedSky, String> {
+    let truth = load(truth)?;
+    let mut precise = None;
+    let mut broadcast = None;
+    match model {
+        ModelInput::Truth => {}
+        ModelInput::Precise(input) => {
+            let model = load(input)?;
+            if model.frame != truth.frame {
+                return Err("SP3 reference frames differ".into());
+            }
+            precise = Some(model);
+        }
+        ModelInput::Broadcast(input) => {
+            broadcast = Some(crate::broadcast::parse(input, truth.origin)?);
+        }
     }
     let mut tracks = Vec::new();
     for (name, points) in truth.series {
-        if points.len() < 2 {
+        if !points.validate() {
             continue;
         }
-        let modeled = if let Some(m) = &model {
-            let Some(p) = m.series.get(&name) else {
+        let model = if let Some(model) = &mut precise {
+            let Some(mut track) = model.series.remove(&name) else {
                 continue;
             };
-            if p.len() < 2 {
+            if !track.validate() {
                 continue;
             }
-            let delta = m.origin.relative(truth.origin);
-            p.iter()
-                .map(|p| EphemerisPoint {
-                    time_s: p.time_s + delta,
-                    ..*p
-                })
-                .collect()
+            let delta = model.origin.relative(truth.origin);
+            for p in &mut track.orbit {
+                p.time_s += delta;
+            }
+            for p in &mut track.clock {
+                p.time_s += delta;
+            }
+            ModelTrack::Precise { track }
+        } else if let Some(model) = &mut broadcast {
+            let Some(messages) = model.remove(&name) else {
+                continue;
+            };
+            ModelTrack::Broadcast { messages }
         } else {
-            vec![]
+            ModelTrack::Truth
         };
         tracks.push(Track {
             name,
             truth: points,
-            model: modeled,
+            model,
         });
     }
     if tracks.is_empty() {
@@ -362,10 +636,6 @@ pub fn import_sp3(truth: &str, model: Option<&str>) -> Result<RecordedSky, Strin
     let recorded = RecordedSky {
         epoch_label: format!("{} GPS / {}", truth.label, truth.frame),
         start_offset_s: 1.0,
-        max_gap_s: 1.5
-            * model
-                .as_ref()
-                .map_or(truth.interval_s, |m| m.interval_s.max(truth.interval_s)),
         tracks,
     };
     recorded.validate()?;

@@ -79,3 +79,28 @@ pub fn received_position(sky: &Sky, id: u32, t: f64, receiver: Vec3) -> Vec3 {
     }
     pos
 }
+
+/// Convert a surveyed WGS84 ECEF station to a scenario site.
+#[must_use]
+pub fn site_from_ecef(position: Vec3) -> Option<Site> {
+    if !position.iter().all(|v| v.is_finite()) || !(6.0e6..7.0e6).contains(&norm(position)) {
+        return None;
+    }
+    let [x, y, z] = position;
+    let p = x.hypot(y);
+    let a = 6_378_137.0;
+    let e2 = 6.694_379_990_14e-3;
+    let mut latitude = z.atan2(p * (1.0 - e2));
+    for _ in 0..8 {
+        let n = a / (1.0 - e2 * latitude.sin().powi(2)).sqrt();
+        latitude = (z + n * e2 * latitude.sin()).atan2(p);
+    }
+    let (s, c) = latitude.sin_cos();
+    let altitude = p * c + z * s - a * (1.0 - e2 * s * s).sqrt();
+    Some(Site {
+        latitude_deg: latitude.to_degrees(),
+        longitude_deg: y.atan2(x).to_degrees(),
+        altitude_m: altitude,
+        ..Site::default()
+    })
+}

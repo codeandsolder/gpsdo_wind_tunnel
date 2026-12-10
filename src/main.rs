@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [cmd] if cmd == "default-study" => {
             println!("{}", serde_json::to_string_pretty(&Study::default())?)
         }
+        [cmd, truth, out, args @ ..] if cmd == "import-products" => import_files(truth, out, args)?,
         [cmd, truth, out] if cmd == "import-sp3" => {
             import(truth, None, out)?;
         }
@@ -162,29 +163,107 @@ fn import(
     model: Option<&String>,
     out: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
     let truth = std::fs::read_to_string(truth)?;
     let model = model.map(std::fs::read_to_string).transpose()?;
-    let recorded = gpsdo_wind_tunnel::ephemeris::import_sp3(&truth, model.as_deref())?;
+    let recorded = import_products(
+        PreciseInput {
+            sp3: &truth,
+            clock: None,
+        },
+        model.as_deref().map_or(ModelInput::Truth, |sp3| {
+            ModelInput::Precise(PreciseInput { sp3, clock: None })
+        }),
+    )?;
+    write_recorded(recorded, None, out)
+}
+
+fn import_files(truth: &str, out: &str, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
+    let mut truth_clock = None;
+    let mut model_orbit = None;
+    let mut model_clock = None;
+    let mut nav = None;
+    let mut site = None;
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--truth-clock" => {
+                truth_clock = Some(std::fs::read_to_string(
+                    args.next().ok_or("missing truth clock")?,
+                )?)
+            }
+            "--model-orbit" => {
+                model_orbit = Some(std::fs::read_to_string(
+                    args.next().ok_or("missing model orbit")?,
+                )?)
+            }
+            "--model-clock" => {
+                model_clock = Some(std::fs::read_to_string(
+                    args.next().ok_or("missing model clock")?,
+                )?)
+            }
+            "--broadcast" => {
+                nav = Some(std::fs::read_to_string(
+                    args.next().ok_or("missing broadcast nav")?,
+                )?)
+            }
+            "--site-ecef" => {
+                let mut xyz = [0.0; 3];
+                for v in &mut xyz {
+                    *v = args
+                        .next()
+                        .ok_or("missing ECEF coordinate")?
+                        .parse::<f64>()?;
+                }
+                site = Some(xyz);
+            }
+            _ => return Err(format!("unknown import option {flag}").into()),
+        }
+    }
+    let truth = std::fs::read_to_string(truth)?;
+    let model = match (
+        nav.as_deref(),
+        model_orbit.as_deref(),
+        model_clock.as_deref(),
+    ) {
+        (Some(nav), None, None) => ModelInput::Broadcast(nav),
+        (None, Some(sp3), clock) => ModelInput::Precise(PreciseInput { sp3, clock }),
+        (None, None, None) => ModelInput::Truth,
+        _ => {
+            return Err(
+                "select either broadcast navigation or a precise model orbit/clock pair".into(),
+            );
+        }
+    };
+    let recorded = import_products(
+        PreciseInput {
+            sp3: &truth,
+            clock: truth_clock.as_deref(),
+        },
+        model,
+    )?;
+    write_recorded(recorded, site, out)
+}
+
+fn write_recorded(
+    mut recorded: gpsdo_wind_tunnel::ephemeris::RecordedSky,
+    site: Option<[f64; 3]>,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (start, end) = recorded
+        .coverage()
+        .ok_or("no common orbit/clock coverage")?;
+    let start = start + 1.0; // allow transmit-time iteration at the first epoch
     let mut cfg = Scenario::default();
-    let end = recorded
-        .tracks
-        .iter()
-        .flat_map(|t| t.truth.last().into_iter().chain(t.model.last()))
-        .map(|p| p.time_s)
-        .fold(f64::INFINITY, f64::min);
-    let start = recorded
-        .tracks
-        .iter()
-        .flat_map(|t| t.truth.first().into_iter().chain(t.model.first()))
-        .map(|p| p.time_s)
-        .fold(0.0_f64, f64::max)
-        + 1.0;
     cfg.duration_s = (end - start).floor().min(86400.0);
     cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
+    recorded.start_offset_s = start;
     cfg.sky.recorded = recorded;
-    cfg.sky.recorded.start_offset_s = start;
-    // Recorded truth and model already contain orbit/clock discrepancies;
-    // explicit stochastic overlays can be added in the scenario.
+    if let Some(xyz) = site {
+        cfg.site =
+            gpsdo_wind_tunnel::orbit::site_from_ecef(xyz).ok_or("invalid station ECEF position")?;
+    }
     cfg.sky.ephemeris_sigma_m = 0.0;
     cfg.sky.satellite_clock_sigma_s = 0.0;
     cfg.validate()?;

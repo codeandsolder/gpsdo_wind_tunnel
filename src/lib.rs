@@ -1,4 +1,5 @@
 //! GPSDO wind tunnel: observation-domain multirate simulations.
+pub mod broadcast;
 pub mod config;
 pub mod control;
 pub mod coupling;

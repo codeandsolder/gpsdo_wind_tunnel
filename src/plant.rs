@@ -1,7 +1,7 @@
 //! Reduced-order thermal and oscillator dynamics. Internal integration does not
 //! depend on the receiver cadence.
 use crate::config::Scenario;
-use crate::noise::{Ou, normal, quantize};
+use crate::noise::{IntegratedOu, Ou, normal, quantize, random_walk_interval};
 use std::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy)]
@@ -33,8 +33,8 @@ pub struct Plant<'a> {
     cfg: &'a Scenario,
     state: PlantSample,
     ambient: Ou,
-    supply: Ou,
-    flicker: Vec<Ou>,
+    supply: IntegratedOu,
+    flicker: Vec<IntegratedOu>,
     rw: f64,
     heater_integral: f64,
     actuator: f64,
@@ -59,8 +59,8 @@ impl<'a> Plant<'a> {
                 supply_v: 0.0,
             },
             ambient: Ou::default(),
-            supply: Ou::default(),
-            flicker: vec![Ou::default(); o.flicker_tau_s.len()],
+            supply: IntegratedOu::default(),
+            flicker: vec![IntegratedOu::default(); o.flicker_tau_s.len()],
             rw: 0.0,
             heater_integral: initial_heater,
             actuator: 0.0,
@@ -126,28 +126,40 @@ impl ClockPlant for Plant<'_> {
                 t.oven_tau_s / (t.oven_tau_s - t.crystal_tau_s) * (a - b)
             };
         let crystal = target + (crystal0 - target) * b + (oven0 - target) * coupling;
-        self.rw += o.rw_fm * dt.sqrt() * z(102, 0);
+        let rw = random_walk_interval(self.rw, o.rw_fm, dt, [z(102, 0), z(107, 0)]);
+        self.rw = rw.endpoint;
         let flicker: f64 = self
             .flicker
             .iter_mut()
             .zip(&o.flicker_tau_s)
             .enumerate()
-            .map(|(i, (pole, &tau))| pole.advance(o.flicker_fm_per_pole, tau, dt, z(103, i as u64)))
+            .map(|(i, (pole, &tau))| {
+                let key = i as u64;
+                pole.advance(
+                    o.flicker_fm_per_pole,
+                    tau,
+                    dt,
+                    [z(108, key), z(103, key), z(109, key)],
+                )
+                .mean
+            })
             .sum();
-        let supply = self
-            .supply
-            .advance(o.supply_noise_v, o.supply_correlation_s, dt, z(104, 0))
-            + effects.supply_v;
+        let supply = self.supply.advance(
+            o.supply_noise_v,
+            o.supply_correlation_s,
+            dt,
+            [z(110, 0), z(104, 0), z(111, 0)],
+        );
         let temp = 0.5 * (crystal0 + crystal) - o.turnover_c;
         let free = o.initial_fractional_frequency
             + o.aging_per_s * (time_s + 0.5 * dt)
             + o.white_fm_1s / dt.sqrt() * z(105, 0)
-            + self.rw
+            + rw.mean
             + flicker
             + o.linear_tempco_per_k * temp
             + o.quadratic_tempco_per_k2 * temp.powi(2)
             + o.cubic_tempco_per_k3 * temp.powi(3)
-            + o.supply_tempco_per_v * supply
+            + o.supply_tempco_per_v * (supply.mean + effects.supply_v)
             + effects.oscillator_frequency;
         let target_command = o.actuator_gain
             * quantize(
@@ -172,7 +184,7 @@ impl ClockPlant for Plant<'_> {
             oven_c: oven,
             crystal_c: crystal,
             heater_w: heater + effects.heater_w,
-            supply_v: supply,
+            supply_v: supply.endpoint + effects.supply_v,
         };
         self.state
     }
