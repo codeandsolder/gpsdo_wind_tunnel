@@ -1,0 +1,44 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "taus_s": [
+    1,
+    10,
+    100,
+    1000
+  ],
+  "interventions": [],
+  "grid": [
+    {
+      "path": "/controller/mode",
+      "values": [
+        "pi",
+        "kalman"
+      ]
+    },
+    {
+      "path": "/controller/natural_period_s",
+      "values": [
+        300,
+        900,
+        1800,
+        3600
+      ]
+    },
+    {
+      "path": "/rx/measurement_mode",
+      "values": [
+        "code",
+        "carrier_smoothed_code"
+      ]
+    }
+  ],
+  "pareto_metrics": [
+    "phase_rms_s",
+    "adev@10s",
+    "adev@1000s"
+  ]
+}

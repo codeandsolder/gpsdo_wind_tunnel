@@ -31,3 +31,7 @@ The linear noise budget and cross-spectral analyzer were also exercised on the d
 ## Independent time-domain / linear-budget comparison
 
 `linear-validation-scenario.json` disables nonlinear quantization, deterministic aging and daily temperature, geometry-dependent stochastic GNSS errors and lock slips; it raises C/N0 to an artificial 100 dB-Hz to isolate the linear terms. All remaining noise assumptions are the default. For receiver periods 1, 5 and 10 s and seeds 1–3, `linear-validation.json` compares the analytic Allan deviation against the square root of the mean of the three simulated Allan variances on matching averaging intervals. A finite record and seed sample make this an empirical check rather than a proof of equality.
+
+### Controller design-space demonstration
+
+The categorical controller grid was evaluated with 16 variants plus the baseline, three paired seeds, four virtual hours per run and one hour of warmup (51 runs, 8.5 virtual days; 126 seconds wall time). A shorter scenario was selected because both hosts were heavily loaded. The three objectives are phase RMS, ADEV at 10 s and ADEV at 1000 s. The Pareto set retains ties, including the grid variant identical to the baseline. This is a demonstration of the optimizer, not a final controller tuning recommendation: the synthetic assumptions, settling duration and three seeds limit generalization. Inputs and compact results are in `controller-grid-{scenario,study,summary}.json`.

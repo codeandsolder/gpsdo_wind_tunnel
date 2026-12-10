@@ -1,0 +1,832 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "pareto": [
+    {
+      "name": "baseline",
+      "objectives": [
+        [
+          "phase_rms_s",
+          3.555435650555991E-9
+        ],
+        [
+          "adev@10s",
+          4.493353307818774E-11
+        ],
+        [
+          "adev@1000s",
+          3.911783992278008E-12
+        ]
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=1800, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "objectives": [
+        [
+          "phase_rms_s",
+          3.555435650555991E-9
+        ],
+        [
+          "adev@10s",
+          4.493353307818774E-11
+        ],
+        [
+          "adev@1000s",
+          3.911783992278008E-12
+        ]
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=3600, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "objectives": [
+        [
+          "phase_rms_s",
+          1.1520734237034419E-8
+        ],
+        [
+          "adev@10s",
+          4.396202778143463E-11
+        ],
+        [
+          "adev@1000s",
+          5.512922161068129E-12
+        ]
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=3600, /rx/measurement_mode=\"code\"",
+      "objectives": [
+        [
+          "phase_rms_s",
+          3.339656919720729E-9
+        ],
+        [
+          "adev@10s",
+          4.942168778026088E-11
+        ],
+        [
+          "adev@1000s",
+          3.2621083570549224E-12
+        ]
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=3600, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "objectives": [
+        [
+          "phase_rms_s",
+          3.482731441195998E-9
+        ],
+        [
+          "adev@10s",
+          4.90491035970538E-11
+        ],
+        [
+          "adev@1000s",
+          3.597060563117801E-12
+        ]
+      ]
+    }
+  ],
+  "trials": [
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=300, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 300
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.5921801264256056E-9,
+          "mean_improvement": -3.674447586961449E-11,
+          "improvement_standard_error": 7.353145445873765E-11,
+          "relative_improvement": -0.01033473235941381
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.855080385961766E-11,
+          "mean_improvement": -3.6172707814299157E-12,
+          "improvement_standard_error": 1.6895363379624507E-12,
+          "relative_improvement": -0.08050270107039194
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.9709083602550415E-12,
+          "mean_improvement": -5.91243679770334E-14,
+          "improvement_standard_error": 1.3144039095578606E-13,
+          "relative_improvement": -0.015114425564843782
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=300, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 300
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.59556577280764E-9,
+          "mean_improvement": -4.013012225164869E-11,
+          "improvement_standard_error": 5.475984125689388E-12,
+          "relative_improvement": -0.011286977517192088
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.718944552213739E-11,
+          "mean_improvement": -2.2559124439496436E-12,
+          "improvement_standard_error": 4.261726907417183E-13,
+          "relative_improvement": -0.05020554337501539
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.926308446184545E-12,
+          "mean_improvement": -1.4524453906536776E-14,
+          "improvement_standard_error": 1.773135007509043E-14,
+          "relative_improvement": -0.003712999985481952
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=900, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 900
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.589215214294418E-9,
+          "mean_improvement": -3.377956373842716E-11,
+          "improvement_standard_error": 7.417470644024066E-11,
+          "relative_improvement": -0.009500822700347506
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.8224911951060726E-11,
+          "mean_improvement": -3.2913788728729804E-12,
+          "improvement_standard_error": 1.7892496055652759E-12,
+          "relative_improvement": -0.07324994602907661
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.963496570922606E-12,
+          "mean_improvement": -5.1712578644598565E-14,
+          "improvement_standard_error": 1.2964452528878726E-13,
+          "relative_improvement": -0.013219691768942487
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=900, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 900
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.58811954116378E-9,
+          "mean_improvement": -3.2683890607789115E-11,
+          "improvement_standard_error": 8.707858205822049E-12,
+          "relative_improvement": -0.00919265423990393
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.664423042180882E-11,
+          "mean_improvement": -1.710697343621073E-12,
+          "improvement_standard_error": 3.1717613970082293E-13,
+          "relative_improvement": -0.038071730096191865
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.919412226736171E-12,
+          "mean_improvement": -7.628234458163354E-15,
+          "improvement_standard_error": 6.613150842109001E-15,
+          "relative_improvement": -0.0019500653597493479
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=1800, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.57497210426187E-9,
+          "mean_improvement": -1.9536453705879114E-11,
+          "improvement_standard_error": 8.2172924358476E-11,
+          "relative_improvement": -0.005494812907898937
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.812010656698832E-11,
+          "mean_improvement": -3.1865734888005713E-12,
+          "improvement_standard_error": 1.7377126234245503E-12,
+          "relative_improvement": -0.07091749236045367
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.960902469414549E-12,
+          "mean_improvement": -4.9118477136541984E-14,
+          "improvement_standard_error": 1.2688020963282439E-13,
+          "relative_improvement": -0.01255654126953418
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=1800, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.555435650555991E-9,
+          "mean_improvement": 0.0,
+          "improvement_standard_error": 0.0,
+          "relative_improvement": 0.0
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.493353307818774E-11,
+          "mean_improvement": 0.0,
+          "improvement_standard_error": 0.0,
+          "relative_improvement": 0.0
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.911783992278008E-12,
+          "mean_improvement": 0.0,
+          "improvement_standard_error": 0.0,
+          "relative_improvement": 0.0
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=3600, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 1.1663865167581759E-8,
+          "mean_improvement": -8.108429517025768E-9,
+          "improvement_standard_error": 1.953087783070233E-10,
+          "relative_improvement": -2.2805727100581303
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.750492683324992E-11,
+          "mean_improvement": -2.5713937550621646E-12,
+          "improvement_standard_error": 1.828281968860848E-12,
+          "relative_improvement": -0.05722660959216684
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 5.560808365308478E-12,
+          "mean_improvement": -1.6490243730304703E-12,
+          "improvement_standard_error": 1.2821796587137857E-13,
+          "relative_improvement": -0.42155302447315585
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"pi\", /controller/natural_period_s=3600, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 1.1520734237034419E-8,
+          "mean_improvement": -7.965298586478427E-9,
+          "improvement_standard_error": 3.144886449187816E-10,
+          "relative_improvement": -2.240315778245862
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.396202778143463E-11,
+          "mean_improvement": 9.715052967531154E-13,
+          "improvement_standard_error": 1.883304489542262E-12,
+          "relative_improvement": 0.021620941648693034
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 5.512922161068129E-12,
+          "mean_improvement": -1.6011381687901214E-12,
+          "improvement_standard_error": 1.252972874451522E-13,
+          "relative_improvement": -0.4093114987818401
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=300, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 300
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.5258500065783968E-9,
+          "mean_improvement": 2.958564397759418E-11,
+          "improvement_standard_error": 4.7121837732442585E-11,
+          "relative_improvement": 0.00832124298831499
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 5.5000572135068194E-11,
+          "mean_improvement": -1.0067039056880442E-11,
+          "improvement_standard_error": 1.2982266873441743E-12,
+          "relative_improvement": -0.22404289997323457
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.7843831766471096E-12,
+          "mean_improvement": 1.274008156308988E-13,
+          "improvement_standard_error": 8.764556274198115E-14,
+          "relative_improvement": 0.032568468985606634
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=300, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 300
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.6109505009051647E-9,
+          "mean_improvement": -5.5514850349174E-11,
+          "improvement_standard_error": 2.5212723016779993E-11,
+          "relative_improvement": -0.015614078218654504
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 5.371298675274994E-11,
+          "mean_improvement": -8.779453674562193E-12,
+          "improvement_standard_error": 1.8737846621689282E-12,
+          "relative_improvement": -0.19538756632569448
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.960422843149507E-12,
+          "mean_improvement": -4.863885087149855E-14,
+          "improvement_standard_error": 2.243719782467578E-14,
+          "relative_improvement": -0.012433930648398086
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=900, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 900
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.4827360774098045E-9,
+          "mean_improvement": 7.269957314618606E-11,
+          "improvement_standard_error": 2.978928628088629E-11,
+          "relative_improvement": 0.020447444502284123
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 5.1768908100001725E-11,
+          "mean_improvement": -6.835375021813976E-12,
+          "improvement_standard_error": 1.4299704158309154E-12,
+          "relative_improvement": -0.15212191326953764
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.658172408611888E-12,
+          "mean_improvement": 2.536115836661203E-13,
+          "improvement_standard_error": 5.698749101995218E-14,
+          "relative_improvement": 0.06483271677750051
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=900, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 900
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.5916667185082668E-9,
+          "mean_improvement": -3.623106795227634E-11,
+          "improvement_standard_error": 4.2813804484409346E-11,
+          "relative_improvement": -0.010190331512992116
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 5.104287675370295E-11,
+          "mean_improvement": -6.109343675515209E-12,
+          "improvement_standard_error": 1.7679311799722445E-12,
+          "relative_improvement": -0.13596401744960696
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.897755642568057E-12,
+          "mean_improvement": 1.4028349709951032E-14,
+          "improvement_standard_error": 5.153379468247528E-14,
+          "relative_improvement": 0.003586176981562239
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=1800, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.4259338718134595E-9,
+          "mean_improvement": 1.2950177874253088E-10,
+          "improvement_standard_error": 1.714299934204995E-11,
+          "relative_improvement": 0.03642360359476052
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 5.033754100140652E-11,
+          "mean_improvement": -5.404007923218769E-12,
+          "improvement_standard_error": 1.449850640711603E-12,
+          "relative_improvement": -0.12026670401847518
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.489137917441547E-12,
+          "mean_improvement": 4.226460748364606E-13,
+          "improvement_standard_error": 2.1000014807061974E-14,
+          "relative_improvement": 0.10804432853930024
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=1800, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.5574275978628737E-9,
+          "mean_improvement": -1.9919473068828478E-12,
+          "improvement_standard_error": 6.791783772632304E-11,
+          "relative_improvement": -0.0005602540736664301
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.973984157399133E-11,
+          "mean_improvement": -4.8063084958035826E-12,
+          "improvement_standard_error": 1.7718789586726356E-12,
+          "relative_improvement": -0.10696484710962396
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.78861031340067E-12,
+          "mean_improvement": 1.2317367887733818E-13,
+          "improvement_standard_error": 8.145088614389895E-14,
+          "relative_improvement": 0.03148785288770728
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=3600, /rx/measurement_mode=\"code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.339656919720729E-9,
+          "mean_improvement": 2.1577873083526194E-10,
+          "improvement_standard_error": 5.719168606247541E-11,
+          "relative_improvement": 0.060689814707100366
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.942168778026088E-11,
+          "mean_improvement": -4.488154702073132E-12,
+          "improvement_standard_error": 1.5464383198979803E-12,
+          "relative_improvement": -0.09988430454074029
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.2621083570549224E-12,
+          "mean_improvement": 6.496756352230853E-13,
+          "improvement_standard_error": 3.358318497431654E-14,
+          "relative_improvement": 0.16608167437301413
+        }
+      ]
+    },
+    {
+      "name": "/controller/mode=\"kalman\", /controller/natural_period_s=3600, /rx/measurement_mode=\"carrier_smoothed_code\"",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/rx/measurement_mode",
+          "value": "carrier_smoothed_code"
+        }
+      ],
+      "effects": [
+        {
+          "metric": "phase_rms_s",
+          "baseline_mean": 3.555435650555991E-9,
+          "modified_mean": 3.482731441195998E-9,
+          "mean_improvement": 7.270420935999248E-11,
+          "improvement_standard_error": 1.13866056687083E-10,
+          "relative_improvement": 0.02044874848139163
+        },
+        {
+          "metric": "adev@10s",
+          "baseline_mean": 4.493353307818774E-11,
+          "modified_mean": 4.90491035970538E-11,
+          "mean_improvement": -4.1155705188660615E-12,
+          "improvement_standard_error": 1.999885525477875E-12,
+          "relative_improvement": -0.09159240854051379
+        },
+        {
+          "metric": "adev@1000s",
+          "baseline_mean": 3.911783992278008E-12,
+          "modified_mean": 3.597060563117801E-12,
+          "mean_improvement": 3.1472342916020705E-13,
+          "improvement_standard_error": 1.2482095902037092E-13,
+          "relative_improvement": 0.08045521679660267
+        }
+      ]
+    }
+  ]
+}
