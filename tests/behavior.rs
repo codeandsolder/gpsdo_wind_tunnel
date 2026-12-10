@@ -231,20 +231,22 @@ fn pair_interaction_and_seed_reproducibility() -> Result<(), String> {
         interventions: vec![
             Intervention {
                 name: "white fm".into(),
-                changes: vec![Change {
+                changes: vec![Change::Scale {
                     path: "/oscillator/white_fm_1s".into(),
                     factor: 0.0,
                 }],
             },
             Intervention {
                 name: "timestamp".into(),
-                changes: vec![Change {
+                changes: vec![Change::Scale {
                     path: "/rx/timestamp_jitter_s".into(),
                     factor: 0.0,
                 }],
             },
         ],
         pair_interactions: true,
+        grid: vec![],
+        pareto_metrics: vec![],
     };
     let res = evaluate(&c, &study)?;
     let base = res.baseline[0].stability[0].overlapping_adev;
@@ -260,7 +262,7 @@ fn pair_interaction_and_seed_reproducibility() -> Result<(), String> {
     assert!(
         apply(
             &c,
-            &[Change {
+            &[Change::Scale {
                 path: "/does_not_exist".into(),
                 factor: 0.5
             }]
@@ -723,5 +725,63 @@ fn analytic_budget_correlates_shared_ambient_paths() -> Result<(), String> {
     let rf = gpsdo_wind_tunnel::budget::analyze(&cfg, &tau, 4096)?;
     let v = |b: &gpsdo_wind_tunnel::budget::NoiseBudget| b.allan[0].total_adev.powi(2);
     assert!((v(&correlated) - v(&thermal) - v(&rf)).abs() > 0.01 * (v(&thermal) + v(&rf)));
+    Ok(())
+}
+
+#[test]
+fn categorical_grid_and_pareto_are_real_simulations() -> Result<(), String> {
+    use gpsdo_wind_tunnel::study::GridAxis;
+    use serde_json::json;
+    let mut cfg = no_noise();
+    cfg.controller.mode = ControlMode::FreeRunning;
+    cfg.duration_s = 1200.0;
+    cfg.warmup_s = 600.0;
+    let study = Study {
+        seeds: vec![1],
+        taus_s: vec![10.0],
+        interventions: vec![],
+        grid: vec![
+            GridAxis {
+                path: "/controller/mode".into(),
+                values: vec![json!("free_running"), json!("pi")],
+            },
+            GridAxis {
+                path: "/oscillator/initial_fractional_frequency".into(),
+                values: vec![json!(1e-8), json!(0.0)],
+            },
+        ],
+        pair_interactions: true,
+        pareto_metrics: vec!["phase_rms_s".into(), "frequency_rms".into()],
+    };
+    let result = evaluate(&cfg, &study)?;
+    assert_eq!(result.trials.len(), 4);
+    assert_eq!(result.skipped_interactions.len(), 6);
+    assert!(result.interactions.is_empty());
+    assert!(result.trials[0].metrics[0].phase_rms_s > 1e-6);
+    assert!(
+        result.trials[2].metrics[0].phase_rms_s < result.trials[0].metrics[0].phase_rms_s * 0.01
+    );
+    assert!(result.trials[1].metrics[0].phase_rms_s < 1e-18);
+    assert!(
+        result
+            .pareto
+            .iter()
+            .any(|point| point.name == result.trials[1].name)
+    );
+    assert!(
+        !result
+            .pareto
+            .iter()
+            .any(|point| point.name == result.trials[0].name)
+    );
+    let mut invalid = study.clone();
+    invalid.grid.push(GridAxis {
+        path: "/controller".into(),
+        values: vec![json!({"mode":"pi"})],
+    });
+    assert!(evaluate(&cfg, &invalid).is_err());
+    let mut invalid = study;
+    invalid.grid[1].path = "/duration_s".into();
+    assert!(evaluate(&cfg, &invalid).is_err());
     Ok(())
 }

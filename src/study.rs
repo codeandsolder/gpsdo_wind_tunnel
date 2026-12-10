@@ -6,11 +6,28 @@ use crate::sim::run;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Change {
-    pub path: String,
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
     /// Numeric parameter multiplier. Zero can disable an additive error source.
-    pub factor: f64,
+    Scale { path: String, factor: f64 },
+    /// Replace a configuration value, including categorical modes and arrays.
+    Set {
+        path: String,
+        value: serde_json::Value,
+    },
+}
+impl Change {
+    fn path(&self) -> &str {
+        match self {
+            Self::Scale { path, .. } | Self::Set { path, .. } => path,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GridAxis {
+    pub path: String,
+    pub values: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,6 +44,9 @@ pub struct Study {
     pub taus_s: Vec<f64>,
     pub interventions: Vec<Intervention>,
     pub pair_interactions: bool,
+    pub grid: Vec<GridAxis>,
+    /// Lower-is-better metrics used to compute a nondominated design set.
+    pub pareto_metrics: Vec<String>,
 }
 impl Default for Study {
     fn default() -> Self {
@@ -88,7 +108,7 @@ impl Default for Study {
                     name: (*name).into(),
                     changes: paths
                         .iter()
-                        .map(|p| Change {
+                        .map(|p| Change::Scale {
                             path: (*p).into(),
                             factor: 0.5,
                         })
@@ -96,32 +116,49 @@ impl Default for Study {
                 })
                 .collect(),
             pair_interactions: false,
+            grid: vec![],
+            pareto_metrics: vec![],
         }
     }
 }
 pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
     let mut value = serde_json::to_value(base).map_err(|e| e.to_string())?;
     for change in changes {
-        if !change.factor.is_finite() || change.factor < 0.0 {
-            return Err("invalid intervention factor".into());
+        let path = change.path();
+        if !path.starts_with('/') || path == "/" {
+            return Err(format!("expected a non-root JSON pointer: {path}"));
         }
         let entry = value
-            .pointer_mut(&change.path)
-            .ok_or_else(|| format!("unknown parameter {}", change.path))?;
-        let original = entry
-            .as_f64()
-            .ok_or_else(|| format!("parameter is not numeric: {}", change.path))?;
-        if entry.is_u64() || entry.is_i64() {
-            let scaled = original * change.factor;
-            if scaled.fract() != 0.0 || scaled < 0.0 || scaled > u32::MAX as f64 {
-                return Err(format!(
-                    "integer parameter cannot be scaled exactly: {}",
-                    change.path
-                ));
+            .pointer_mut(path)
+            .ok_or_else(|| format!("unknown parameter {path}"))?;
+        match change {
+            Change::Set { value, .. } => *entry = value.clone(),
+            Change::Scale { factor, .. } => {
+                if !factor.is_finite() || *factor < 0.0 {
+                    return Err("invalid intervention factor".into());
+                }
+                let original = entry
+                    .as_f64()
+                    .ok_or_else(|| format!("parameter is not numeric: {path}"))?;
+                if entry.is_u64() || entry.is_i64() {
+                    let scaled = original * factor;
+                    if original.abs() > 2_f64.powi(53)
+                        || scaled.fract() != 0.0
+                        || scaled.abs() > 2_f64.powi(53)
+                    {
+                        return Err(format!(
+                            "integer parameter cannot be scaled exactly: {path}"
+                        ));
+                    }
+                    if scaled < 0.0 {
+                        *entry = serde_json::Value::from(scaled as i64);
+                    } else {
+                        *entry = serde_json::Value::from(scaled as u64);
+                    }
+                } else {
+                    *entry = serde_json::Value::from(original * factor);
+                }
             }
-            *entry = serde_json::Value::from(scaled as u64);
-        } else {
-            *entry = serde_json::Value::from(original * change.factor);
         }
     }
     let cfg: Scenario = serde_json::from_value(value).map_err(|e| e.to_string())?;
@@ -159,6 +196,139 @@ pub struct StudyResult {
     pub baseline: Vec<Metrics>,
     pub trials: Vec<Trial>,
     pub interactions: Vec<Interaction>,
+    pub skipped_interactions: Vec<SkippedInteraction>,
+    pub pareto: Vec<ParetoPoint>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkippedInteraction {
+    pub first: String,
+    pub second: String,
+    pub reason: String,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct ParetoPoint {
+    pub name: String,
+    pub objectives: Vec<(String, f64)>,
+}
+
+fn overlaps(a: &str, b: &str) -> bool {
+    a == b
+        || a.strip_prefix(b).is_some_and(|s| s.starts_with('/'))
+        || b.strip_prefix(a).is_some_and(|s| s.starts_with('/'))
+}
+
+/// Expand the Cartesian product in declaration order. Reject repeated or
+/// overlapping axes, and bound total experiment count before allocation.
+fn interventions(study: &Study) -> Result<Vec<Intervention>, String> {
+    const MAX_VARIANTS: usize = 4096;
+    if study.interventions.len() > MAX_VARIANTS {
+        return Err("too many interventions".into());
+    }
+    let mut out = study.interventions.clone();
+    if !study.grid.is_empty() {
+        let mut count = 1usize;
+        for (i, axis) in study.grid.iter().enumerate() {
+            if axis.values.is_empty()
+                || study.grid[..i]
+                    .iter()
+                    .any(|a| overlaps(&a.path, &axis.path))
+            {
+                return Err("grid requires nonempty, disjoint axes".into());
+            }
+            count = count
+                .checked_mul(axis.values.len())
+                .ok_or("grid too large")?;
+            if count > MAX_VARIANTS - out.len() {
+                return Err("grid exceeds experiment limit".into());
+            }
+        }
+        for n in 0..count {
+            let mut k = n;
+            let mut changes = Vec::with_capacity(study.grid.len());
+            let mut labels = Vec::with_capacity(study.grid.len());
+            for axis in study.grid.iter().rev() {
+                let value = &axis.values[k % axis.values.len()];
+                k /= axis.values.len();
+                labels.push(format!("{}={value}", axis.path));
+                changes.push(Change::Set {
+                    path: axis.path.clone(),
+                    value: value.clone(),
+                });
+            }
+            changes.reverse();
+            labels.reverse();
+            out.push(Intervention {
+                name: labels.join(", "),
+                changes,
+            });
+        }
+    }
+    let mut names = std::collections::HashSet::new();
+    if out
+        .iter()
+        .any(|i| i.name.is_empty() || i.name == "baseline" || !names.insert(&i.name))
+    {
+        return Err("experiment names must be distinct, nonempty, and not 'baseline'".into());
+    }
+    if study.pair_interactions
+        && out.len().saturating_mul(out.len().saturating_sub(1)) / 2 > MAX_VARIANTS
+    {
+        return Err(
+            "too many requested pair interactions; use a separate smaller factorial study".into(),
+        );
+    }
+    Ok(out)
+}
+
+fn pareto(
+    baseline: &[Metrics],
+    trials: &[Trial],
+    objectives: &[String],
+) -> Result<Vec<ParetoPoint>, String> {
+    if objectives.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut points = Vec::with_capacity(trials.len() + 1);
+    for (name, metrics) in std::iter::once(("baseline", baseline)).chain(
+        trials
+            .iter()
+            .map(|t| (t.name.as_str(), t.metrics.as_slice())),
+    ) {
+        let flattened: Vec<_> = metrics.iter().map(flatten).collect();
+        let mut values = Vec::with_capacity(objectives.len());
+        for key in objectives {
+            let sum = flattened
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, v)| *v)
+                        .ok_or_else(|| format!("unknown Pareto metric {key}"))
+                })
+                .sum::<Result<f64, String>>()?;
+            values.push((key.clone(), sum / metrics.len() as f64));
+        }
+        points.push(ParetoPoint {
+            name: name.into(),
+            objectives: values,
+        });
+    }
+    let dominated: Vec<_> = points
+        .iter()
+        .map(|p| {
+            points.iter().any(|q| {
+                let comparisons = p.objectives.iter().zip(&q.objectives);
+                comparisons.clone().all(|((_, x), (_, y))| y <= x)
+                    && comparisons.clone().any(|((_, x), (_, y))| y < x)
+            })
+        })
+        .collect();
+    Ok(points
+        .into_iter()
+        .zip(dominated)
+        .filter_map(|(p, d)| (!d).then_some(p))
+        .collect())
 }
 
 fn flatten(m: &Metrics) -> Vec<(String, f64)> {
@@ -279,23 +449,23 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     } else {
         study.taus_s.clone()
     };
-    let variants: Vec<_> = study
-        .interventions
-        .iter()
-        .map(|i| apply(cfg, &i.changes))
-        .collect::<Result<_, _>>()?;
-    // Comparing different sample grids, warm-up times, or seeds would invalidate pairing.
-    if variants.iter().any(|v| {
-        v.step_s != cfg.step_s
+    let interventions = interventions(study)?;
+    // Preflight one variant at a time; a recorded full-day constellation may
+    // be tens of megabytes, so retaining every grid scenario is not viable.
+    for i in &interventions {
+        let v = apply(cfg, &i.changes)?;
+        if v.step_s != cfg.step_s
             || v.duration_s != cfg.duration_s
             || v.warmup_s != cfg.warmup_s
             || v.seed != cfg.seed
-    }) {
-        return Err("interventions must preserve seed, duration, warmup and time grid".into());
+        {
+            return Err("interventions must preserve seed, duration, warmup and time grid".into());
+        }
     }
     let baseline = ensemble(cfg, &study.seeds, &taus)?;
     let mut trials = Vec::new();
-    for (i, variant) in study.interventions.iter().zip(variants) {
+    for i in &interventions {
+        let variant = apply(cfg, &i.changes)?;
         let metrics = ensemble(&variant, &study.seeds, &taus)?;
         trials.push(Trial {
             name: i.name.clone(),
@@ -305,9 +475,23 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
         });
     }
     let mut interactions = Vec::new();
+    let mut skipped_interactions = Vec::new();
     if study.pair_interactions {
         for i in 0..trials.len() {
             for j in i + 1..trials.len() {
+                if trials[i].changes.iter().any(|a| {
+                    trials[j]
+                        .changes
+                        .iter()
+                        .any(|b| overlaps(a.path(), b.path()))
+                }) {
+                    skipped_interactions.push(SkippedInteraction {
+                        first: trials[i].name.clone(),
+                        second: trials[j].name.clone(),
+                        reason: "overlapping configuration changes".into(),
+                    });
+                    continue;
+                }
                 let mut changes = trials[i].changes.clone();
                 changes.extend(trials[j].changes.clone());
                 let variant = apply(cfg, &changes)?;
@@ -335,10 +519,13 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
             }
         }
     }
+    let pareto = pareto(&baseline, &trials, &study.pareto_metrics)?;
     Ok(StudyResult {
         seeds: study.seeds.clone(),
         baseline,
         trials,
         interactions,
+        skipped_interactions,
+        pareto,
     })
 }
