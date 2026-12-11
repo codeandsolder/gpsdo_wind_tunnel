@@ -209,6 +209,7 @@ pub struct Observation {
 pub struct Fix {
     pub time_s: f64,
     pub phase_s: f64,
+    /// Mean fractional frequency over the preceding receiver interval.
     pub frequency: Option<f64>,
     pub phase_sigma_s: f64,
     pub frequency_sigma: Option<f64>,
