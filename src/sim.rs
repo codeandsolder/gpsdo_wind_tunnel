@@ -84,6 +84,7 @@ pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
         cfg.oscillator.actuator_range,
         cfg.oscillator.actuator_tau_s,
         cfg.step_s * f64::from(cfg.receiver_period_steps),
+        cfg.rx.latency_epochs,
     );
     match &cfg.rx.source {
         crate::replay::ReferenceSource::Model => simulate(

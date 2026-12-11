@@ -1301,3 +1301,59 @@ fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result
     assert!(fit.modes.iter().all(|m| m.covariance_m2 == [0.0; 3]));
     Ok(())
 }
+
+#[test]
+fn kalman_discipline_uses_delayed_phase_and_interval_rate() -> Result<(), String> {
+    use gpsdo_wind_tunnel::replay::{ReferenceSource, ReplaySample, ReplayTrace};
+    for rate in [false, true] {
+        let mut c = no_noise();
+        c.duration_s = 43_200.0;
+        c.warmup_s = 21_600.0;
+        c.receiver_period_steps = 300;
+        c.rx.latency_epochs = 3;
+        c.oscillator.initial_fractional_frequency = 2e-8;
+        c.oscillator.actuator_tau_s = 100.0;
+        c.controller.mode = ControlMode::Kalman;
+        c.controller.natural_period_s = 3600.0;
+        c.controller.kalman_frequency_rw = 0.0;
+        c.controller.kalman_phase_white_fm = 0.0;
+        c.controller.kalman_measurement_floor_s = 1e-12;
+        let sample = if rate {
+            ReplaySample::PhaseAndRate {
+                error_s: 0.0,
+                rate_error: 0.0,
+            }
+        } else {
+            ReplaySample::Phase { error_s: 0.0 }
+        };
+        let mut samples = vec![sample; 145];
+        samples[0] = ReplaySample::Phase { error_s: 0.0 };
+        c.rx.source = ReferenceSource::Replay {
+            trace: ReplayTrace {
+                label: "delayed controller".into(),
+                reference: "ideal".into(),
+                epoch_label: "relative".into(),
+                provenance: "synthetic closed-loop behavioral fixture".into(),
+                period_s: 300.0,
+                start_s: 0.0,
+                phase_sigma_s: 1e-12,
+                rate_sigma: 1e-15,
+                samples,
+            },
+        };
+        let rows = run(&c)?;
+        let m = summarize(
+            &rows,
+            c.step_s,
+            c.warmup_s,
+            &[300.0],
+            c.oscillator.actuator_range,
+            c.thermal.setpoint_c,
+        )?;
+        assert!(m.phase_rms_s < 1e-9, "rate={rate}: {}", m.phase_rms_s);
+        assert!(m.frequency_rms < 1e-11, "rate={rate}: {}", m.frequency_rms);
+        let end = rows.last().ok_or("no data")?;
+        assert!((end.command + 2e-8).abs() < 1e-11);
+    }
+    Ok(())
+}
