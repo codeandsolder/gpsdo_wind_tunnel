@@ -98,7 +98,7 @@ impl ClockPlant for Plant<'_> {
                 z(100, 0),
             );
         let sensed = quantize(
-            self.state.oven_c + effects.sensor_k + t.sensor_noise_k * z(101, 0),
+            self.state.oven_c + t.sensor_bias_k + effects.sensor_k + t.sensor_noise_k * z(101, 0),
             t.sensor_resolution_k,
         );
         let error = t.setpoint_c - sensed;
@@ -120,16 +120,12 @@ impl ClockPlant for Plant<'_> {
         let target = ambient + t.heater_k_per_w * (heater + effects.heater_w);
         let oven0 = self.state.oven_c;
         let crystal0 = self.state.crystal_c;
-        let a = (-dt / t.oven_tau_s).exp();
-        let b = (-dt / t.crystal_tau_s).exp();
-        let oven = target + (oven0 - target) * a;
-        let coupling =
-            if (t.oven_tau_s - t.crystal_tau_s).abs() < 1e-8 * t.oven_tau_s.max(t.crystal_tau_s) {
-                dt / t.crystal_tau_s * b
-            } else {
-                t.oven_tau_s / (t.oven_tau_s - t.crystal_tau_s) * (a - b)
-            };
-        let crystal = target + (crystal0 - target) * b + (oven0 - target) * coupling;
+        let [oven, crystal] = crate::dynamics::cascade(
+            [oven0, crystal0],
+            target,
+            dt,
+            [t.oven_tau_s, t.crystal_tau_s],
+        );
         let rw = random_walk_interval(self.rw, o.rw_fm, dt, [z(102, 0), z(107, 0)]);
         self.rw = rw.endpoint;
         let flicker: f64 = self

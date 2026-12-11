@@ -78,7 +78,7 @@ fn rw_psd(diffusion: f64, dt: f64, f: f64) -> f64 {
 }
 
 fn temperature_slope(cfg: &Scenario) -> f64 {
-    let t = cfg.thermal.setpoint_c - cfg.oscillator.turnover_c;
+    let t = cfg.thermal.setpoint_c - cfg.thermal.sensor_bias_k - cfg.oscillator.turnover_c;
     cfg.oscillator.linear_tempco_per_k
         + 2.0 * cfg.oscillator.quadratic_tempco_per_k2 * t
         + 3.0 * cfg.oscillator.cubic_tempco_per_k3 * t * t

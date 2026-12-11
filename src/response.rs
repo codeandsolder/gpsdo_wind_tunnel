@@ -267,13 +267,8 @@ pub(crate) fn thermal_transfers(cfg: &Scenario, f: f64) -> ThermalTransfers {
     let z = Complex::unit(TAU * f * dt);
     let one = Complex::real(1.0);
     let p = first_pole(t.oven_tau_s, dt, z);
-    let a = (-dt / t.oven_tau_s).exp();
     let b = (-dt / t.crystal_tau_s).exp();
-    let k = if (t.oven_tau_s - t.crystal_tau_s).abs() < 1e-8 * t.oven_tau_s.max(t.crystal_tau_s) {
-        dt / t.crystal_tau_s * b
-    } else {
-        t.oven_tau_s / (t.oven_tau_s - t.crystal_tau_s) * (a - b)
-    };
+    let k = crate::dynamics::cascade_coupling(dt, [t.oven_tau_s, t.crystal_tau_s]);
     let cascade = (Complex::real(k) * p + Complex::real(1.0 - b - k)) / (z - Complex::real(b));
     let heater = Complex::real(t.heater_k_per_w);
     let oc = pi(t.kp_w_per_k, t.ki_w_per_k_s, dt, z);
