@@ -8,6 +8,789 @@
       "segment_samples": 131072
     },
     "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 0.01
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 200000,
+    "mean_frequency_error": -2.6093919655286377E-17,
+    "frequency_error_centered_rms": 4.000721385610764E-13,
+    "max_sampled_analog_endpoint_error": 1.2232147489564938E-12,
+    "centered_detrended_phase_rms_s": 5.3558062627073494E-14,
+    "detrended_phase_peak_to_peak_s": 2.9064140053704536E-13,
+    "centered_phase_rms_rad": 0.00000874939603666524,
+    "small_angle_ssb_power_dbc": -104.17073845504257,
+    "code_activity_per_s": 66.76,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.0152587890625,
+    "equivalent_noise_bandwidth_hz": 0.022888183593749934,
+    "accepted_segments": 2,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.0457763671875,
+        "phase_psd_rad2_per_hz": 9.724575529775222E-10,
+        "ssb_dbc_per_hz": -93.13159341871845
+      },
+      {
+        "frequency_hz": 0.091552734375,
+        "phase_psd_rad2_per_hz": 6.991496502197207E-10,
+        "ssb_dbc_per_hz": -94.56459850950525
+      },
+      {
+        "frequency_hz": 0.18310546875,
+        "phase_psd_rad2_per_hz": 5.461026702142934E-11,
+        "ssb_dbc_per_hz": -105.63755695604362
+      },
+      {
+        "frequency_hz": 0.3509521484375,
+        "phase_psd_rad2_per_hz": 3.903844831011007E-11,
+        "ssb_dbc_per_hz": -107.09537448548156
+      },
+      {
+        "frequency_hz": 0.42724609375,
+        "phase_psd_rad2_per_hz": 3.6695546808913105E-11,
+        "ssb_dbc_per_hz": -107.36416632056614
+      },
+      {
+        "frequency_hz": 0.274658203125,
+        "phase_psd_rad2_per_hz": 3.49545054750255E-11,
+        "ssb_dbc_per_hz": -107.57526833412568
+      },
+      {
+        "frequency_hz": 0.5035400390625,
+        "phase_psd_rad2_per_hz": 2.8170322586455063E-11,
+        "ssb_dbc_per_hz": -108.51238175418882
+      },
+      {
+        "frequency_hz": 0.244140625,
+        "phase_psd_rad2_per_hz": 1.8888021060181603E-11,
+        "ssb_dbc_per_hz": -110.24843537353817
+      },
+      {
+        "frequency_hz": 0.54931640625,
+        "phase_psd_rad2_per_hz": 1.3457031739629102E-11,
+        "ssb_dbc_per_hz": -111.72080718930543
+      },
+      {
+        "frequency_hz": 0.885009765625,
+        "phase_psd_rad2_per_hz": 1.0223283239922622E-11,
+        "ssb_dbc_per_hz": -112.91439602410139
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 2.4E-12,
+      "sample_period_s": 0.005,
+      "duration_s": 120.0,
+      "warmup_s": 20.0,
+      "segment_samples": 16384
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 0.1
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 20000,
+    "mean_frequency_error": 2.223612709884337E-15,
+    "frequency_error_centered_rms": 3.8541468887220866E-12,
+    "max_sampled_analog_endpoint_error": 1.1327974400137821E-11,
+    "centered_detrended_phase_rms_s": 1.7618175845340624E-12,
+    "detrended_phase_peak_to_peak_s": 8.858864350762304E-12,
+    "centered_phase_rms_rad": 0.00028781548538795126,
+    "small_angle_ssb_power_dbc": -73.82801682358465,
+    "code_activity_per_s": 6.53,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.01220703125,
+    "equivalent_noise_bandwidth_hz": 0.01831054687500008,
+    "accepted_segments": 1,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.048828125,
+        "phase_psd_rad2_per_hz": 0.0000013924728651319776,
+        "ssb_dbc_per_hz": -61.572432547541354
+      },
+      {
+        "frequency_hz": 0.01220703125,
+        "phase_psd_rad2_per_hz": 9.630395895113505E-7,
+        "ssb_dbc_per_hz": -63.17385854798104
+      },
+      {
+        "frequency_hz": 0.13427734375,
+        "phase_psd_rad2_per_hz": 1.80331707426913E-7,
+        "ssb_dbc_per_hz": -70.44957900944559
+      },
+      {
+        "frequency_hz": 0.23193359375,
+        "phase_psd_rad2_per_hz": 1.460992815836544E-7,
+        "ssb_dbc_per_hz": -71.3638191528767
+      },
+      {
+        "frequency_hz": 0.08544921875,
+        "phase_psd_rad2_per_hz": 1.1524039907807233E-7,
+        "ssb_dbc_per_hz": -72.39425242089061
+      },
+      {
+        "frequency_hz": 0.1708984375,
+        "phase_psd_rad2_per_hz": 9.013280333598088E-8,
+        "ssb_dbc_per_hz": -73.46147116837444
+      },
+      {
+        "frequency_hz": 0.28076171875,
+        "phase_psd_rad2_per_hz": 6.742658880440437E-8,
+        "ssb_dbc_per_hz": -74.72198806933474
+      },
+      {
+        "frequency_hz": 0.1953125,
+        "phase_psd_rad2_per_hz": 2.8318606286066843E-8,
+        "ssb_dbc_per_hz": -78.48958120133712
+      },
+      {
+        "frequency_hz": 0.32958984375,
+        "phase_psd_rad2_per_hz": 2.4822494446743653E-8,
+        "ssb_dbc_per_hz": -79.06184573456066
+      },
+      {
+        "frequency_hz": 0.732421875,
+        "phase_psd_rad2_per_hz": 1.7587684806933038E-8,
+        "ssb_dbc_per_hz": -80.55821321740892
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 6E-11,
+      "sample_period_s": 0.0005,
+      "duration_s": 120.0,
+      "warmup_s": 20.0,
+      "segment_samples": 131072
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 0.01
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 200000,
+    "mean_frequency_error": -2.652731029242095E-16,
+    "frequency_error_centered_rms": 3.883089834167626E-13,
+    "max_sampled_analog_endpoint_error": 9.741449410850748E-13,
+    "centered_detrended_phase_rms_s": 5.2116826686688796E-14,
+    "detrended_phase_peak_to_peak_s": 2.4585393895671237E-13,
+    "centered_phase_rms_rad": 0.000008513951672060328,
+    "small_angle_ssb_power_dbc": -104.40767634359263,
+    "code_activity_per_s": 72.79,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.0152587890625,
+    "equivalent_noise_bandwidth_hz": 0.022888183593749934,
+    "accepted_segments": 2,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.0152587890625,
+        "phase_psd_rad2_per_hz": 5.38857037123336E-10,
+        "ssb_dbc_per_hz": -95.69556436829622
+      },
+      {
+        "frequency_hz": 0.1068115234375,
+        "phase_psd_rad2_per_hz": 4.683753057983658E-10,
+        "ssb_dbc_per_hz": -96.30436006014756
+      },
+      {
+        "frequency_hz": 0.30517578125,
+        "phase_psd_rad2_per_hz": 5.6077295949129224E-11,
+        "ssb_dbc_per_hz": -105.52242931908752
+      },
+      {
+        "frequency_hz": 0.244140625,
+        "phase_psd_rad2_per_hz": 3.269477739571081E-11,
+        "ssb_dbc_per_hz": -107.86551610874314
+      },
+      {
+        "frequency_hz": 0.3509521484375,
+        "phase_psd_rad2_per_hz": 2.9661299679620585E-11,
+        "ssb_dbc_per_hz": -108.28839818920335
+      },
+      {
+        "frequency_hz": 0.54931640625,
+        "phase_psd_rad2_per_hz": 2.028000989399218E-11,
+        "ssb_dbc_per_hz": -109.93961833123731
+      },
+      {
+        "frequency_hz": 0.42724609375,
+        "phase_psd_rad2_per_hz": 1.8352640870330517E-11,
+        "ssb_dbc_per_hz": -110.37331429370708
+      },
+      {
+        "frequency_hz": 0.518798828125,
+        "phase_psd_rad2_per_hz": 1.626537330834681E-11,
+        "ssb_dbc_per_hz": -110.8976596039197
+      },
+      {
+        "frequency_hz": 0.732421875,
+        "phase_psd_rad2_per_hz": 1.137357754627741E-11,
+        "ssb_dbc_per_hz": -112.45132902636514
+      },
+      {
+        "frequency_hz": 0.762939453125,
+        "phase_psd_rad2_per_hz": 1.0853296085521432E-11,
+        "ssb_dbc_per_hz": -112.65468344634563
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 1.2E-10,
+      "sample_period_s": 0.0005,
+      "duration_s": 120.0,
+      "warmup_s": 20.0,
+      "segment_samples": 131072
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 0.01
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 200000,
+    "mean_frequency_error": -5.693884263522328E-16,
+    "frequency_error_centered_rms": 3.457712452486085E-13,
+    "max_sampled_analog_endpoint_error": 6.614130747309949E-13,
+    "centered_detrended_phase_rms_s": 4.015534475596761E-14,
+    "detrended_phase_peak_to_peak_s": 2.1369355776062638E-13,
+    "centered_phase_rms_rad": 0.00000655989027656109,
+    "small_angle_ssb_power_dbc": -106.67236845169543,
+    "code_activity_per_s": 74.9,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.0152587890625,
+    "equivalent_noise_bandwidth_hz": 0.022888183593749934,
+    "accepted_segments": 2,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.0152587890625,
+        "phase_psd_rad2_per_hz": 2.1105546764397266E-10,
+        "ssb_dbc_per_hz": -99.76633388110545
+      },
+      {
+        "frequency_hz": 0.091552734375,
+        "phase_psd_rad2_per_hz": 1.5355867476407987E-10,
+        "ssb_dbc_per_hz": -101.14755640233271
+      },
+      {
+        "frequency_hz": 0.06103515625,
+        "phase_psd_rad2_per_hz": 1.29579677381287E-10,
+        "ssb_dbc_per_hz": -101.88493101330343
+      },
+      {
+        "frequency_hz": 0.152587890625,
+        "phase_psd_rad2_per_hz": 1.1074567289222551E-10,
+        "ssb_dbc_per_hz": -102.56703229398597
+      },
+      {
+        "frequency_hz": 0.18310546875,
+        "phase_psd_rad2_per_hz": 6.848645948652629E-11,
+        "ssb_dbc_per_hz": -104.65425280398878
+      },
+      {
+        "frequency_hz": 0.30517578125,
+        "phase_psd_rad2_per_hz": 4.9011936969229774E-11,
+        "ssb_dbc_per_hz": -106.10728129339367
+      },
+      {
+        "frequency_hz": 0.3662109375,
+        "phase_psd_rad2_per_hz": 3.472444694966994E-11,
+        "ssb_dbc_per_hz": -107.60394658133211
+      },
+      {
+        "frequency_hz": 0.2288818359375,
+        "phase_psd_rad2_per_hz": 1.6989994762582906E-11,
+        "ssb_dbc_per_hz": -110.7083675067261
+      },
+      {
+        "frequency_hz": 0.54931640625,
+        "phase_psd_rad2_per_hz": 1.356476566352414E-11,
+        "ssb_dbc_per_hz": -111.6861770010359
+      },
+      {
+        "frequency_hz": 0.5035400390625,
+        "phase_psd_rad2_per_hz": 1.243603725783987E-11,
+        "ssb_dbc_per_hz": -112.0634798116304
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 2.4E-12,
+      "sample_period_s": 0.05,
+      "duration_s": 1000.0,
+      "warmup_s": 200.0,
+      "segment_samples": 8192
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 1.0
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 16000,
+    "mean_frequency_error": 9.269524708690923E-14,
+    "frequency_error_centered_rms": 3.2877308356844014E-11,
+    "max_sampled_analog_endpoint_error": 9.62635054870835E-11,
+    "centered_detrended_phase_rms_s": 4.7749443670393495E-11,
+    "detrended_phase_peak_to_peak_s": 3.156697468693873E-10,
+    "centered_phase_rms_rad": 0.007800483675291208,
+    "small_angle_ssb_power_dbc": -45.16786931052898,
+    "code_activity_per_s": 0.66125,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.00244140625,
+    "equivalent_noise_bandwidth_hz": 0.0036621093750000104,
+    "accepted_segments": 2,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.0048828125,
+        "phase_psd_rad2_per_hz": 0.0013841741091914271,
+        "ssb_dbc_per_hz": -31.598392741088006
+      },
+      {
+        "frequency_hz": 0.02197265625,
+        "phase_psd_rad2_per_hz": 0.0005258855719985278,
+        "ssb_dbc_per_hz": -35.801387398293784
+      },
+      {
+        "frequency_hz": 0.10498046875,
+        "phase_psd_rad2_per_hz": 0.000508059106982884,
+        "ssb_dbc_per_hz": -35.95115755145314
+      },
+      {
+        "frequency_hz": 0.05859375,
+        "phase_psd_rad2_per_hz": 0.00047935412944500054,
+        "ssb_dbc_per_hz": -36.203735226664875
+      },
+      {
+        "frequency_hz": 0.12451171875,
+        "phase_psd_rad2_per_hz": 0.00043014357798873653,
+        "ssb_dbc_per_hz": -36.674165523627956
+      },
+      {
+        "frequency_hz": 0.09033203125,
+        "phase_psd_rad2_per_hz": 0.0004278792683294028,
+        "ssb_dbc_per_hz": -36.69708751171777
+      },
+      {
+        "frequency_hz": 0.07568359375,
+        "phase_psd_rad2_per_hz": 0.0004071788978709446,
+        "ssb_dbc_per_hz": -36.912447331517775
+      },
+      {
+        "frequency_hz": 0.13671875,
+        "phase_psd_rad2_per_hz": 0.000403963582139155,
+        "ssb_dbc_per_hz": -36.94687781020966
+      },
+      {
+        "frequency_hz": 0.01708984375,
+        "phase_psd_rad2_per_hz": 0.0004032496581414134,
+        "ssb_dbc_per_hz": -36.954559877799454
+      },
+      {
+        "frequency_hz": 0.068359375,
+        "phase_psd_rad2_per_hz": 0.00032554854857940775,
+        "ssb_dbc_per_hz": -37.884142322285214
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 6E-11,
+      "sample_period_s": 0.005,
+      "duration_s": 120.0,
+      "warmup_s": 20.0,
+      "segment_samples": 16384
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 0.1
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 20000,
+    "mean_frequency_error": 2.7007196506325538E-14,
+    "frequency_error_centered_rms": 3.688993189463809E-12,
+    "max_sampled_analog_endpoint_error": 1.0139714124986195E-11,
+    "centered_detrended_phase_rms_s": 1.4173932136050448E-12,
+    "detrended_phase_peak_to_peak_s": 7.191769261647274E-12,
+    "centered_phase_rms_rad": 0.00023154934956970112,
+    "small_angle_ssb_power_dbc": -75.71742864897799,
+    "code_activity_per_s": 7.19,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.01220703125,
+    "equivalent_noise_bandwidth_hz": 0.01831054687500008,
+    "accepted_segments": 1,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.0244140625,
+        "phase_psd_rad2_per_hz": 5.014593311080409E-7,
+        "ssb_dbc_per_hz": -66.00794278629695
+      },
+      {
+        "frequency_hz": 0.0732421875,
+        "phase_psd_rad2_per_hz": 2.903355786468861E-7,
+        "ssb_dbc_per_hz": -68.38129736741598
+      },
+      {
+        "frequency_hz": 0.1953125,
+        "phase_psd_rad2_per_hz": 2.664487830045725E-7,
+        "ssb_dbc_per_hz": -68.75416254707264
+      },
+      {
+        "frequency_hz": 0.09765625,
+        "phase_psd_rad2_per_hz": 2.231721996788065E-7,
+        "ssb_dbc_per_hz": -69.52389901626269
+      },
+      {
+        "frequency_hz": 0.3173828125,
+        "phase_psd_rad2_per_hz": 1.1119863839092075E-7,
+        "ssb_dbc_per_hz": -72.54930526250047
+      },
+      {
+        "frequency_hz": 0.37841796875,
+        "phase_psd_rad2_per_hz": 5.064922167354833E-8,
+        "ssb_dbc_per_hz": -75.96457219718526
+      },
+      {
+        "frequency_hz": 0.28076171875,
+        "phase_psd_rad2_per_hz": 4.848644404215416E-8,
+        "ssb_dbc_per_hz": -76.15409661197849
+      },
+      {
+        "frequency_hz": 0.13427734375,
+        "phase_psd_rad2_per_hz": 4.692463685752007E-8,
+        "ssb_dbc_per_hz": -76.29629075295168
+      },
+      {
+        "frequency_hz": 0.439453125,
+        "phase_psd_rad2_per_hz": 3.773989060388117E-8,
+        "ssb_dbc_per_hz": -77.24229358716882
+      },
+      {
+        "frequency_hz": 0.47607421875,
+        "phase_psd_rad2_per_hz": 1.8117930992807928E-8,
+        "ssb_dbc_per_hz": -80.42921394470581
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 1.2E-10,
+      "sample_period_s": 0.005,
+      "duration_s": 120.0,
+      "warmup_s": 20.0,
+      "segment_samples": 16384
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 0.1
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 20000,
+    "mean_frequency_error": 1.2918525457258537E-14,
+    "frequency_error_centered_rms": 3.402675005257361E-12,
+    "max_sampled_analog_endpoint_error": 7.536123444454107E-12,
+    "centered_detrended_phase_rms_s": 1.326851947166914E-12,
+    "detrended_phase_peak_to_peak_s": 7.297449448793925E-12,
+    "centered_phase_rms_rad": 0.00021675827314028624,
+    "small_angle_ssb_power_dbc": -76.29078630789807,
+    "code_activity_per_s": 7.54,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.01220703125,
+    "equivalent_noise_bandwidth_hz": 0.01831054687500008,
+    "accepted_segments": 1,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.048828125,
+        "phase_psd_rad2_per_hz": 6.603477025288419E-7,
+        "ssb_dbc_per_hz": -64.81257324474947
+      },
+      {
+        "frequency_hz": 0.0732421875,
+        "phase_psd_rad2_per_hz": 4.4619548539291724E-7,
+        "ssb_dbc_per_hz": -66.51504823886631
+      },
+      {
+        "frequency_hz": 0.23193359375,
+        "phase_psd_rad2_per_hz": 1.0680132908205556E-7,
+        "ssb_dbc_per_hz": -72.72453338388942
+      },
+      {
+        "frequency_hz": 0.09765625,
+        "phase_psd_rad2_per_hz": 8.344082739586101E-8,
+        "ssb_dbc_per_hz": -73.79651393777684
+      },
+      {
+        "frequency_hz": 0.2685546875,
+        "phase_psd_rad2_per_hz": 7.703270778240831E-8,
+        "ssb_dbc_per_hz": -74.14354831617013
+      },
+      {
+        "frequency_hz": 0.3662109375,
+        "phase_psd_rad2_per_hz": 7.544995208467754E-8,
+        "ssb_dbc_per_hz": -74.23371027355776
+      },
+      {
+        "frequency_hz": 0.1708984375,
+        "phase_psd_rad2_per_hz": 7.233741478465978E-8,
+        "ssb_dbc_per_hz": -74.41667011902177
+      },
+      {
+        "frequency_hz": 0.146484375,
+        "phase_psd_rad2_per_hz": 6.63918735295541E-8,
+        "ssb_dbc_per_hz": -74.7891507137515
+      },
+      {
+        "frequency_hz": 0.439453125,
+        "phase_psd_rad2_per_hz": 5.771618890139237E-8,
+        "ssb_dbc_per_hz": -75.39732349502745
+      },
+      {
+        "frequency_hz": 0.3173828125,
+        "phase_psd_rad2_per_hz": 4.745752871355715E-8,
+        "ssb_dbc_per_hz": -76.2472487648998
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 6E-11,
+      "sample_period_s": 0.05,
+      "duration_s": 1000.0,
+      "warmup_s": 200.0,
+      "segment_samples": 8192
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 1.0
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 16000,
+    "mean_frequency_error": 1.5431122132323976E-13,
+    "frequency_error_centered_rms": 3.215258643295751E-11,
+    "max_sampled_analog_endpoint_error": 1.0995477044392136E-10,
+    "centered_detrended_phase_rms_s": 5.212567839879744E-11,
+    "detrended_phase_peak_to_peak_s": 2.9492977338485454E-10,
+    "centered_phase_rms_rad": 0.008515397712694403,
+    "small_angle_ssb_power_dbc": -44.40620122565288,
+    "code_activity_per_s": 0.73625,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.00244140625,
+    "equivalent_noise_bandwidth_hz": 0.0036621093750000104,
+    "accepted_segments": 2,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.03173828125,
+        "phase_psd_rad2_per_hz": 0.0011306722232164454,
+        "ssb_dbc_per_hz": -32.47693272506829
+      },
+      {
+        "frequency_hz": 0.01953125,
+        "phase_psd_rad2_per_hz": 0.001027122700292204,
+        "ssb_dbc_per_hz": -32.89407668058131
+      },
+      {
+        "frequency_hz": 0.00732421875,
+        "phase_psd_rad2_per_hz": 0.0009641260528154513,
+        "ssb_dbc_per_hz": -33.16896177048163
+      },
+      {
+        "frequency_hz": 0.00244140625,
+        "phase_psd_rad2_per_hz": 0.0006860840184532247,
+        "ssb_dbc_per_hz": -34.64652692615684
+      },
+      {
+        "frequency_hz": 0.048828125,
+        "phase_psd_rad2_per_hz": 0.00041125484118406734,
+        "ssb_dbc_per_hz": -36.86918972275188
+      },
+      {
+        "frequency_hz": 0.0439453125,
+        "phase_psd_rad2_per_hz": 0.0003824032975810893,
+        "ssb_dbc_per_hz": -37.185083669890616
+      },
+      {
+        "frequency_hz": 0.107421875,
+        "phase_psd_rad2_per_hz": 0.00032546876137639453,
+        "ssb_dbc_per_hz": -37.88520684519847
+      },
+      {
+        "frequency_hz": 0.13427734375,
+        "phase_psd_rad2_per_hz": 0.00031699952908567446,
+        "ssb_dbc_per_hz": -37.99971378605993
+      },
+      {
+        "frequency_hz": 0.13916015625,
+        "phase_psd_rad2_per_hz": 0.0002627249961813191,
+        "ssb_dbc_per_hz": -38.81528601267014
+      },
+      {
+        "frequency_hz": 0.06103515625,
+        "phase_psd_rad2_per_hz": 0.0002225211233944061,
+        "ssb_dbc_per_hz": -39.53658751860767
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 1.2E-10,
+      "sample_period_s": 0.05,
+      "duration_s": 1000.0,
+      "warmup_s": 200.0,
+      "segment_samples": 8192
+    },
+    "modulation": {
+      "kind": "dithered_feedback",
+      "update_period_s": 1.0
+    },
+    "carrier_hz": 26000000.0,
+    "dac_step": 2.4E-10,
+    "actuator_tau_s": 2.0,
+    "switch_phase_s_per_lsb": 0.0,
+    "analyzed_samples": 16000,
+    "mean_frequency_error": -1.7638140497263853E-14,
+    "frequency_error_centered_rms": 2.8636838167902375E-11,
+    "max_sampled_analog_endpoint_error": 6.503919061648569E-11,
+    "centered_detrended_phase_rms_s": 3.917733215518738E-11,
+    "detrended_phase_peak_to_peak_s": 1.4617961761232597E-10,
+    "centered_phase_rms_rad": 0.00640011938207116,
+    "small_angle_ssb_power_dbc": -46.886538456677116,
+    "code_activity_per_s": 0.755,
+    "switching_phase_rate": 0.0,
+    "resolution_hz": 0.00244140625,
+    "equivalent_noise_bandwidth_hz": 0.0036621093750000104,
+    "accepted_segments": 2,
+    "strongest_spectral_peaks": [
+      {
+        "frequency_hz": 0.0244140625,
+        "phase_psd_rad2_per_hz": 0.0010979228506774843,
+        "ssb_dbc_per_hz": -32.60458171672143
+      },
+      {
+        "frequency_hz": 0.03662109375,
+        "phase_psd_rad2_per_hz": 0.0007312089569196014,
+        "ssb_dbc_per_hz": -34.369884930299285
+      },
+      {
+        "frequency_hz": 0.00732421875,
+        "phase_psd_rad2_per_hz": 0.0006638263360222608,
+        "ssb_dbc_per_hz": -34.78975517458437
+      },
+      {
+        "frequency_hz": 0.0439453125,
+        "phase_psd_rad2_per_hz": 0.0006543619029963385,
+        "ssb_dbc_per_hz": -34.852119889250616
+      },
+      {
+        "frequency_hz": 0.03173828125,
+        "phase_psd_rad2_per_hz": 0.0004546237519665401,
+        "ssb_dbc_per_hz": -36.43377873825109
+      },
+      {
+        "frequency_hz": 0.01708984375,
+        "phase_psd_rad2_per_hz": 0.00035380089495077775,
+        "ssb_dbc_per_hz": -37.52271068526985
+      },
+      {
+        "frequency_hz": 0.1220703125,
+        "phase_psd_rad2_per_hz": 0.00023830839407300652,
+        "ssb_dbc_per_hz": -39.23890655644915
+      },
+      {
+        "frequency_hz": 0.0732421875,
+        "phase_psd_rad2_per_hz": 0.0002378913906281234,
+        "ssb_dbc_per_hz": -39.246512706101356
+      },
+      {
+        "frequency_hz": 0.078125,
+        "phase_psd_rad2_per_hz": 0.00023251844010377653,
+        "ssb_dbc_per_hz": -39.34572594920808
+      },
+      {
+        "frequency_hz": 0.1123046875,
+        "phase_psd_rad2_per_hz": 0.00020438840187055355,
+        "ssb_dbc_per_hz": -39.90573747775328
+      }
+    ],
+    "assumptions": [
+      "Constant requested tuning command, same continuous ideal analog gain and pole, no oscillator/environment/GNSS noise. Switching phase is an equivalent phase increment per absolute LSB change.",
+      "Analog trajectory is integrated at DAC ticks; reported ripple and spectra are sampled at the observation grid and can alias above its Nyquist frequency. Inspect sufficiently fast samples before interpreting tones.",
+      "Mean frequency bias is removed before phase modulation analysis. Hann Welch density is not integrated spur power; small-angle SSB density = one-sided phase PSD / 2. Integrated small-angle SSB power uses time-domain detrended phase variance."
+    ]
+  },
+  {
+    "options": {
+      "command": 2.4E-12,
+      "sample_period_s": 0.0005,
+      "duration_s": 120.0,
+      "warmup_s": 20.0,
+      "segment_samples": 131072
+    },
+    "modulation": {
       "kind": "error_feedback",
       "update_period_s": 0.01
     },

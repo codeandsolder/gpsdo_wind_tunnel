@@ -1,0 +1,58 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "taus_s": [
+    1.0,
+    10.0,
+    100.0,
+    1000.0,
+    10000.0
+  ],
+  "interventions": [
+    {
+      "name": "dithered_period_1",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "dithered_feedback",
+            "update_period_s": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "dithered_period_0.1",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "dithered_feedback",
+            "update_period_s": 0.1
+          }
+        }
+      ]
+    },
+    {
+      "name": "dithered_period_0.01",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "dithered_feedback",
+            "update_period_s": 0.01
+          }
+        }
+      ]
+    }
+  ],
+  "pair_interactions": false,
+  "grid": [],
+  "pareto_metrics": []
+}
