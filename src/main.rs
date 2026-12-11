@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR | station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE... | apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json... | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -112,6 +112,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "relative Frobenius RMS error: {:.5}, converged: {}",
                 fit.relative_frobenius_rms_error, fit.converged
             );
+        }
+        [cmd, report, epochs, variant, period, offset, out] if cmd == "station-replay" => {
+            let report: gpsdo_wind_tunnel::station::Report = read(report)?;
+            let remove = match offset.as_str() {
+                "preserve" => false,
+                "remove_offset" => true,
+                _ => return Err("select preserve or remove_offset".into()),
+            };
+            let (trace, summary) = gpsdo_wind_tunnel::station_replay::export(
+                &report,
+                std::io::BufReader::new(std::fs::File::open(epochs)?),
+                variant,
+                period.parse()?,
+                remove,
+            )?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("trace.json"), &trace)?;
+            write_json(&out.join("export.json"), &summary)?;
+        }
+        [cmd, sp3, clock, options, out, files @ ..] if cmd == "station-signal-profile" => {
+            use std::io::{BufRead, BufReader};
+            let options: gpsdo_wind_tunnel::station::Options = read(options)?;
+            let sp3 = std::fs::read_to_string(sp3)?;
+            let clock = std::fs::read_to_string(clock)?;
+            if files.is_empty() {
+                return Err("provide RINEX observations or - for stdin".into());
+            }
+            let readers = files
+                .iter()
+                .map(|name| -> Result<Box<dyn BufRead>, std::io::Error> {
+                    if name == "-" {
+                        Ok(Box::new(BufReader::new(std::io::stdin())))
+                    } else {
+                        Ok(Box::new(BufReader::new(std::fs::File::open(name)?)))
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let report =
+                gpsdo_wind_tunnel::station::analyze_profiles(&sp3, &clock, options, readers)?;
+            write_json(Path::new(out), &report)?;
+        }
+        [cmd, base, min, out, reports @ ..] if cmd == "apply-station-profile" => {
+            let cfg: Scenario = read(base)?;
+            let profiles = reports
+                .iter()
+                .map(|r| read::<gpsdo_wind_tunnel::station_profile::ProfileInput>(r))
+                .collect::<Result<Vec<_>, _>>()?;
+            let (cfg, validation) =
+                gpsdo_wind_tunnel::station_profile::apply(cfg, &profiles, min.parse()?)?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
+            write_json(&out.join("validation.json"), &validation)?;
         }
         [cmd, sp3, clock, bias, antenna, options, out, files @ ..]
             if cmd == "station-observations" =>

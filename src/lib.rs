@@ -22,5 +22,7 @@ pub mod signal;
 pub mod sim;
 pub mod spectrum;
 pub mod station;
+pub mod station_profile;
+pub mod station_replay;
 pub mod study;
 pub mod variogram;

@@ -139,7 +139,10 @@ impl Antennas {
             receivers: Vec::new(),
         };
         for line in text.lines() {
-            let label = line.get(60..80).unwrap_or("").trim();
+            let label = line
+                .get(60..)
+                .map_or("", |s| s.get(..20).unwrap_or(s))
+                .trim();
             let data = line.get(..60).unwrap_or(line);
             if in_header {
                 match label {

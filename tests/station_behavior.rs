@@ -211,6 +211,65 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
     assert!(cols[1].is_empty(), "station clock must not be interpolated");
     let cols: Vec<_> = lines[8].split(',').collect();
     assert!(cols[8].is_empty(), "carrier arc must break on loss-of-lock");
+    let (trace, export) = gpsdo_wind_tunnel::station_replay::export(
+        &report,
+        Cursor::new(&csv),
+        "antenna_and_bias",
+        2.0,
+        false,
+    )?;
+    assert_eq!(trace.samples.len(), 3);
+    assert_eq!(export.heldout_phase_epochs, 3);
+    assert_eq!(export.heldout_rate_epochs, 1);
+    assert!(matches!(
+        trace.samples[0],
+        gpsdo_wind_tunnel::replay::ReplaySample::Phase { .. }
+    ));
+    assert!(matches!(
+        trace.samples[1],
+        gpsdo_wind_tunnel::replay::ReplaySample::Phase { .. }
+    ));
+    assert!(matches!(
+        trace.samples[2],
+        gpsdo_wind_tunnel::replay::ReplaySample::PhaseAndRate { .. }
+    ));
+    let profile = gpsdo_wind_tunnel::station::analyze_profiles(
+        &sp3,
+        &clk,
+        options.clone(),
+        [Cursor::new(&rinex)],
+    )?;
+    assert_eq!(
+        profile
+            .training_signal_profile
+            .iter()
+            .map(|b| b.observed_rows)
+            .sum::<u64>(),
+        20
+    );
+    assert_eq!(
+        profile
+            .heldout_signal_profile
+            .iter()
+            .map(|b| b.observed_rows)
+            .sum::<u64>(),
+        24
+    );
+    let profile: gpsdo_wind_tunnel::station_profile::ProfileInput =
+        serde_json::from_value(serde_json::to_value(profile)?)?;
+    let mut base = gpsdo_wind_tunnel::config::Scenario::default();
+    base.rx.signals.push(gpsdo_wind_tunnel::config::Signal {
+        carrier_hz: f[1],
+        ..Default::default()
+    });
+    let (cfg, validation) = gpsdo_wind_tunnel::station_profile::apply(base, &[profile], 1)?;
+    assert!((cfg.rx.signals[1].cn0_offset_db + 1.0).abs() < 1e-12);
+    assert!(
+        validation
+            .bands
+            .iter()
+            .all(|b| b.heldout_rms_error_db.is_some_and(|v| v < 1e-12))
+    );
     let mut bad = options;
     bad.clock_reference = ["C1C".into(), "C2W".into()];
     assert!(analyze(inputs(), bad, [Cursor::new(&rinex)], Vec::new()).is_err());

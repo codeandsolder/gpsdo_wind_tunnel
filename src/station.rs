@@ -296,7 +296,7 @@ impl Stats {
         }
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Summary {
     pub count: u64,
     pub mean: Option<f64>,
@@ -375,7 +375,7 @@ impl NoiseModel {
             .collect()
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoiseBin {
     pub elevation_min_deg: i32,
     pub cn0_min_dbhz: i32,
@@ -389,7 +389,7 @@ struct ProfileAccumulator {
     phase: [u64; 2],
     cn0: [Stats; 2],
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileBin {
     pub elevation_min_deg: i32,
     pub observed_rows: u64,
@@ -491,14 +491,14 @@ struct VariantStats {
     heldout: Stats,
     calibrated_heldout: Stats,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Comparison {
     pub name: String,
     pub training_reference_error_s: Summary,
     pub heldout_reference_error_s: Summary,
     pub heldout_after_training_offset_s: Summary,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub options: Options,
     pub epoch_label: String,
@@ -520,6 +520,31 @@ pub struct Report {
     pub training_signal_profile: Vec<ProfileBin>,
     pub heldout_signal_profile: Vec<ProfileBin>,
     pub assumptions: Vec<String>,
+}
+
+fn check_metadata(
+    opt: &Options,
+    clock: &StationClock,
+    previous: Option<&Metadata>,
+    meta: &Metadata,
+) -> Result<(), String> {
+    if meta.marker != opt.station.get(..4).unwrap_or(&opt.station) && meta.marker != opt.station
+        || meta.marker_number != clock.marker_number
+        || meta.antenna_type.trim_end() != opt.antenna_type.trim_end()
+        || meta.clock_offsets_applied.unwrap_or(0) != 0
+    {
+        return Err("RINEX marker, antenna, or unapplied receiver-clock convention differs from station configuration".into());
+    }
+    if previous.is_some_and(|old| {
+        old.marker != meta.marker
+            || old.marker_number != meta.marker_number
+            || old.antenna_type != meta.antenna_type
+            || old.antenna_serial != meta.antenna_serial
+            || old.arp_offset_neu_m != meta.arp_offset_neu_m
+    }) {
+        return Err("RINEX station metadata changed within experiment".into());
+    }
+    Ok(())
 }
 
 struct Processor<'a, W> {
@@ -563,23 +588,7 @@ impl<W: Write> Processor<'_, W> {
     fn event(&mut self, event: Event) -> Result<(), String> {
         match event {
             Event::Header(meta) => {
-                if meta.marker != self.opt.station.get(..4).unwrap_or(&self.opt.station)
-                    && meta.marker != self.opt.station
-                    || meta.marker_number != self.clock.marker_number
-                    || meta.antenna_type.trim_end() != self.opt.antenna_type.trim_end()
-                    || meta.clock_offsets_applied.unwrap_or(0) != 0
-                {
-                    return Err("RINEX marker, antenna, or unapplied receiver-clock convention differs from station configuration".into());
-                }
-                if self.metadata.as_ref().is_some_and(|old| {
-                    old.marker != meta.marker
-                        || old.marker_number != meta.marker_number
-                        || old.antenna_type != meta.antenna_type
-                        || old.antenna_serial != meta.antenna_serial
-                        || old.arp_offset_neu_m != meta.arp_offset_neu_m
-                }) {
-                    return Err("RINEX station metadata changed within experiment".into());
-                }
+                check_metadata(&self.opt, &self.clock, self.metadata.as_ref(), &meta)?;
                 self.metadata = Some(meta);
                 self.documents += 1;
                 self.history.clear();
@@ -983,4 +992,115 @@ pub fn analyze(
     }
     p.writer.flush().map_err(|e| e.to_string())?;
     p.report()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileReport {
+    pub options: Options,
+    pub epoch_label: String,
+    pub station_ecef_m: Vec3,
+    pub documents: u64,
+    pub epochs: u64,
+    pub missing_geometry: u64,
+    pub training_signal_profile: Vec<ProfileBin>,
+    pub heldout_signal_profile: Vec<ProfileBin>,
+    pub assumption: String,
+}
+
+/// Measure per-frequency conditional link-budget profiles independently of
+/// code-bias and antenna products. A band need not have an absolute OSB to
+/// characterize its observed C/N0 or availability.
+///
+/// # Errors
+/// Invalid station products, observation metadata, cadence or absent profiles.
+pub fn analyze_profiles(
+    sp3: &str,
+    clock_text: &str,
+    options: Options,
+    readers: impl IntoIterator<Item = impl BufRead>,
+) -> Result<ProfileReport, String> {
+    let f = options.validate()?;
+    let weights = if_weights(f);
+    let sky = import_products(
+        PreciseInput {
+            sp3,
+            clock: Some(clock_text),
+        },
+        ModelInput::Truth,
+    )?;
+    let (label, _) = sky
+        .epoch_label
+        .split_once(" GPS / ")
+        .ok_or("invalid precise product epoch label")?;
+    let origin = parse_epoch(label)?;
+    let clock = StationClock::parse(clock_text, &options.station, origin)?;
+    let site = site_from_ecef(clock.position).ok_or("invalid surveyed ECEF")?;
+    let local = local_basis(site.latitude_deg, site.longitude_deg);
+    let tracks: BTreeMap<_, _> = sky
+        .tracks
+        .iter()
+        .map(|t| (t.name.as_str(), &t.truth))
+        .collect();
+    let mut train = SignalProfile::default();
+    let mut heldout = SignalProfile::default();
+    let mut metadata = None;
+    let mut last_time = None;
+    let mut documents = 0;
+    let mut epochs = 0;
+    let mut missing_geometry = 0;
+    for reader in readers {
+        read_observations(reader, &options.signals, |event| {
+            match event {
+                Event::Header(meta) => {
+                    check_metadata(&options, &clock, metadata.as_ref(), &meta)?;
+                    metadata = Some(meta);
+                    documents += 1;
+                }
+                Event::Break => {}
+                Event::Epoch {
+                    time, observations, ..
+                } => {
+                    let t = time.relative(origin);
+                    if last_time.is_some_and(|last| last >= t)
+                        || (t / options.period_s - (t / options.period_s).round()).abs() > 1e-6
+                    {
+                        return Err("invalid or unordered profile observation epoch".into());
+                    }
+                    last_time = Some(t);
+                    epochs += 1;
+                    let sun = sun_ecef(origin, t, clock.gps_minus_utc_s);
+                    let profile = if t < options.training_end_s {
+                        &mut train
+                    } else {
+                        &mut heldout
+                    };
+                    for o in observations {
+                        let pseudorange = match o.code_m {
+                            [Some(a), Some(b)] => combination(weights, [a, b]),
+                            [Some(a), None] | [None, Some(a)] => a,
+                            [None, None] => continue,
+                        };
+                        let Some(g) = tracks
+                            .get(o.satellite.as_str())
+                            .and_then(|track| geometry(track, t, pseudorange, clock.position, sun))
+                        else {
+                            missing_geometry += 1;
+                            continue;
+                        };
+                        let elevation = dot(g.ray, local.z).clamp(-1.0, 1.0).asin().to_degrees();
+                        if elevation >= options.elevation_mask_deg {
+                            profile.observe(elevation, &o);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    if train.0.is_empty() || heldout.0.is_empty() {
+        return Err("missing training or held-out signal profile".into());
+    }
+    Ok(ProfileReport{options,epoch_label:sky.epoch_label,station_ecef_m:clock.position,documents,epochs,missing_geometry,
+        training_signal_profile:train.report(),heldout_signal_profile:heldout.report(),
+        assumption:"Conditional per-band C/N0 and code/carrier presence among RINEX rows with at least one selected code and visible product geometry. No absolute acquisition probability, no code-bias or antenna correction needed.".into()})
 }
