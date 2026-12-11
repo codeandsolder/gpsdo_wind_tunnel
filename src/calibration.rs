@@ -115,6 +115,7 @@ pub struct CalibrationReport {
     pub cn0_second_minus_first_mean_db: Option<f64>,
     pub lags: Vec<LagStatistics>,
     pub effective_variogram_fit: [Option<VariogramFit>; 2],
+    pub effective_joint_fit: Option<crate::variogram::JointFit>,
     pub assumptions: Vec<String>,
 }
 
@@ -276,16 +277,34 @@ impl Analyzer {
             })
             .collect();
         let fit = std::array::from_fn(|band| fit_variogram(&lags, band));
+        let points: Vec<_> = lags
+            .iter()
+            .filter_map(|lag| {
+                (lag.aggregate.count >= 10).then_some((lag.lag_s, lag.aggregate.covariance?))
+            })
+            .collect();
+        let joint = if points.len() >= 3 {
+            let low = points[0].0;
+            let high = points[points.len() - 1].0 * 10.0;
+            let n = points.len().min(5) - 1;
+            let mut taus = vec![low * 0.01];
+            for i in 0..n {
+                taus.push(low * (high / low).powf(i as f64 / (n - 1) as f64));
+            }
+            Some(crate::variogram::fit(&points, &taus)?)
+        } else {
+            None
+        };
         Ok(CalibrationReport{signals:self.cfg.signals,frequency_hz:self.frequency,period_s:self.cfg.period_s,
             documents:self.documents,epochs:self.epochs,matched_observations:self.matched,carrier_arcs:self.arcs,
             flagged_lock_losses:self.slips,rejected_half_cycle:self.half_cycle,cn0_dbhz:self.cn0.summary(),
             cn0_second_minus_first_mean_db:(self.cn0.n>0).then_some(self.cn0.mean[1]-self.cn0.mean[0]),
-            lags,effective_variogram_fit:fit,assumptions:vec![
+            lags,effective_variogram_fit:fit,effective_joint_fit:joint,assumptions:vec![
                 "GPS RINEX 3, explicit GPS timestamps, exact sample cadence; selected paired code/carrier observations only.".into(),
                 "Code-minus-carrier multipath combinations cancel geometry, clocks, neutral atmosphere and first-order ionosphere. Carrier ambiguities and constant hardware biases cancel only within uninterrupted arcs.".into(),
                 "Arc boundaries: missing observations, cadence gaps, power loss, file boundaries and LLI lock/half-cycle flags. Unflagged cycle slips and higher-order ionosphere can remain.".into(),
                 "Variogram includes both code and amplified carrier tracking/multipath, across mixed elevations and satellites. Overlapping differences are not independent samples.".into(),
-                "Effective white-plus-single-OU fit is descriptive, not a calibrated physical separation of thermal noise and multipath; inspect fit error and C/N0 bins before choosing model parameters.".into(),
+                "Effective white-plus-single-OU and joint PSD mode fits are descriptive, not a calibrated physical separation of thermal noise and multipath. The joint fit retains signed, lag-dependent correlation; long-pole stationary variance outside measured lags is not identifiable. Inspect fit error and C/N0 bins before choosing model parameters.".into(),
             ]})
     }
 }

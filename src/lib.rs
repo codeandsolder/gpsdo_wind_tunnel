@@ -18,3 +18,4 @@ pub mod signal;
 pub mod sim;
 pub mod spectrum;
 pub mod study;
+pub mod variogram;

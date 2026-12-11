@@ -1214,3 +1214,42 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn joint_variogram_fit_recovers_signed_covariance_without_nonphysical_modes() -> Result<(), String>
+{
+    let taus = [0.01_f64, 5.0, 120.0];
+    let covariance = [[0.01, 0.04, 0.0], [0.2, 0.05, -0.1], [0.09, 0.36, 0.18]];
+    let points: Vec<_> = [
+        0.1_f64, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 1000.0,
+    ]
+    .into_iter()
+    .map(|t| {
+        let mut v = [0.0; 3];
+        for (&tau, m) in taus.iter().zip(covariance) {
+            for (x, y) in v.iter_mut().zip(m) {
+                *x += y * -(-t / tau).exp_m1();
+            }
+        }
+        (t, v)
+    })
+    .collect();
+    let fit = gpsdo_wind_tunnel::variogram::fit(&points, &taus)?;
+    assert!(
+        fit.relative_frobenius_rms_error < 1e-5,
+        "{}",
+        fit.relative_frobenius_rms_error
+    );
+    for mode in &fit.modes {
+        let [a, b, c] = mode.covariance_m2;
+        assert!(a >= 0.0 && b >= 0.0 && c * c <= a * b + 1e-12);
+    }
+    assert!(fit.modes[1].covariance_m2[2] < 0.0);
+    assert!(fit.modes[2].covariance_m2[2] > 0.0);
+    for ((_, expected), actual) in points.iter().zip(&fit.predicted_covariance_m2) {
+        for (x, y) in expected.iter().zip(actual) {
+            assert!((x - y).abs() < 2e-5);
+        }
+    }
+    Ok(())
+}
