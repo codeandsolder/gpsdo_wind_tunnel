@@ -1,0 +1,65 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "taus_s": [
+    1.0,
+    10.0,
+    100.0,
+    1000.0
+  ],
+  "interventions": [],
+  "pair_interactions": false,
+  "grid": [
+    {
+      "path": "/rx/signals",
+      "values": [
+        [
+          {
+            "carrier_hz": 1575420000.0
+          }
+        ],
+        [
+          {
+            "carrier_hz": 1575420000.0
+          },
+          {
+            "carrier_hz": 1227600000.0,
+            "cn0_offset_db": -1.6
+          }
+        ],
+        [
+          {
+            "carrier_hz": 1575420000.0
+          },
+          {
+            "carrier_hz": 1176450000.0,
+            "cn0_offset_db": 2.86,
+            "code_rms_bandwidth_hz": 3000000.0
+          }
+        ],
+        [
+          {
+            "carrier_hz": 1575420000.0
+          },
+          {
+            "carrier_hz": 1227600000.0,
+            "cn0_offset_db": -1.6
+          },
+          {
+            "carrier_hz": 1176450000.0,
+            "cn0_offset_db": 2.86,
+            "code_rms_bandwidth_hz": 3000000.0
+          }
+        ]
+      ]
+    }
+  ],
+  "pareto_metrics": [
+    "phase_rms_s",
+    "adev@10s",
+    "adev@1000s"
+  ]
+}

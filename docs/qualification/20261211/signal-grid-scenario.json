@@ -1,0 +1,205 @@
+{
+  "duration_s": 14400.0,
+  "step_s": 1.0,
+  "receiver_period_steps": 1,
+  "warmup_s": 3600.0,
+  "seed": 1,
+  "site": {
+    "latitude_deg": 51.1,
+    "longitude_deg": 17.03,
+    "altitude_m": 80.0,
+    "survey_error_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "elevation_mask_deg": 10.0
+  },
+  "sky": {
+    "planes": 6,
+    "satellites_per_plane": 4,
+    "orbit_radius_m": 26560000.0,
+    "inclination_deg": 55.0,
+    "orbit_phase_deg": 13.0,
+    "eccentricity": 0.01,
+    "ephemeris_sigma_m": 0.7,
+    "ephemeris_correlation_s": 7200.0,
+    "satellite_clock_sigma_s": 1.5e-9,
+    "satellite_clock_correlation_s": 1800.0,
+    "common_clock_sigma_s": 3e-10,
+    "common_clock_correlation_s": 3600.0,
+    "ionosphere_sigma_m": 0.5,
+    "ionosphere_shell_height_m": 350000.0,
+    "troposphere_sigma_m": 0.1,
+    "atmosphere_correlation_s": 900.0,
+    "multipath": {
+      "zenith_scale_m": 0.4,
+      "modes": [
+        {
+          "correlation_s": 60.0,
+          "code": {
+            "kind": "all",
+            "gain": 1.0
+          },
+          "carrier": {
+            "kind": "all",
+            "gain": 0.02
+          }
+        }
+      ]
+    },
+    "zenith_cn0_dbhz": 46.0,
+    "recorded": {
+      "epoch_label": "",
+      "start_offset_s": 1.0,
+      "tracks": []
+    }
+  },
+  "rx": {
+    "source": {
+      "kind": "model"
+    },
+    "stages": [
+      {
+        "name": "antenna_lna",
+        "gain_db": 22.0,
+        "noise_figure_db": 1.0,
+        "implementation_loss_db": 0.0,
+        "delay_s": 0.0,
+        "delay_tempco_s_per_k": 0.0,
+        "delay_noise_s": 0.0,
+        "delay_correlation_s": 60.0
+      },
+      {
+        "name": "cable",
+        "gain_db": -3.0,
+        "noise_figure_db": 3.0,
+        "implementation_loss_db": 0.0,
+        "delay_s": 2.5e-8,
+        "delay_tempco_s_per_k": 1.5e-11,
+        "delay_noise_s": 0.0,
+        "delay_correlation_s": 60.0
+      },
+      {
+        "name": "front_end_adc",
+        "gain_db": 20.0,
+        "noise_figure_db": 5.0,
+        "implementation_loss_db": 1.0,
+        "delay_s": 0.0,
+        "delay_tempco_s_per_k": 0.0,
+        "delay_noise_s": 0.0,
+        "delay_correlation_s": 60.0
+      }
+    ],
+    "signals": [
+      {
+        "carrier_hz": 1575420000.0,
+        "code_rms_bandwidth_hz": 1000000.0,
+        "dll_bandwidth_hz": 0.5,
+        "pll_bandwidth_hz": 10.0,
+        "coherent_integration_s": 0.02,
+        "cn0_offset_db": 0.0,
+        "code_bias_s": 0.0,
+        "carrier_bias_s": 0.0,
+        "cycle_slip_rate_per_s": 0.00001
+      },
+      {
+        "carrier_hz": 1227600000.0,
+        "code_rms_bandwidth_hz": 1000000.0,
+        "dll_bandwidth_hz": 0.5,
+        "pll_bandwidth_hz": 10.0,
+        "coherent_integration_s": 0.02,
+        "cn0_offset_db": -1.6,
+        "code_bias_s": 0.0,
+        "carrier_bias_s": 0.0,
+        "cycle_slip_rate_per_s": 0.00001
+      },
+      {
+        "carrier_hz": 1176450000.0,
+        "code_rms_bandwidth_hz": 3000000.0,
+        "dll_bandwidth_hz": 0.5,
+        "pll_bandwidth_hz": 10.0,
+        "coherent_integration_s": 0.02,
+        "cn0_offset_db": 2.86,
+        "code_bias_s": 0.0,
+        "carrier_bias_s": 0.0,
+        "cycle_slip_rate_per_s": 0.00001
+      }
+    ],
+    "acquisition_cn0_dbhz": 30.0,
+    "tracking_cn0_dbhz": 26.0,
+    "acquisition_s": 5.0,
+    "acquisition_search_hz": 10000.0,
+    "tracking_residual_limit_hz": 1000.0,
+    "tracking_slew_limit_hz_per_s": 1000.0,
+    "measurement_mode": "carrier_smoothed_code",
+    "hatch_window_s": 100.0,
+    "min_satellites": 4,
+    "timestamp_resolution_s": 5e-10,
+    "timestamp_jitter_s": 2e-10,
+    "calibrated_delay_s": 2.5e-8,
+    "interference_loss_db": 0.0,
+    "latency_epochs": 0,
+    "nav_decode_latency_s": 30.0,
+    "estimate_position": false
+  },
+  "oscillator": {
+    "nominal_hz": 26000000.0,
+    "initial_phase_s": 0.0,
+    "initial_fractional_frequency": 1e-8,
+    "white_fm_1s": 2e-11,
+    "rw_fm": 2e-13,
+    "flicker_fm_per_pole": 3e-12,
+    "flicker_tau_s": [
+      1.0,
+      10.0,
+      100.0,
+      1000.0,
+      10000.0
+    ],
+    "aging_per_s": 1e-15,
+    "turnover_c": 55.0,
+    "linear_tempco_per_k": 1e-10,
+    "quadratic_tempco_per_k2": 5e-11,
+    "cubic_tempco_per_k3": 0.0,
+    "supply_tempco_per_v": 1e-9,
+    "supply_noise_v": 0.001,
+    "supply_correlation_s": 30.0,
+    "actuator_range": 1e-6,
+    "actuator_step": 2.4e-10,
+    "actuator_gain": 1.0,
+    "actuator_tau_s": 2.0,
+    "actuator_noise": 1e-12
+  },
+  "thermal": {
+    "ambient_c": 22.0,
+    "ambient_daily_amplitude_k": 5.0,
+    "ambient_noise_k": 0.2,
+    "ambient_noise_correlation_s": 300.0,
+    "ambient_period_s": 86400.0,
+    "initial_oven_c": 55.0,
+    "setpoint_c": 55.0,
+    "oven_tau_s": 100.0,
+    "crystal_tau_s": 20.0,
+    "heater_k_per_w": 30.0,
+    "heater_max_w": 3.0,
+    "heater_min_w": 0.0,
+    "heater_step_w": 0.001,
+    "sensor_noise_k": 0.003,
+    "sensor_resolution_k": 0.001,
+    "kp_w_per_k": 0.2,
+    "ki_w_per_k_s": 0.001
+  },
+  "controller": {
+    "mode": "pi",
+    "natural_period_s": 1800.0,
+    "damping": 0.8,
+    "kalman_frequency_rw": 2e-13,
+    "kalman_phase_white_fm": 2e-11,
+    "kalman_measurement_floor_s": 1e-9,
+    "kalman_initial_frequency_sigma": 1e-7,
+    "kalman_initial_phase_sigma_s": 1e-6
+  },
+  "outages": [],
+  "couplings": []
+}

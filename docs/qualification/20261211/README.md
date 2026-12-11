@@ -33,3 +33,5 @@ examples/multiband.json uses a four-hour synthetic Wrocław-site scenario, with 
 ## Joint covariance refits
 
 At 86472ff, `fit-variogram REPORT.json auto REPORT-joint-fit.json` converged for all three saved reports. Relative Frobenius RMS residuals: 4.999% daily L1/L2, 12.928% high-rate L1/L2, 6.449% high-rate L1/L5. The residuals are fit discrepancies rather than parameter uncertainties; time constants outside the measured lag span remain poorly constrained. All 30 behavioral tests passed with `cargo test --locked --offline --all-targets` through the configured sccache runtime.
+
+The grid executed on Asus (debug binary at 86472ff) in 14.55 s: 4 variants plus baseline, 3 paired seeds, 60 virtual hours including warmup. Mean phase RMS was 3.006 ns L1, 1.383 ns L1/L2, 1.382 ns L1/L5 and 1.381 ns three-band. Mean OADEV at 1000 s was respectively 3.126e-12, 1.570e-12, 1.556e-12 and 1.558e-12. Additional third-band benefit was below paired uncertainty in this synthetic scenario; no unavailable fixes. This does not establish real-world L5 availability or calibrated performance. Complete resolved scenario, study, results and ranking are retained.
