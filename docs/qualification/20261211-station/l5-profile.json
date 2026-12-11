@@ -1,0 +1,454 @@
+{
+  "options": {
+    "station": "WROC00POL",
+    "antenna_type": "LEIAR25.R4      LEIT",
+    "signals": [
+      "1C",
+      "5Q"
+    ],
+    "clock_reference": [
+      "C1W",
+      "C2W"
+    ],
+    "period_s": 1.0,
+    "training_end_s": 21600.0,
+    "elevation_mask_deg": 15.0,
+    "min_cn0_dbhz": 30.0,
+    "min_satellites": 4,
+    "pressure_hpa": null,
+    "zenith_wet_m": 0.1,
+    "zenith_wet_sigma_m": 0.05,
+    "carrier_outlier_m": 0.1,
+    "provenance": "WROC CODE final SP3/CLK, conditional profile only; no GPS C5Q OSBs"
+  },
+  "epoch_label": "2026 11 28  0  0  0.00000000 GPS / IGc20",
+  "station_ecef_m": [
+    3835750.923,
+    1177250.306,
+    4941605.437
+  ],
+  "documents": 96,
+  "epochs": 86400,
+  "missing_geometry": 11,
+  "training_signal_profile": [
+    {
+      "elevation_min_deg": 10,
+      "observed_rows": 19690,
+      "code_observations": [
+        19690,
+        10397
+      ],
+      "carrier_observations": [
+        19690,
+        10397
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 19690,
+          "mean": 45.327978669375305,
+          "rms": 45.35145326060854,
+          "centered_rms": 1.458993693549855
+        },
+        {
+          "count": 10397,
+          "mean": 46.58134558045595,
+          "rms": 46.59058919553391,
+          "centered_rms": 0.9280331357972943
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 20,
+      "observed_rows": 40940,
+      "code_observations": [
+        40940,
+        21449
+      ],
+      "carrier_observations": [
+        40940,
+        21449
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 40940,
+          "mean": 47.16518808011747,
+          "rms": 47.182637811177266,
+          "centered_rms": 1.2830994458261662
+        },
+        {
+          "count": 21449,
+          "mean": 49.049053568931114,
+          "rms": 49.06775373638573,
+          "centered_rms": 1.3545481633081407
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 30,
+      "observed_rows": 33242,
+      "code_observations": [
+        33242,
+        16484
+      ],
+      "carrier_observations": [
+        33242,
+        16484
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 33242,
+          "mean": 49.14753925756595,
+          "rms": 49.16226832069954,
+          "centered_rms": 1.2033334377766112
+        },
+        {
+          "count": 16484,
+          "mean": 51.11280939092442,
+          "rms": 51.1289273651429,
+          "centered_rms": 1.2837171328167767
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 40,
+      "observed_rows": 17638,
+      "code_observations": [
+        17638,
+        15053
+      ],
+      "carrier_observations": [
+        17638,
+        15053
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 17638,
+          "mean": 49.557498015647894,
+          "rms": 49.56452588883135,
+          "centered_rms": 0.8346358569388584
+        },
+        {
+          "count": 15053,
+          "mean": 52.95553378064168,
+          "rms": 52.9634741991999,
+          "centered_rms": 0.9170830151253173
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 50,
+      "observed_rows": 12578,
+      "code_observations": [
+        12578,
+        9995
+      ],
+      "carrier_observations": [
+        12578,
+        9995
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 12578,
+          "mean": 49.96616711718867,
+          "rms": 49.97692589107194,
+          "centered_rms": 1.0369499211008297
+        },
+        {
+          "count": 9995,
+          "mean": 54.48093546773383,
+          "rms": 54.48429616884578,
+          "centered_rms": 0.6051442597639152
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 60,
+      "observed_rows": 9428,
+      "code_observations": [
+        9428,
+        6749
+      ],
+      "carrier_observations": [
+        9428,
+        6749
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 9428,
+          "mean": 50.67611900721229,
+          "rms": 50.68677214146596,
+          "centered_rms": 1.0391498870454066
+        },
+        {
+          "count": 6749,
+          "mean": 55.79236923988751,
+          "rms": 55.79434497288007,
+          "centered_rms": 0.4695375946620892
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 70,
+      "observed_rows": 10694,
+      "code_observations": [
+        10694,
+        8463
+      ],
+      "carrier_observations": [
+        10694,
+        8463
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 10694,
+          "mean": 51.17549092949317,
+          "rms": 51.184593915475446,
+          "centered_rms": 0.9652887741439564
+        },
+        {
+          "count": 8463,
+          "mean": 56.48720902753157,
+          "rms": 56.49159785076431,
+          "centered_rms": 0.7041619220280337
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 80,
+      "observed_rows": 6661,
+      "code_observations": [
+        6661,
+        6355
+      ],
+      "carrier_observations": [
+        6661,
+        6355
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 6661,
+          "mean": 52.51503527998797,
+          "rms": 52.51912521511907,
+          "centered_rms": 0.6554257417693531
+        },
+        {
+          "count": 6355,
+          "mean": 57.023949645948164,
+          "rms": 57.03166048260939,
+          "centered_rms": 0.9377975154572613
+        }
+      ]
+    }
+  ],
+  "heldout_signal_profile": [
+    {
+      "elevation_min_deg": 10,
+      "observed_rows": 69855,
+      "code_observations": [
+        69855,
+        44084
+      ],
+      "carrier_observations": [
+        69855,
+        44084
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 69855,
+          "mean": 44.73523727721688,
+          "rms": 44.77053747543377,
+          "centered_rms": 1.777518379743135
+        },
+        {
+          "count": 44084,
+          "mean": 46.67489565375195,
+          "rms": 46.68941926876064,
+          "centered_rms": 1.1644687052403895
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 20,
+      "observed_rows": 98968,
+      "code_observations": [
+        98968,
+        61190
+      ],
+      "carrier_observations": [
+        98968,
+        61190
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 98968,
+          "mean": 46.880050622423056,
+          "rms": 46.906105957263726,
+          "centered_rms": 1.5632113462686654
+        },
+        {
+          "count": 61190,
+          "mean": 48.81436672658948,
+          "rms": 48.831482736477156,
+          "centered_rms": 1.292790518568408
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 30,
+      "observed_rows": 86360,
+      "code_observations": [
+        86360,
+        54170
+      ],
+      "carrier_observations": [
+        86360,
+        54170
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 86360,
+          "mean": 48.56568839740619,
+          "rms": 48.58609565238022,
+          "centered_rms": 1.4080487307923546
+        },
+        {
+          "count": 54170,
+          "mean": 50.791546981724565,
+          "rms": 50.803775333615306,
+          "centered_rms": 1.1146045719109439
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 40,
+      "observed_rows": 76883,
+      "code_observations": [
+        76883,
+        42681
+      ],
+      "carrier_observations": [
+        76883,
+        42681
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 76883,
+          "mean": 49.56986459945625,
+          "rms": 49.59089922431267,
+          "centered_rms": 1.444233176294199
+        },
+        {
+          "count": 42681,
+          "mean": 52.88525339143825,
+          "rms": 52.89431451822211,
+          "centered_rms": 0.979020978310477
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 50,
+      "observed_rows": 63695,
+      "code_observations": [
+        63695,
+        41614
+      ],
+      "carrier_observations": [
+        63695,
+        41614
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 63695,
+          "mean": 49.53756888295785,
+          "rms": 49.55403595741455,
+          "centered_rms": 1.2773992464927906
+        },
+        {
+          "count": 41614,
+          "mean": 54.625950401307286,
+          "rms": 54.630335385755,
+          "centered_rms": 0.6921611907577403
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 60,
+      "observed_rows": 56830,
+      "code_observations": [
+        56830,
+        38051
+      ],
+      "carrier_observations": [
+        56830,
+        38051
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 56830,
+          "mean": 50.19565194439554,
+          "rms": 50.217237809875215,
+          "centered_rms": 1.4722428911904382
+        },
+        {
+          "count": 38051,
+          "mean": 55.65489474652447,
+          "rms": 55.658489344148094,
+          "centered_rms": 0.6325557887885574
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 70,
+      "observed_rows": 28624,
+      "code_observations": [
+        28624,
+        18972
+      ],
+      "carrier_observations": [
+        28624,
+        18972
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 28624,
+          "mean": 50.81213492174412,
+          "rms": 50.82737596081386,
+          "centered_rms": 1.2446251469381586
+        },
+        {
+          "count": 18972,
+          "mean": 56.58593717056722,
+          "rms": 56.594600847962646,
+          "centered_rms": 0.9902321287624978
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 80,
+      "observed_rows": 18107,
+      "code_observations": [
+        18107,
+        10654
+      ],
+      "carrier_observations": [
+        18107,
+        10654
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 18107,
+          "mean": 52.0484563980783,
+          "rms": 52.059159527775805,
+          "centered_rms": 1.0555933477207349
+        },
+        {
+          "count": 10654,
+          "mean": 56.73319879857334,
+          "rms": 56.74411030948583,
+          "centered_rms": 1.1127483527974007
+        }
+      ]
+    }
+  ],
+  "assumption": "Conditional per-band C/N0 and code/carrier presence among RINEX rows with at least one selected code and visible product geometry. No absolute acquisition probability, no code-bias or antenna correction needed."
+}

@@ -30,3 +30,34 @@ High-rate record: 86400 epochs, 86399 code fixes, 86303 carrier-rate fixes, 6501
 For carrier interval integration, high-rate held-out RMS difference from the exact published station clock changes is 12.31 ps across 144 complete 300 s intervals (approximately 4.10e-14 average fractional frequency disagreement). The daily 30 s observations produce 12.82 ps across 215 complete intervals. Same-product clock consistency, not independent UTC accuracy. The orbit/clock and bias data are retrospective. Nominal satellite yaw/wind-up, approximate atmosphere, and phase calibration as a code antenna correction omit detailed GNSS antenna group-delay variation, satellite maneuvers, station motion and tides, real weather, higher-order ionosphere and receiver hardware effects. WROC CODE rapid GPS OSBs do not contain C5Q; absolute L5 timing cannot be qualified with this bias file.
 
 The large epoch CSV files are reproducible and intentionally not committed.
+
+## Conditional link-budget calibration
+
+At 9f1b71c, the profile-only L1/L5 report was generated with `station-signal-profile` using the same precise products and one-second observations, with wroc-l5.json as the options. The scenario and validation report were generated with `apply-station-profile examples/multiband.json 100 calibrated wroc-highrate-report.json l5-profile.json`. All three bands have eight held-out elevation bins. Count-weighted errors of the held-out C/N0 bin means are 0.435, 0.571 and 0.198 dB RMS for L1, L2 and L5 respectively; these are not the scatter of individual observations. The inferred near-zenith C/N0 values are 52.52, 52.05 and 57.02 dB-Hz. Missing signals and unobserved satellites cannot be interpreted as a complete tracking capability or acquisition probability model.
+
+Single-seed, four-hour paired simulation with identical oscillator/environment draws. For each receiver subset, select the corresponding signals from examples/multiband.json (nominal) and calibrated-scenario.json (calibrated), then run the simulator. The only profile intervention is the C/N0 law and reference strength.
+
+| Receiver subset | Nominal phase RMS (ns) | Calibrated phase RMS (ns) | Nominal ADEV 1000 s | Calibrated ADEV 1000 s |
+| --- | ---: | ---: | ---: | ---: |
+| L1 | 2.177 | 2.168 | 2.701e-12 | 2.683e-12 |
+| L1/L2 | 1.687 | 1.670 | 2.043e-12 | 2.007e-12 |
+| L1/L5 | 1.676 | 1.667 | 2.023e-12 | 2.005e-12 |
+| L1/L2/L5 | 1.670 | 1.661 | 2.007e-12 | 1.990e-12 |
+
+This sensitivity run holds the synthetic orbit, band availability and residual-process assumptions fixed. The profile refinement changes phase RMS only slightly; it is not an independent hardware timing validation.
+
+## Exact-reference replay
+
+`station-replay highrate-profile/report.json highrate-profile/epochs.csv learned_weights 300 preserve replay-300` produces 216 phase records and 144 complete held-out rate records. The training priors are 0.304 ns phase sigma and 4.34e-14 rate sigma. Preserve the observed phase bias rather than forcing the training mean to zero. The first record is an epoch anchor at simulation time zero; simulation fixes begin at the following receiver interval. The rate samples are interval averages.
+
+Using the original imported scenario, vary only controller.natural_period_s:
+
+| PI natural period (s) | Simulated phase RMS (ns) | ADEV 1000 s |
+| --- | ---: | ---: |
+| 1800 | 69852.5 | 1.241e-7 |
+| 3600 | 16.00 | 2.187e-11 |
+| 6000 | 16.25 | 1.894e-11 |
+| 7200 | 16.89 | 2.037e-11 |
+| 14400 | 504.98 | 5.294e-11 |
+
+The 1800 s default was designed for much faster measurements and is unstable on the coarse reference cadence. The 6000 s run gives the measured response at the new cadence-dependent import default. Long periods can have significant startup error with the default warmup. These are output errors of the default *simulated oscillator*, not errors of the measured WROC reference itself.

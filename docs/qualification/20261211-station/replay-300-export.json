@@ -1,0 +1,12 @@
+{
+  "variant": "learned_weights",
+  "training_phase_epochs": 71,
+  "training_rate_intervals": 47,
+  "training_phase_bias_s": -8.670727683071286e-10,
+  "removed_training_offset": false,
+  "heldout_phase_epochs": 216,
+  "heldout_rate_epochs": 144,
+  "missing_epochs": 0,
+  "start_product_s": 21600.0,
+  "end_product_s": 86100.0
+}

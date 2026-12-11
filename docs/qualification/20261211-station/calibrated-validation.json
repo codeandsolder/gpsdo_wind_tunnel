@@ -1,0 +1,32 @@
+{
+  "bands": [
+    {
+      "carrier_hz": 1575420000.0,
+      "reference_cn0_dbhz": 52.51503527998797,
+      "training_bins": 8,
+      "heldout_bins": 8,
+      "heldout_count": 499322,
+      "heldout_mean_error_db": 0.3852761303778751,
+      "heldout_rms_error_db": 0.4347579190491534
+    },
+    {
+      "carrier_hz": 1227600000.0,
+      "reference_cn0_dbhz": 52.05153880798681,
+      "training_bins": 8,
+      "heldout_bins": 8,
+      "heldout_count": 499322,
+      "heldout_mean_error_db": 0.25993320302280115,
+      "heldout_rms_error_db": 0.5714094211766525
+    },
+    {
+      "carrier_hz": 1176450000.0,
+      "reference_cn0_dbhz": 57.02394964594816,
+      "training_bins": 8,
+      "heldout_bins": 8,
+      "heldout_count": 311416,
+      "heldout_mean_error_db": 0.09973741923710268,
+      "heldout_rms_error_db": 0.19823314440272843
+    }
+  ],
+  "assumption": "Conditional measured mean C/N0 at elevation-bin centers; flat extension to 0 and 90 degrees; no inferred untracked-satellite acquisition probability. Held-out RMS is count-weighted error of bin means, not individual observation RMS."
+}
