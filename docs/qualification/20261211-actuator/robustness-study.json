@@ -1,0 +1,801 @@
+{
+  "seeds": [
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "taus_s": [
+    1.0,
+    10.0,
+    100.0,
+    1000.0,
+    10000.0
+  ],
+  "interventions": [
+    {
+      "name": "pi_3600_latency_0_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_1200_latency_0_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1200
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_1800_latency_0_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_3600_latency_0_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "pi_3600_latency_0_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_1200_latency_0_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1200
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_1800_latency_0_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_3600_latency_0_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 0
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pi_3600_latency_1_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_1200_latency_1_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1200
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_1800_latency_1_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_3600_latency_1_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "pi_3600_latency_1_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_1200_latency_1_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1200
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_1800_latency_1_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_3600_latency_1_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 1
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pi_3600_latency_3_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_1200_latency_3_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1200
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_1800_latency_3_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "kalman_3600_latency_3_outage_false",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "pi_3600_latency_3_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "pi"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_1200_latency_3_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1200
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_1800_latency_3_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 1800
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "kalman_3600_latency_3_outage_true",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/controller/mode",
+          "value": "kalman"
+        },
+        {
+          "operation": "set",
+          "path": "/controller/natural_period_s",
+          "value": 3600
+        },
+        {
+          "operation": "set",
+          "path": "/controller/kalman_measurement_floor_s",
+          "value": 3e-10
+        },
+        {
+          "operation": "set",
+          "path": "/rx/latency_epochs",
+          "value": 3
+        },
+        {
+          "operation": "set",
+          "path": "/outages",
+          "value": [
+            {
+              "end_s": 36000,
+              "start_s": 28800
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "pair_interactions": false,
+  "grid": [],
+  "pareto_metrics": []
+}

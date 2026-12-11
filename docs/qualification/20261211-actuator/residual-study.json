@@ -1,0 +1,1158 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "taus_s": [
+    1.0,
+    10.0,
+    100.0,
+    1000.0,
+    10000.0
+  ],
+  "interventions": [
+    {
+      "name": "white_fm_1s",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/white_fm_1s",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "rw_fm",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/rw_fm",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "flicker_fm_per_pole",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/flicker_fm_per_pole",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "aging_per_s",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/aging_per_s",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "actuator_step",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/actuator_step",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "actuator_noise",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/actuator_noise",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "linear_tempco_per_k",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/linear_tempco_per_k",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "supply_noise_v",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/supply_noise_v",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "reference_error",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/rx/source/trace/samples",
+          "value": [
+            {
+              "error_s": -4.998740198444764e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -3.8694193898236365e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.0164888360369067e-14
+            },
+            {
+              "error_s": -2.917844384145842e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 3.413424915674035e-14
+            },
+            {
+              "error_s": -3.1224349569353315e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -4.02679416541725e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.0843539550712292e-14
+            },
+            {
+              "error_s": -3.6504761378136663e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 3.79876541373283e-14
+            },
+            {
+              "error_s": -1.986284419763115e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.1384216611376495e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.956537524627597e-14
+            },
+            {
+              "error_s": -5.873048381503198e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 2.28807241569896e-14
+            },
+            {
+              "error_s": -1.4171821455297114e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 7.205604529154655e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 6.932964532934228e-15
+            },
+            {
+              "error_s": -1.448407474186635e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.954375681356106e-14
+            },
+            {
+              "error_s": -1.0662304871396445e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 2.07297015816567e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 3.9441326635788885e-14
+            },
+            {
+              "error_s": -1.2674072610348884e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.9167274903455243e-14
+            },
+            {
+              "error_s": -1.7114558764036608e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.9293699006970068e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 4.693778314435485e-14
+            },
+            {
+              "error_s": 4.2103382838012894e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 4.9293549143773176e-15
+            },
+            {
+              "error_s": -1.47033517391274e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -8.150823245242116e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 3.8291638682982e-14
+            },
+            {
+              "error_s": -1.7310966661370454e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.2315456294127827e-14
+            },
+            {
+              "error_s": -5.454797812468402e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": -8.928724839486694e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 1.3594031835811458e-14
+            },
+            {
+              "error_s": -2.0742319986185446e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.1403402079077177e-14
+            },
+            {
+              "error_s": -2.3084919759756143e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -3.6071785312802253e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.8781778863700283e-14
+            },
+            {
+              "error_s": -4.372169764047708e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.9219686495688996e-15
+            },
+            {
+              "error_s": -4.78082381739452e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -4.129304491232649e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 6.474925313538742e-15
+            },
+            {
+              "error_s": -3.5186620235253007e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.5122419991792963e-14
+            },
+            {
+              "error_s": -1.9826412977915667e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.8234181576894544e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.4366613736709477e-14
+            },
+            {
+              "error_s": -3.164608984434234e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.6985035325630646e-14
+            },
+            {
+              "error_s": -3.7009594755073614e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.8157560362287807e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.0431999948963802e-14
+            },
+            {
+              "error_s": -2.8166526108039657e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.0400153184786941e-14
+            },
+            {
+              "error_s": -1.3364191875440518e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.8836249204546256e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 5.3782435754065e-16
+            },
+            {
+              "error_s": -3.28858875327502e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 3.083985574973371e-15
+            },
+            {
+              "error_s": -1.9759824636140708e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.2611604336797638e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.1614651193107076e-14
+            },
+            {
+              "error_s": -1.5405589052725451e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.521532257723677e-14
+            },
+            {
+              "error_s": -6.973333738906862e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.7476316501740043e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 4.4476932308146e-15
+            },
+            {
+              "error_s": 5.758357854813212e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -9.016346836677575e-15
+            },
+            {
+              "error_s": 8.81186907318935e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.0875691203728494e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -2.3696089350929185e-14
+            },
+            {
+              "error_s": -1.7538509393593248e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.0344079414032352e-14
+            },
+            {
+              "error_s": -4.499147928401629e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 6.328523338213449e-14,
+              "kind": "phase_and_rate",
+              "rate_error": -1.5638625644318037e-14
+            },
+            {
+              "error_s": 1.25542307995081e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.9118694064666014e-14
+            },
+            {
+              "error_s": 4.116402224769541e-12,
+              "kind": "phase"
+            },
+            {
+              "error_s": -3.12817208377699e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -8.401104536756268e-15
+            },
+            {
+              "error_s": -7.974234667689195e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 9.64808652142542e-15
+            },
+            {
+              "error_s": -1.4209222578355708e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -8.324963650552849e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 7.440218837059601e-15
+            },
+            {
+              "error_s": 1.1604986360839926e-12,
+              "kind": "phase_and_rate",
+              "rate_error": -2.5880868393280348e-14
+            },
+            {
+              "error_s": 1.2572109812597972e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.6980844799403198e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -7.79721544347098e-15
+            },
+            {
+              "error_s": 5.560782114394197e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 8.045529272938207e-15
+            },
+            {
+              "error_s": 3.517219780883358e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": -3.1665172997141035e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -1.2199148655562386e-14
+            },
+            {
+              "error_s": 2.0771587081880064e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 3.809063447188136e-15
+            },
+            {
+              "error_s": 1.6383569758634012e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 2.3970882494119157e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -6.987927920780485e-16
+            },
+            {
+              "error_s": 2.693846622205207e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.981150985157822e-14
+            },
+            {
+              "error_s": -1.818442454567756e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.0180716283027579e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -9.91908969179507e-15
+            },
+            {
+              "error_s": -3.2466711191238736e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 9.798991562015357e-16
+            },
+            {
+              "error_s": 4.818846778982244e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.338120021432694e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 4.3618667719757706e-15
+            },
+            {
+              "error_s": 7.436879578109185e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 1.1312395542830165e-15
+            },
+            {
+              "error_s": 7.49729658332431e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.1140517002478556e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -9.070896290810781e-15
+            },
+            {
+              "error_s": 2.726926125136269e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.677174847930528e-14
+            },
+            {
+              "error_s": 3.3143657172049335e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.74901228339219e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.098633304245661e-15
+            },
+            {
+              "error_s": 1.6731627017006392e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.7223680304693515e-15
+            },
+            {
+              "error_s": 7.314778172410448e-12,
+              "kind": "phase"
+            },
+            {
+              "error_s": -4.858108091501501e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -3.570355882618246e-15
+            },
+            {
+              "error_s": -5.106758551275944e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 9.775197016184706e-15
+            },
+            {
+              "error_s": 1.1580392839573874e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.8828110034747118e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -6.510667688576245e-16
+            },
+            {
+              "error_s": 2.4588452485687147e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.3977567038722688e-14
+            },
+            {
+              "error_s": 2.9424084303289957e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 2.6304399408122264e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -6.055581021647778e-15
+            },
+            {
+              "error_s": 9.291326331435396e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -9.15292535190643e-15
+            },
+            {
+              "error_s": -5.824027427003925e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.3690255238860994e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 6.52908766098468e-16
+            },
+            {
+              "error_s": 2.5987603633319383e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.254803762377609e-15
+            },
+            {
+              "error_s": 2.5460749843312454e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 2.4525416496196293e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 8.625053467697113e-16
+            },
+            {
+              "error_s": 1.6985965991415334e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -4.846519879720404e-15
+            },
+            {
+              "error_s": 6.369908179282106e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": -3.595370918277642e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -9.013668574557424e-15
+            },
+            {
+              "error_s": -1.0910851011268187e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.6128348029444385e-15
+            },
+            {
+              "error_s": 7.825306833340192e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.345047340651486e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.4385064581888354e-14
+            },
+            {
+              "error_s": -4.6488984777397666e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 2.6408029816930412e-14
+            },
+            {
+              "error_s": 1.3620987988320103e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.640857380097274e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.4696756489582693e-15
+            },
+            {
+              "error_s": -8.506502273976792e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 3.0404971622035797e-15
+            },
+            {
+              "error_s": -4.1731924179425886e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 4.607043737223447e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 1.7256300325204258e-14
+            },
+            {
+              "error_s": -3.4374946649914375e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.0896922964931296e-14
+            },
+            {
+              "error_s": -2.1293709015901046e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.6616924363005894e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 7.553749259594213e-15
+            },
+            {
+              "error_s": -2.9775073022815945e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.482638132418758e-15
+            },
+            {
+              "error_s": -2.490849883778395e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.0570944845757483e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.187083169497537e-14
+            },
+            {
+              "error_s": -8.394158892580079e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -4.146478577896063e-15
+            },
+            {
+              "error_s": -1.5407956759948495e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.5113369058711516e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -5.6841707285595456e-15
+            },
+            {
+              "error_s": -4.1316661086694503e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -5.408991946311314e-16
+            },
+            {
+              "error_s": 1.1579223609648432e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.777072463090676e-12,
+              "kind": "phase_and_rate",
+              "rate_error": -2.957815322422642e-14
+            },
+            {
+              "error_s": -1.314322595835898e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.927459672652278e-14
+            },
+            {
+              "error_s": -1.1395339659456963e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.5491871059912928e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.7979642726665288e-15
+            },
+            {
+              "error_s": -7.041730065576459e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 1.481809198451106e-17
+            },
+            {
+              "error_s": 4.0085099574419397e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 8.933514479545083e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -9.595669999590676e-15
+            },
+            {
+              "error_s": 5.2791252182234977e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 5.619591160169969e-15
+            },
+            {
+              "error_s": 1.3116800296008628e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.5073247754154833e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 6.158388940900454e-15
+            },
+            {
+              "error_s": -9.30816432448816e-12,
+              "kind": "phase_and_rate",
+              "rate_error": -1.3071985422090334e-14
+            },
+            {
+              "error_s": 3.473215081355559e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.406886792932428e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.3864514947373306e-14
+            },
+            {
+              "error_s": 5.111779873022253e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.1717053359514436e-15
+            },
+            {
+              "error_s": 3.9597153433032206e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 3.6180144453754416e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.5328915234162682e-14
+            },
+            {
+              "error_s": 2.5513203952887025e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.9165281416822053e-15
+            },
+            {
+              "error_s": 1.6870026731421715e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.6103035855555828e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.2279730629341331e-14
+            },
+            {
+              "error_s": 6.098027553765211e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -6.022961745729802e-15
+            },
+            {
+              "error_s": 2.2161744763056827e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 9.937163374377878e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -4.1826610044747145e-14
+            },
+            {
+              "error_s": 1.5012677479939586e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.0863599526059443e-14
+            },
+            {
+              "error_s": 1.1478664789467887e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 3.8906021557591336e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.8740066386206014e-14
+            },
+            {
+              "error_s": 5.801923908383682e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -4.8620623539383e-15
+            },
+            {
+              "error_s": 4.4537344363990076e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.324251153707705e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -5.1484581573513503e-14
+            },
+            {
+              "error_s": 6.453994271005074e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.8120029217732847e-14
+            },
+            {
+              "error_s": 5.741390022586683e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.58520680779809e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -5.568918228813327e-15
+            },
+            {
+              "error_s": 5.332206121087831e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 2.3556659108209153e-14
+            },
+            {
+              "error_s": 6.779591155594412e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 5.744737992774036e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.218324513840884e-16
+            },
+            {
+              "error_s": 6.075357472020223e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.1356738643360415e-15
+            },
+            {
+              "error_s": 6.62146491277877e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 8.351299169733193e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.8807438505999333e-14
+            },
+            {
+              "error_s": 7.12051286925082e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.2839324871391598e-14
+            },
+            {
+              "error_s": 5.530559814300081e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 3.4294951575662004e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 4.2128381531722136e-15
+            },
+            {
+              "error_s": 2.7235355156419243e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.120134232480638e-15
+            },
+            {
+              "error_s": 2.1816755987934487e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.5896632762665246e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 3.997370534587173e-15
+            },
+            {
+              "error_s": 2.1348644801942822e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.2956495891493587e-14
+            },
+            {
+              "error_s": 1.40286431724508e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.8260723635695902e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.3000703314727272e-14
+            },
+            {
+              "error_s": 6.518796309117972e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 4.55344844460123e-15
+            },
+            {
+              "error_s": 1.8420643784450822e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.9390667983122574e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 3.490005070708099e-15
+            },
+            {
+              "error_s": 1.5297315086720112e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -2.95522954895436e-14
+            },
+            {
+              "error_s": 1.0821398614515816e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.1044044473963684e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.138446692605461e-14
+            },
+            {
+              "error_s": 8.133218473333008e-11,
+              "kind": "phase_and_rate",
+              "rate_error": 8.773075101417695e-15
+            },
+            {
+              "error_s": 9.34408705094212e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 2.0532462907727144e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -3.222027897018398e-14
+            },
+            {
+              "error_s": 2.109753285853866e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 1.6835230033964073e-14
+            },
+            {
+              "error_s": 1.454953710332562e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 6.003145743763746e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -3.855548672506073e-14
+            },
+            {
+              "error_s": 1.04061389994891e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.5138192250297376e-14
+            },
+            {
+              "error_s": 1.5166961905229547e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.5006668759885704e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.1485180574645712e-14
+            },
+            {
+              "error_s": 5.723930965485302e-13,
+              "kind": "phase_and_rate",
+              "rate_error": -8.940620459081767e-15
+            },
+            {
+              "error_s": -1.3234816604841403e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 7.575671606777755e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -1.0812380328411528e-14
+            },
+            {
+              "error_s": 1.33118615679217e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.3936550437410482e-14
+            },
+            {
+              "error_s": 1.91603250179376e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.5140175562532324e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -4.418905438721539e-14
+            },
+            {
+              "error_s": -4.404180259947804e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -1.10765592924413e-14
+            },
+            {
+              "error_s": 8.249325985933796e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 2.3563969118513495e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.7971817559904803e-14
+            },
+            {
+              "error_s": 7.538269938093889e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -1.913885246962993e-14
+            },
+            {
+              "error_s": 9.541507201860914e-11,
+              "kind": "phase"
+            },
+            {
+              "error_s": 3.1125785497753055e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -2.8698102117375846e-14
+            },
+            {
+              "error_s": 7.828517667491786e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -3.5740498548172595e-14
+            },
+            {
+              "error_s": 1.4877454475986448e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 1.250811050296395e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.925443978015374e-14
+            },
+            {
+              "error_s": 2.501343778591506e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.3547628398198563e-14
+            },
+            {
+              "error_s": 2.0471151095009344e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 3.2567941488173756e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -9.139846348301431e-15
+            },
+            {
+              "error_s": 2.1015051882345868e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -5.5335823112171725e-14
+            },
+            {
+              "error_s": 2.739667980964941e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": 7.387863313802156e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -2.085844882542151e-14
+            },
+            {
+              "error_s": -1.7612238392193955e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.0052479681610496e-14
+            },
+            {
+              "error_s": -1.4936525040661604e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -1.3908192837457078e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.944309503753114e-14
+            },
+            {
+              "error_s": -3.1401780507741486e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -1.557647817839936e-14
+            },
+            {
+              "error_s": -2.1416326292486415e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.0806663954832827e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 3.144237075197734e-14
+            },
+            {
+              "error_s": -9.224112048137579e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -7.348337761931723e-15
+            },
+            {
+              "error_s": -1.7095291869912502e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -3.12148192978176e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.2820222519589472e-14
+            },
+            {
+              "error_s": -1.9528754596787848e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -3.502568028720664e-14
+            },
+            {
+              "error_s": -1.7575849121660046e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.1003243844069616e-10,
+              "kind": "phase_and_rate",
+              "rate_error": 5.902258653426222e-15
+            },
+            {
+              "error_s": -6.552602828131955e-11,
+              "kind": "phase_and_rate",
+              "rate_error": -2.1363291326567463e-14
+            },
+            {
+              "error_s": -2.4432441732311753e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.981254607251584e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.6710952761426738e-14
+            },
+            {
+              "error_s": -3.0819769643615827e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -3.9039067467378756e-14
+            },
+            {
+              "error_s": -2.4079787300935944e-10,
+              "kind": "phase"
+            },
+            {
+              "error_s": -2.4806499804974046e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -1.609059799563668e-14
+            },
+            {
+              "error_s": -2.2693324761769847e-10,
+              "kind": "phase_and_rate",
+              "rate_error": -2.6836070308163953e-14
+            }
+          ]
+        },
+        {
+          "operation": "scale",
+          "path": "/rx/source/trace/phase_sigma_s",
+          "factor": 0.5
+        },
+        {
+          "operation": "scale",
+          "path": "/rx/source/trace/rate_sigma",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "oven_sensor",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/thermal/sensor_noise_k",
+          "factor": 0.5
+        },
+        {
+          "operation": "scale",
+          "path": "/thermal/sensor_resolution_k",
+          "factor": 0.5
+        },
+        {
+          "operation": "scale",
+          "path": "/thermal/heater_step_w",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "quadratic_tempco",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/quadratic_tempco_per_k2",
+          "factor": 0.5
+        }
+      ]
+    }
+  ],
+  "pair_interactions": false,
+  "grid": [],
+  "pareto_metrics": []
+}

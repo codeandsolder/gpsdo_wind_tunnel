@@ -253,6 +253,6 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
             "Exact sampled/integrated white FM, OU FM and random-walk FM spectra; free-running phase and random walk use generalized spectra for Allan differences.".into(),
             "Oven linearized at setpoint; ambient OU drives both crystal and RF delay coherently, with multirate aliases included.".into(),
             "Includes independent timestamp jitter, common satellite clock and RF delay OU; excludes geometry-dependent orbit/clock/atmosphere/multipath errors, tracking thermal noise, slips and outages.".into(),
-            "Excludes DAC/sensor quantization, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
+            "Excludes DAC/sensor quantization and DAC switching phase impulses, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
         ]})
 }

@@ -1,0 +1,150 @@
+{
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "taus_s": [
+    1.0,
+    10.0,
+    100.0,
+    1000.0,
+    10000.0
+  ],
+  "interventions": [
+    {
+      "name": "ideal_continuous",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_step",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "name": "nearest_2x_resolution",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/actuator_step",
+          "factor": 0.5
+        }
+      ]
+    },
+    {
+      "name": "nearest_8x_resolution",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/actuator_step",
+          "factor": 0.125
+        }
+      ]
+    },
+    {
+      "name": "nearest_64x_resolution",
+      "changes": [
+        {
+          "operation": "scale",
+          "path": "/oscillator/actuator_step",
+          "factor": 0.015625
+        }
+      ]
+    },
+    {
+      "name": "feedback_0.303Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "error_feedback",
+            "update_period_s": 3.3
+          }
+        }
+      ]
+    },
+    {
+      "name": "feedback_1Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "error_feedback",
+            "update_period_s": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "feedback_10Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "error_feedback",
+            "update_period_s": 0.1
+          }
+        }
+      ]
+    },
+    {
+      "name": "feedback_100Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "error_feedback",
+            "update_period_s": 0.01
+          }
+        }
+      ]
+    },
+    {
+      "name": "stochastic_1Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "stochastic",
+            "update_period_s": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "stochastic_10Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "stochastic",
+            "update_period_s": 0.1
+          }
+        }
+      ]
+    },
+    {
+      "name": "stochastic_100Hz",
+      "changes": [
+        {
+          "operation": "set",
+          "path": "/oscillator/actuator_modulation",
+          "value": {
+            "kind": "stochastic",
+            "update_period_s": 0.01
+          }
+        }
+      ]
+    }
+  ],
+  "pair_interactions": false,
+  "grid": [],
+  "pareto_metrics": []
+}

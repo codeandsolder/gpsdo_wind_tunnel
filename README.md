@@ -58,6 +58,10 @@ Configuration change: former flat signal tracking parameters belong inside `rx.s
 
 `station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE...` characterizes conditional received C/N0 without requiring OSBs. `apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json...` turns training-only profiles into per-band elevation gain tables and reports held-out bin-mean discrepancies. `station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR` exports exact-clock residuals and complete-interval carrier rate errors at the reference cadence. Use `import-replay` to simulate those errors; sparse station clocks are never silently interpolated to 1 Hz.
 
+## Fractional actuator tuning
+
+`oscillator.actuator_modulation` selects nearest, error_feedback, dithered_feedback or stochastic code selection. Clocked modes specify update_period_s independently of plant cadence; every analog subinterval is integrated exactly. The physical LSB remains actuator_step. The optional signed actuator_switch_phase_s_per_lsb models an equivalent phase increment for each absolute code movement. Use the isolated `actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR` to resolve phase ripple and tones at a finer cadence than the long-time GNSS simulation. See [paired actuator and controller qualification](docs/qualification/20261211-actuator/README.md).
+
 ## Validation
 
 ```sh
