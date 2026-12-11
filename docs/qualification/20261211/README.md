@@ -29,3 +29,7 @@ The metrics are simulated output relative to the chosen differential-reference e
 ## Example design grid
 
 examples/multiband.json uses a four-hour synthetic Wrocław-site scenario, with measured relative C/N0 offsets as illustrative inputs. The L5 code bandwidth is an assumed design parameter; neither the absolute C/N0 nor the multipath model is calibrated to the WROC receiver. examples/signal-grid.json changes the signal array only, keeping environmental model and seeds fixed.
+
+## Joint covariance refits
+
+At 86472ff, `fit-variogram REPORT.json auto REPORT-joint-fit.json` converged for all three saved reports. Relative Frobenius RMS residuals: 4.999% daily L1/L2, 12.928% high-rate L1/L2, 6.449% high-rate L1/L5. The residuals are fit discrepancies rather than parameter uncertainties; time constants outside the measured lag span remain poorly constrained. All 30 behavioral tests passed with `cargo test --locked --offline --all-targets` through the configured sccache runtime.
