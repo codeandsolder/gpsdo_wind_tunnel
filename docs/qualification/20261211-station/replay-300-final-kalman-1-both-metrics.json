@@ -1,0 +1,125 @@
+{
+  "phase_rms_s": 0.0002201215399635795,
+  "phase_mean_s": 8.572663504899547e-6,
+  "phase_peak_abs_s": 0.00038267309973444297,
+  "frequency_mean": -5.33348886032877e-9,
+  "frequency_rms": 8.03046349281802e-7,
+  "crystal_rms_k": 0.01927372528771731,
+  "fix_availability": 1.0,
+  "max_holdover_s": 299.0,
+  "saturation_fraction": 0.6304800950888012,
+  "stability": [
+    {
+      "tau_s": 1.0,
+      "overlapping_adev": 1.4563978756369886e-8,
+      "modified_adev": 1.4563978756369886e-8,
+      "tdev_s": 8.408517055462145e-9,
+      "mtie_s": 1.010095694680606e-6,
+      "adev_terms": 58049
+    },
+    {
+      "tau_s": 2.0,
+      "overlapping_adev": 2.6642026253159678e-8,
+      "modified_adev": 2.5867502942924413e-8,
+      "tdev_s": 2.9869219574721696e-8,
+      "mtie_s": 2.0201554956704687e-6,
+      "adev_terms": 58047
+    },
+    {
+      "tau_s": 5.0,
+      "overlapping_adev": 5.2803797771113105e-8,
+      "modified_adev": 4.9511641257188295e-8,
+      "tdev_s": 1.4292779703928923e-7,
+      "mtie_s": 5.050310519274018e-6,
+      "adev_terms": 58041
+    },
+    {
+      "tau_s": 10.0,
+      "overlapping_adev": 8.107132407781052e-8,
+      "modified_adev": 7.462395661028493e-8,
+      "tdev_s": 4.308416143694296e-7,
+      "mtie_s": 0.00001010043879638985,
+      "adev_terms": 58031
+    },
+    {
+      "tau_s": 20.0,
+      "overlapping_adev": 1.182980843738694e-7,
+      "modified_adev": 1.079396877181446e-7,
+      "tdev_s": 1.2463801552062986e-6,
+      "mtie_s": 0.000020200762121068785,
+      "adev_terms": 58011
+    },
+    {
+      "tau_s": 50.0,
+      "overlapping_adev": 1.891469466952395e-7,
+      "modified_adev": 1.720196393067889e-7,
+      "tdev_s": 4.9657792529838445e-6,
+      "mtie_s": 0.000050501477311393504,
+      "adev_terms": 57951
+    },
+    {
+      "tau_s": 100.0,
+      "overlapping_adev": 2.681749202866839e-7,
+      "modified_adev": 2.438459746742208e-7,
+      "tdev_s": 0.000014078453911896806,
+      "mtie_s": 0.00010100264650299578,
+      "adev_terms": 57851
+    },
+    {
+      "tau_s": 200.0,
+      "overlapping_adev": 3.8582264724183623e-7,
+      "modified_adev": 3.642266426078231e-7,
+      "tdev_s": 0.00004205727003113206,
+      "mtie_s": 0.0002020049035013208,
+      "adev_terms": 57651
+    },
+    {
+      "tau_s": 500.0,
+      "overlapping_adev": 7.336563103459636e-7,
+      "modified_adev": 6.434080322267942e-7,
+      "tdev_s": 0.00018573590030245354,
+      "mtie_s": 0.0005050109075124755,
+      "adev_terms": 57051
+    },
+    {
+      "tau_s": 1000.0,
+      "overlapping_adev": 6.06878384529441e-7,
+      "modified_adev": 3.4532573928691514e-7,
+      "tdev_s": 0.00019937390853540699,
+      "mtie_s": 0.0006711169703788769,
+      "adev_terms": 56051
+    },
+    {
+      "tau_s": 2000.0,
+      "overlapping_adev": 4.145508029452925e-8,
+      "modified_adev": 6.173883429375057e-9,
+      "tdev_s": 7.128986519790119e-6,
+      "mtie_s": 0.0006711169703788769,
+      "adev_terms": 54051
+    },
+    {
+      "tau_s": 5000.0,
+      "overlapping_adev": 5.319711478694891e-8,
+      "modified_adev": 4.021511426358124e-9,
+      "tdev_s": 0.000011609103522785093,
+      "mtie_s": 0.000692334683357914,
+      "adev_terms": 48051
+    },
+    {
+      "tau_s": 10000.0,
+      "overlapping_adev": 6.078131056401634e-8,
+      "modified_adev": 3.458123716740504e-9,
+      "tdev_s": 0.000019965486587511592,
+      "mtie_s": 0.000692334683357914,
+      "adev_terms": 38051
+    },
+    {
+      "tau_s": 20000.0,
+      "overlapping_adev": 4.755911290346879e-9,
+      "modified_adev": null,
+      "tdev_s": null,
+      "mtie_s": 0.000692334683357914,
+      "adev_terms": 18051
+    }
+  ]
+}

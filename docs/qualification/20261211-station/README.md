@@ -61,3 +61,18 @@ Using the original imported scenario, vary only controller.natural_period_s:
 | 14400 | 504.98 | 5.294e-11 |
 
 The 1800 s default was designed for much faster measurements and is unstable on the coarse reference cadence. The 6000 s run gives the measured response at the new cadence-dependent import default. Long periods can have significant startup error with the default warmup. These are output errors of the default *simulated oscillator*, not errors of the measured WROC reference itself.
+
+## Delayed and interval-average measurement estimator
+
+Paired replay, same original imported scenario, with controller.mode=kalman and controller.natural_period_s=6000. Vary rx.latency_epochs between 0, 1 and 3. Phase-only variants replace each phase_and_rate record with its phase record, leaving missing samples unchanged. Compare the 9f1b71c binary (file prefix final-kalman) and the 838d58e estimator (prefix kalman-kalman).
+
+| Latency | Observations | Old phase RMS (ns) | Updated phase RMS (ns) |
+| --- | --- | ---: | ---: |
+| 0 s | Phase | 16.81 | 16.81 |
+| 0 s | Phase + rate | 28.32 | 26.57 |
+| 300 s | Phase | 392519.76 | 32.80 |
+| 300 s | Phase + rate | 220121.54 | 36.08 |
+| 900 s | Phase | 392519.76 | 53.51 |
+| 900 s | Phase + rate | 509100.38 | 54.28 |
+
+The previous controller discarded delayed phase-only measurements and treated the interval-average rate as endpoint instantaneous frequency. The new controller conditions a joint endpoint/interval-mean process prior at the observation epoch, removes the integrated nominal actuator contribution and predicts to the arrival epoch. It remains a nominal actuator model and does not model measurement-error correlations. The coarse-reference phase-only runs are better than phase+rate for these controller priors, demonstrating the need to identify the oscillator and reference covariance rather than indiscriminately trusting rate measurements. The 300 s cadence and default synthetic oscillator dominate this comparison; it is not measured GPSDO hardware performance.
