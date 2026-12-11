@@ -364,7 +364,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         adjacent_dnl_count:dnls.len(),min_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::min),
         max_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::max),max_abs_up_down_difference:hysteresis,
         training_calibration_projection_rms:(projection/cut as f64).sqrt(),
-        heldout_linear_error:linear_error.summary(),heldout_measured_transfer_error:physical_error.summary(),heldout_calibration_error:calibration_error.summary(),
+        heldout_linear_error:linear_error.summary(),heldout_endpoint_affine_error:affine_error.summary(),heldout_measured_transfer_error:physical_error.summary(),heldout_calibration_error:calibration_error.summary(),
         codes,assumptions:vec![
             "Chronological settled fractional-frequency readings. Remove training code-zero offset only when explicitly selected; this is not an automatic oscillator drift correction.".into(),
             "Weighted monotonic projection imposes the specified minimum slope on inverse calibration; the physical estimate retains measured nonmonotonicity. Sparse interpolation cannot resolve DNL between unmeasured adjacent codes.".into(),
