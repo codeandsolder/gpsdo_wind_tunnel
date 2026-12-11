@@ -2,7 +2,7 @@
 //! arcs, code-minus-carrier combinations cancel the receiver/satellite clocks,
 //! geometry, neutral atmosphere and first-order ionosphere. Their variograms
 //! characterize the remaining code/phase multipath and tracking noise.
-use crate::ephemeris::{Epoch, parse_epoch};
+use crate::ephemeris::Epoch;
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ pub struct CalibrationConfig {
     pub period_s: f64,
     pub lags: Vec<usize>,
 }
-fn frequency(signal: &str) -> Option<f64> {
+pub(crate) fn frequency(signal: &str) -> Option<f64> {
     let b = signal.as_bytes();
     if b.len() != 2 || !b[1].is_ascii_uppercase() {
         return None;
@@ -386,237 +386,38 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
     best
 }
 
-#[derive(Clone, Copy)]
-struct Field {
-    value: f64,
-    lli: u8,
-}
-fn field(line: &str, index: usize) -> Result<Option<Field>, String> {
-    let start = 3 + 16 * index;
-    if start >= line.len() {
-        return Ok(None);
-    }
-    let end = (start + 14).min(line.len());
-    let text = line
-        .get(start..end)
-        .ok_or("non-ASCII RINEX observation field")?
-        .trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    if end < start + 14 {
-        return Err("truncated nonblank RINEX observation".into());
-    }
-    let value = text
-        .replace('D', "E")
-        .parse::<f64>()
-        .map_err(|_| "invalid RINEX observation value")?;
-    if !value.is_finite() {
-        return Err("nonfinite RINEX observation".into());
-    }
-    let lli = match line.as_bytes().get(start + 14) {
-        None | Some(b' ') => 0,
-        Some(v @ b'0'..=b'7') => v - b'0',
-        _ => return Err("invalid RINEX LLI".into()),
-    };
-    Ok(Some(Field { value, lli }))
-}
-
-struct Header {
-    code: [usize; 2],
-    phase: [usize; 2],
-    cn0: [Option<usize>; 2],
-}
-fn header(
-    first: &str,
-    lines: &mut impl Iterator<Item = std::io::Result<String>>,
-    signals: &[String; 2],
-) -> Result<Header, String> {
-    let version = first
-        .get(..9)
-        .ok_or("missing RINEX version")?
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| "invalid RINEX version")?;
-    if !(3.0..4.0).contains(&version) || first.as_bytes().get(20) != Some(&b'O') {
-        return Err("expected RINEX 3 observation file".into());
-    }
-    let mut types = Vec::new();
-    let mut count = None;
-    let mut active = b' ';
-    let mut gps = false;
-    let mut dbhz = false;
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let label = line.get(60..).unwrap_or("").trim();
-        let data = line.get(..60).unwrap_or(&line);
-        match label {
-            "SYS / # / OBS TYPES" => {
-                let system = *line
-                    .as_bytes()
-                    .first()
-                    .ok_or("empty observation type header")?;
-                if system != b' ' {
-                    active = system;
-                }
-                if active == b'G' {
-                    if system == b'G' {
-                        count = Some(
-                            line.get(3..6)
-                                .ok_or("missing GPS observation count")?
-                                .trim()
-                                .parse::<usize>()
-                                .map_err(|_| "invalid GPS observation count")?,
-                        );
-                    }
-                    types.extend(
-                        line.get(7..60)
-                            .ok_or("truncated observation type header")?
-                            .split_whitespace()
-                            .map(str::to_owned),
-                    );
-                }
-            }
-            "TIME OF FIRST OBS" => gps = data.split_whitespace().last() == Some("GPS"),
-            "SIGNAL STRENGTH UNIT" => dbhz = data.trim() == "DBHZ",
-            "SYS / SCALE FACTOR" if data.starts_with('G') => {
-                // Non-unit stored observation scaling must be applied before
-                // using raw metre/cycle fields; reject rather than miscalibrate.
-                if data.split_whitespace().nth(1).is_some_and(|v| v != "1") {
-                    return Err("non-unit GPS observation scale factor is unsupported".into());
-                }
-            }
-            "END OF HEADER" => {
-                if !gps || count != Some(types.len()) || types.len() > 128 {
-                    return Err("missing GPS time or inconsistent observation types".into());
-                }
-                let lookup =
-                    |prefix: char, s: &str| types.iter().position(|v| *v == format!("{prefix}{s}"));
-                let code = [
-                    lookup('C', &signals[0]).ok_or("first code unavailable")?,
-                    lookup('C', &signals[1]).ok_or("second code unavailable")?,
-                ];
-                let phase = [
-                    lookup('L', &signals[0]).ok_or("first carrier unavailable")?,
-                    lookup('L', &signals[1]).ok_or("second carrier unavailable")?,
-                ];
-                let cn0 = if dbhz {
-                    [lookup('S', &signals[0]), lookup('S', &signals[1])]
-                } else {
-                    [None; 2]
-                };
-                return Ok(Header { code, phase, cn0 });
-            }
-            _ => {}
-        }
-    }
-    Err("truncated RINEX header".into())
-}
-
 fn consume(reader: impl BufRead, analyzer: &mut Analyzer) -> Result<(), String> {
-    let mut lines = reader.lines();
-    let mut h = None::<Header>;
-    while let Some(line) = lines.next() {
-        let line = line.map_err(|e| e.to_string())?;
-        if line
-            .get(60..)
-            .is_some_and(|v| v.trim() == "RINEX VERSION / TYPE")
-        {
-            h = Some(header(&line, &mut lines, &analyzer.cfg.signals)?);
-            analyzer.documents += 1;
-            analyzer.history.clear();
-            continue;
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let h = h.as_ref().ok_or("RINEX data before header")?;
-        let epoch = line
-            .strip_prefix('>')
-            .ok_or("expected RINEX epoch record")?;
-        let fields: Vec<_> = epoch.split_whitespace().collect();
-        if fields.len() < 8 {
-            return Err("truncated RINEX epoch".into());
-        }
-        let flag = fields[6]
-            .parse::<u8>()
-            .map_err(|_| "invalid RINEX epoch flag")?;
-        let count = fields[7]
-            .parse::<usize>()
-            .map_err(|_| "invalid RINEX record count")?;
-        if count > 4096 {
-            return Err("excessive RINEX epoch record count".into());
-        }
-        if flag > 6 {
-            return Err("unknown RINEX epoch flag".into());
-        }
-        if flag >= 2 {
-            // A dynamic header update could change signal field offsets.
-            if flag == 4 {
-                return Err("dynamic RINEX observation header changes are unsupported".into());
+    use crate::rinex::{Event, read_observations};
+    let signals = analyzer.cfg.signals.clone();
+    read_observations(reader, &signals, |event| {
+        match event {
+            Event::Header(_) => {
+                analyzer.documents += 1;
+                analyzer.history.clear();
             }
-            analyzer.history.clear();
-            for _ in 0..count {
-                lines
-                    .next()
-                    .ok_or("truncated RINEX event")?
-                    .map_err(|e| e.to_string())?;
+            Event::Break => analyzer.history.clear(),
+            Event::Epoch {
+                time,
+                power_loss,
+                observations,
+            } => {
+                let index = analyzer.epoch(time, power_loss)?;
+                for o in observations {
+                    let ([Some(a), Some(b)], [Some(c), Some(d)]) = (o.code_m, o.phase_cycles)
+                    else {
+                        analyzer.history.remove(&o.satellite);
+                        continue;
+                    };
+                    let cn0 = match o.cn0_dbhz {
+                        [Some(a), Some(b)] => Some([a, b]),
+                        _ => None,
+                    };
+                    analyzer.point(&o.satellite, index, [a, b], [c, d], o.lli, cn0);
+                }
             }
-            continue;
         }
-        let index = analyzer.epoch(parse_epoch(&fields[..6].join(" "))?, flag == 1)?;
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..count {
-            let obs = lines
-                .next()
-                .ok_or("truncated RINEX satellite epoch")?
-                .map_err(|e| e.to_string())?;
-            let sat_bytes = obs.as_bytes();
-            if sat_bytes.len() < 3
-                || !sat_bytes[0].is_ascii_uppercase()
-                || !sat_bytes[1..3].iter().all(u8::is_ascii_digit)
-            {
-                return Err("invalid RINEX satellite record or epoch count".into());
-            }
-            if !obs.starts_with('G') {
-                continue;
-            }
-            let sat = obs.get(..3).ok_or("truncated GPS satellite identifier")?;
-            if !sat.as_bytes()[1..].iter().all(u8::is_ascii_digit) || !seen.insert(sat.to_owned()) {
-                return Err("invalid or duplicate GPS satellite record".into());
-            }
-            let code = [field(&obs, h.code[0])?, field(&obs, h.code[1])?];
-            let phase = [field(&obs, h.phase[0])?, field(&obs, h.phase[1])?];
-            let [Some(a), Some(b)] = code else {
-                analyzer.history.remove(sat);
-                continue;
-            };
-            let [Some(c), Some(d)] = phase else {
-                analyzer.history.remove(sat);
-                continue;
-            };
-            if a.value <= 0.0 || b.value <= 0.0 {
-                analyzer.history.remove(sat);
-                continue;
-            }
-            let cn0 = match h.cn0 {
-                [Some(i), Some(j)] => field(&obs, i)?
-                    .zip(field(&obs, j)?)
-                    .map(|(x, y)| [x.value, y.value])
-                    .filter(|v| v.iter().all(|x| (0.0..=100.0).contains(x))),
-                _ => None,
-            };
-            analyzer.point(
-                sat,
-                index,
-                [a.value, b.value],
-                [c.value, d.value],
-                [c.lli, d.lli],
-                cn0,
-            );
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Analyze one or more chronological RINEX streams. Concatenated complete

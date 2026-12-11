@@ -1,4 +1,6 @@
 //! GPSDO wind tunnel: observation-domain multirate simulations.
+mod antenna;
+mod bias;
 pub mod broadcast;
 pub mod budget;
 pub mod calibration;
@@ -13,9 +15,11 @@ pub mod orbit;
 pub mod plant;
 pub mod replay;
 pub mod response;
+mod rinex;
 pub mod rx;
 pub mod signal;
 pub mod sim;
 pub mod spectrum;
+pub mod station;
 pub mod study;
 pub mod variogram;

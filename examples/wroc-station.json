@@ -1,0 +1,16 @@
+{
+  "station": "WROC00POL",
+  "antenna_type": "LEIAR25.R4      LEIT",
+  "signals": ["1C", "2W"],
+  "clock_reference": ["C1W", "C2W"],
+  "period_s": 1.0,
+  "training_end_s": 21600.0,
+  "elevation_mask_deg": 15.0,
+  "min_cn0_dbhz": 30.0,
+  "min_satellites": 4,
+  "pressure_hpa": null,
+  "zenith_wet_m": 0.1,
+  "zenith_wet_sigma_m": 0.05,
+  "carrier_outlier_m": 0.1,
+  "provenance": "WROC GPS day 2026-332; CODE final SP3 and 5 s CLK, CODE rapid daily OSBs (same declared GPS C1W/C2W convention but not the same solution), IGS20_2444 ANTEX. Published WROC receiver clocks are same-product comparison, not independent UTC."
+}

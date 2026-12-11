@@ -317,6 +317,22 @@ impl Epoch {
     pub(crate) fn relative(self, origin: Self) -> f64 {
         (self.day - origin.day) as f64 * 86400.0 + self.second - origin.second
     }
+    pub(crate) fn year_day(year: i64, day: i64, second: f64) -> Result<Self, String> {
+        let jan = parse_epoch(&format!("{year} 1 1 0 0 0"))?;
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        if !(1..=365 + i64::from(leap)).contains(&day) || !(0.0..86400.0).contains(&second) {
+            return Err("invalid year/day GPS epoch".into());
+        }
+        Ok(Self {
+            day: jan.day + day - 1,
+            second,
+        })
+    }
+    /// Days since J2000 noon in GPS time (solar orientation approximation).
+    pub(crate) fn j2000_days(self, offset_s: f64) -> f64 {
+        // Gregorian day index of 2000-01-01 is 730119.
+        (self.day - 730119) as f64 + (self.second + offset_s) / 86400.0 - 0.5
+    }
     pub(crate) fn week_seconds(self, week: f64, sow: f64) -> f64 {
         // Gregorian day index of GPS epoch 1980-01-06 is 722819.
         (week * 7.0 - (self.day - 722819) as f64) * 86400.0 + sow - self.second
@@ -356,7 +372,7 @@ pub(crate) fn parse_epoch(fields: &str) -> Result<Epoch, String> {
         30,
         31,
     ];
-    if !(1980..=2200).contains(&year)
+    if !(1900..=2200).contains(&year)
         || !(1..=12).contains(&month)
         || day < 1
         || day > months[(month - 1) as usize]

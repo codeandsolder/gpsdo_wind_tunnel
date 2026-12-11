@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -111,6 +111,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!(
                 "relative Frobenius RMS error: {:.5}, converged: {}",
                 fit.relative_frobenius_rms_error, fit.converged
+            );
+        }
+        [cmd, sp3, clock, bias, antenna, options, out, files @ ..]
+            if cmd == "station-observations" =>
+        {
+            use gpsdo_wind_tunnel::station::{Inputs, Options, analyze};
+            use std::io::{BufRead, BufReader};
+            let options: Options = read(options)?;
+            let sp3 = std::fs::read_to_string(sp3)?;
+            let clock = std::fs::read_to_string(clock)?;
+            // Comments in historical products can contain non-UTF-8
+            // characters; numeric records and identifiers remain ASCII.
+            let bias = String::from_utf8_lossy(&std::fs::read(bias)?).into_owned();
+            let antenna = String::from_utf8_lossy(&std::fs::read(antenna)?).into_owned();
+            if files.is_empty() {
+                return Err("provide RINEX observations or - for stdin".into());
+            }
+            let readers = files
+                .iter()
+                .map(|name| -> Result<Box<dyn BufRead>, std::io::Error> {
+                    if name == "-" {
+                        Ok(Box::new(BufReader::new(std::io::stdin())))
+                    } else {
+                        Ok(Box::new(BufReader::new(std::fs::File::open(name)?)))
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            let writer = BufWriter::new(std::fs::File::create(out.join("epochs.csv"))?);
+            let report = analyze(
+                Inputs {
+                    sp3: &sp3,
+                    clock: &clock,
+                    bias: &bias,
+                    antenna: &antenna,
+                },
+                options,
+                readers,
+                writer,
+            )?;
+            write_json(&out.join("report.json"), &report)?;
+            println!(
+                "{} matched code fixes and {} carrier-rate fixes",
+                report.code_fixes, report.carrier_rate_fixes
             );
         }
         [cmd, first, second, period, lags, out, files @ ..] if cmd == "calibrate-rinex" => {

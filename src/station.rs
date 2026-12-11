@@ -1,0 +1,896 @@
+//! Surveyed static-station timing reconstruction from measured GPS
+//! observations and explicit orbit, clock, bias and antenna products.
+use crate::antenna::{
+    Antennas, Basis, local_basis, satellite_basis, sun_ecef, unit, windup_cycles,
+};
+use crate::bias::BiasTable;
+use crate::calibration::frequency;
+use crate::ephemeris::{
+    Epoch, ModelInput, PreciseInput, ProductTrack, RecordedSky, import_products, parse_epoch,
+};
+use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, site_from_ecef, sub};
+use crate::rinex::{Event, Metadata, SatelliteObservation, read_observations};
+use crate::signal::ionosphere_scale;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Options {
+    pub station: String,
+    pub antenna_type: String,
+    pub signals: [String; 2],
+    /// Required clock datum; checked against Bias-SINEX GPS metadata.
+    pub clock_reference: [String; 2],
+    pub period_s: f64,
+    /// Train uncertainty and clock-offset calibration before this GPS
+    /// second relative to the SP3 origin; evaluate on later observations.
+    pub training_end_s: f64,
+    pub elevation_mask_deg: f64,
+    pub min_cn0_dbhz: f64,
+    pub min_satellites: usize,
+    /// Actual pressure when known; otherwise use standard-atmosphere height.
+    pub pressure_hpa: Option<f64>,
+    pub zenith_wet_m: f64,
+    pub zenith_wet_sigma_m: f64,
+    pub carrier_outlier_m: f64,
+    /// Explicit provenance: orbit/clock and bias products may not be the same
+    /// solution. A match of clock reference observables is not datum identity.
+    pub provenance: String,
+}
+impl Options {
+    fn validate(&self) -> Result<[f64; 2], String> {
+        let f = [
+            frequency(&self.signals[0]).ok_or("unsupported primary signal")?,
+            frequency(&self.signals[1]).ok_or("unsupported secondary signal")?,
+        ];
+        if f[0] == f[1]
+            || self.station.trim().is_empty()
+            || self.antenna_type.trim().is_empty()
+            || !self.period_s.is_finite()
+            || self.period_s <= 0.0
+            || !self.training_end_s.is_finite()
+            || self.training_end_s <= 0.0
+            || !(0.1..90.0).contains(&self.elevation_mask_deg)
+            || !(0.0..=100.0).contains(&self.min_cn0_dbhz)
+            || !(2..=64).contains(&self.min_satellites)
+            || self
+                .pressure_hpa
+                .is_some_and(|p| !(100.0..=1200.0).contains(&p))
+            || !(0.0..=2.0).contains(&self.zenith_wet_m)
+            || !(0.0..=2.0).contains(&self.zenith_wet_sigma_m)
+            || !self.carrier_outlier_m.is_finite()
+            || self.carrier_outlier_m <= 0.0
+            || self.provenance.trim().is_empty()
+        {
+            return Err("invalid static station timing options".into());
+        }
+        Ok(f)
+    }
+}
+
+/// First-order ionosphere-free coefficients for two distinct frequencies.
+#[must_use]
+pub fn if_weights(frequency_hz: [f64; 2]) -> [f64; 2] {
+    let a = frequency_hz.map(ionosphere_scale);
+    [a[1] / (a[1] - a[0]), -a[0] / (a[1] - a[0])]
+}
+fn combination(w: [f64; 2], v: [f64; 2]) -> f64 {
+    w[0] * v[0] + w[1] * v[1]
+}
+
+#[derive(Debug, Clone)]
+struct StationClock {
+    position: Vec3,
+    marker_number: String,
+    antenna_model: String,
+    gps_minus_utc_s: f64,
+    points: Vec<(f64, f64)>,
+}
+impl StationClock {
+    fn parse(text: &str, name: &str, origin: Epoch) -> Result<Self, String> {
+        let mut gps = false;
+        let mut header = true;
+        let mut position = None;
+        let mut marker = String::new();
+        let mut antenna_model = String::new();
+        let mut leap = None;
+        let mut points = Vec::new();
+        for line in text.lines() {
+            if header {
+                if line.contains("TIME SYSTEM ID") {
+                    gps = line.split_whitespace().next() == Some("GPS");
+                }
+                if line.contains("LEAP SECONDS") && leap.is_none() {
+                    leap = line
+                        .split_whitespace()
+                        .next()
+                        .and_then(|v| v.parse::<f64>().ok());
+                }
+                if let Some((data, _)) = line.split_once("SYS / PCVS APPLIED") {
+                    let fields: Vec<_> = data.split_whitespace().collect();
+                    if fields.first() == Some(&"G") {
+                        antenna_model = fields
+                            .last()
+                            .ok_or("missing GPS antenna model")?
+                            .to_string();
+                    }
+                }
+                if let Some((data, _)) = line.split_once("SOLN STA NAME / NUM") {
+                    let fields: Vec<_> = data.split_whitespace().collect();
+                    if fields.first() == Some(&name) {
+                        if fields.len() != 5 || position.is_some() {
+                            return Err("invalid or duplicate surveyed station record".into());
+                        }
+                        let mut xyz = [0.0; 3];
+                        for (v, f) in xyz.iter_mut().zip(&fields[2..]) {
+                            *v = f
+                                .parse::<f64>()
+                                .map_err(|_| "invalid CLK station coordinate")?
+                                * 1e-3;
+                        }
+                        position = Some(xyz);
+                        marker = fields[1].to_owned();
+                    }
+                }
+                if line.contains("END OF HEADER") {
+                    header = false;
+                }
+                continue;
+            }
+            if !line.starts_with("AR ") {
+                continue;
+            }
+            let mut fields = line.split_whitespace();
+            fields.next();
+            if fields.next() != Some(name) {
+                continue;
+            }
+            let epoch = fields.by_ref().take(6).collect::<Vec<_>>().join(" ");
+            let t = parse_epoch(&epoch)?.relative(origin);
+            let count = fields
+                .next()
+                .ok_or("CLK station value count missing")?
+                .parse::<usize>()
+                .map_err(|_| "invalid CLK value count")?;
+            if count == 0 {
+                return Err("empty CLK station record".into());
+            }
+            let value = fields
+                .next()
+                .ok_or("CLK station offset missing")?
+                .replace('D', "E")
+                .parse::<f64>()
+                .map_err(|_| "invalid CLK station offset")?;
+            if !value.is_finite() {
+                return Err("nonfinite CLK station offset".into());
+            }
+            points.push((t, value));
+        }
+        if header
+            || !gps
+            || antenna_model.is_empty()
+            || points.len() < 2
+            || points.windows(2).any(|p| p[0].0 >= p[1].0)
+        {
+            return Err("missing or invalid precise GPS station clock data".into());
+        }
+        let position = position.ok_or("surveyed station coordinates missing from CLK")?;
+        site_from_ecef(position).ok_or("invalid CLK surveyed ECEF position")?;
+        let gps_minus_utc_s = leap
+            .filter(|v| (0.0..=100.0).contains(v))
+            .ok_or("missing GPS-UTC offset in CLK")?;
+        Ok(Self {
+            position,
+            marker_number: marker,
+            antenna_model,
+            gps_minus_utc_s,
+            points,
+        })
+    }
+    fn exact(&self, t: f64) -> Option<f64> {
+        let i = self.points.partition_point(|p| p.0 < t);
+        let point = self.points.get(i)?;
+        (point.0 == t).then_some(point.1)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Geometry {
+    range_m: f64,
+    clock_s: f64,
+    ray: Vec3,
+    body: Basis,
+    tx_s: f64,
+}
+/// RINEX observation tags use the receiver timebase. Pseudorange identifies
+/// satellite-clock transmission time; subtract the satellite clock offset
+/// before evaluating the precise orbit. Rotate into the receive ECEF frame
+/// using the geometric propagation interval, not receiver clock bias.
+fn geometry(
+    track: &ProductTrack,
+    t: f64,
+    pseudorange: f64,
+    receiver: Vec3,
+    sun: Vec3,
+) -> Option<Geometry> {
+    let tag = t - pseudorange / C;
+    let mut tx = tag;
+    for _ in 0..3 {
+        tx = tag - track.state(tx)?.clock_s;
+    }
+    let state = track.state(tx)?;
+    let mut delay = norm(sub(state.position_m, receiver)) / C;
+    let mut pos = state.position_m;
+    for _ in 0..3 {
+        pos = rotate_z(state.position_m, -EARTH_RATE * delay);
+        delay = norm(sub(pos, receiver)) / C;
+    }
+    let ray = unit(sub(pos, receiver))?;
+    let body = satellite_basis(pos, sun)?;
+    Some(Geometry {
+        range_m: norm(sub(pos, receiver)),
+        clock_s: state.clock_s,
+        ray,
+        body,
+        tx_s: tx,
+    })
+}
+
+/// Standard pressure-derived zenith hydrostatic delay plus an explicit
+/// zenith wet prior. Smooth continued-fraction mapping is a reduced model,
+/// not a full meteorological ray trace or site-specific VMF product.
+#[must_use]
+pub fn neutral_delay(
+    latitude_deg: f64,
+    altitude_m: f64,
+    pressure_hpa: f64,
+    wet_m: f64,
+    sin_el: f64,
+) -> (f64, f64) {
+    let zhd = 0.0022768 * pressure_hpa
+        / (1.0 - 0.00266 * (2.0 * latitude_deg.to_radians()).cos() - 0.00028 * altitude_m * 1e-3);
+    let mapping = |a: f64, b: f64, c: f64| {
+        (1.0 + a / (1.0 + b / (1.0 + c))) / (sin_el + a / (sin_el + b / (sin_el + c)))
+    };
+    let hydro = mapping(0.00125, 0.0029, 0.062);
+    let wet = mapping(0.00058, 0.00146, 0.04391);
+    (zhd * hydro + wet_m * wet, wet)
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Stats {
+    n: u64,
+    mean: f64,
+    m2: f64,
+}
+impl Stats {
+    fn add(&mut self, v: f64) {
+        self.n += 1;
+        let d = v - self.mean;
+        self.mean += d / self.n as f64;
+        self.m2 += d * (v - self.mean);
+    }
+    fn rms(&self) -> Option<f64> {
+        (self.n > 0).then(|| {
+            (self.m2 / self.n as f64 + self.mean * self.mean)
+                .max(0.0)
+                .sqrt()
+        })
+    }
+    fn summary(&self) -> Summary {
+        Summary {
+            count: self.n,
+            mean: (self.n > 0).then_some(self.mean),
+            rms: self.rms(),
+            centered_rms: (self.n > 0).then(|| (self.m2 / self.n as f64).max(0.0).sqrt()),
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Summary {
+    pub count: u64,
+    pub mean: Option<f64>,
+    pub rms: Option<f64>,
+    pub centered_rms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Obs {
+    raw_m: f64,
+    bias_m: f64,
+    corrected_m: f64,
+    elevation_deg: f64,
+    cn0_dbhz: f64,
+    wet_map: f64,
+    rate_mps: Option<f64>,
+}
+impl Obs {
+    fn sin_el(self) -> f64 {
+        self.elevation_deg.to_radians().sin()
+    }
+    fn bin(self) -> (i32, i32) {
+        (
+            (self.elevation_deg / 10.0).floor() as i32 * 10,
+            (self.cn0_dbhz / 5.0).floor() as i32 * 5,
+        )
+    }
+}
+#[derive(Debug, Default)]
+struct NoiseModel {
+    all: Stats,
+    elevation: BTreeMap<i32, Stats>,
+    bins: BTreeMap<(i32, i32), Stats>,
+}
+impl NoiseModel {
+    fn train(&mut self, obs: &[Obs]) {
+        let weight = obs.iter().map(|o| o.sin_el().powi(2)).sum::<f64>();
+        let sum = obs
+            .iter()
+            .map(|o| o.corrected_m * o.sin_el().powi(2))
+            .sum::<f64>();
+        for o in obs {
+            let w = o.sin_el().powi(2);
+            if weight <= w {
+                continue;
+            }
+            // Held-out satellite residual against the other satellites.
+            // Normalize by the initial sin(elevation) noise assumption.
+            let error = (o.corrected_m - (sum - w * o.corrected_m) / (weight - w)) * o.sin_el();
+            self.all.add(error);
+            let (el, cn0) = o.bin();
+            self.elevation.entry(el).or_default().add(error);
+            self.bins.entry((el, cn0)).or_default().add(error);
+        }
+    }
+    fn variance(&self, o: Obs) -> f64 {
+        let moment = |s: Stats| s.rms().map_or(0.0, |v| v * v);
+        // Shrink sparsely populated joint cells toward elevation and global
+        // priors. Training never uses the published station-clock reference.
+        let prior = moment(self.all).max(1e-6);
+        let (el, cn0) = o.bin();
+        let e = self.elevation.get(&el).copied().unwrap_or_default();
+        let elevation = (e.n as f64 * moment(e) + 100.0 * prior) / (e.n as f64 + 100.0);
+        let b = self.bins.get(&(el, cn0)).copied().unwrap_or_default();
+        let learned = (b.n as f64 * moment(b) + 100.0 * elevation) / (b.n as f64 + 100.0);
+        learned.max(prior * 0.01) / o.sin_el().powi(2)
+    }
+    fn report(&self) -> Vec<NoiseBin> {
+        self.bins
+            .iter()
+            .map(|(&(el, cn0), s)| NoiseBin {
+                elevation_min_deg: el,
+                cn0_min_dbhz: cn0,
+                normalized_leave_one_out_m: s.summary(),
+            })
+            .collect()
+    }
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct NoiseBin {
+    pub elevation_min_deg: i32,
+    pub cn0_min_dbhz: i32,
+    pub normalized_leave_one_out_m: Summary,
+}
+
+const VARIANTS: [&str; 5] = [
+    "raw",
+    "code_bias",
+    "antenna_and_bias",
+    "learned_weights",
+    "learned_weights_wet_prior",
+];
+fn clock_solution(
+    obs: &[Obs],
+    values: impl Fn(Obs) -> f64,
+    variance: impl Fn(Obs) -> f64,
+    wet_sigma: f64,
+) -> Option<f64> {
+    // Marginalize an uncertain common zenith wet residual using a prior.
+    // A one-column centered solve avoids catastrophic cancellation when
+    // all satellites have nearly identical elevation.
+    let mut weight = 0.0;
+    let mut mean = 0.0;
+    let mut wet = 0.0;
+    for &o in obs {
+        let w = 1.0 / variance(o);
+        weight += w;
+        mean += w * values(o);
+        wet += w * o.wet_map;
+    }
+    if !weight.is_finite() || weight <= 0.0 {
+        return None;
+    }
+    mean /= weight;
+    wet /= weight;
+    if wet_sigma > 0.0 {
+        let mut cross = 0.0;
+        let mut square = 1.0 / wet_sigma.powi(2);
+        for &o in obs {
+            let w = 1.0 / variance(o);
+            let h = o.wet_map - wet;
+            cross += w * h * (values(o) - mean);
+            square += w * h * h;
+        }
+        mean -= wet * cross / square;
+    }
+    mean.is_finite().then_some(mean / C)
+}
+fn solutions(obs: &[Obs], noise: &NoiseModel, wet_sigma: f64) -> [Option<f64>; 5] {
+    let nominal = |o: Obs| 1.0 / o.sin_el().powi(2);
+    [
+        clock_solution(obs, |o| o.raw_m, nominal, 0.0),
+        clock_solution(obs, |o| o.bias_m, nominal, 0.0),
+        clock_solution(obs, |o| o.corrected_m, nominal, 0.0),
+        clock_solution(obs, |o| o.corrected_m, |o| noise.variance(o), 0.0),
+        clock_solution(obs, |o| o.corrected_m, |o| noise.variance(o), wet_sigma),
+    ]
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Arc {
+    t: f64,
+    carrier_m: f64,
+    windup: f64,
+}
+#[derive(Debug, Default, Clone, Copy)]
+struct VariantStats {
+    train: Stats,
+    heldout: Stats,
+    calibrated_heldout: Stats,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Comparison {
+    pub name: String,
+    pub training_reference_error_s: Summary,
+    pub heldout_reference_error_s: Summary,
+    pub heldout_after_training_offset_s: Summary,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub options: Options,
+    pub epoch_label: String,
+    pub station_ecef_m: Vec3,
+    pub pressure_hpa: f64,
+    pub documents: u64,
+    pub epochs: u64,
+    pub code_fixes: u64,
+    pub carrier_rate_fixes: u64,
+    pub selected_observations: u64,
+    pub missing_geometry: u64,
+    pub missing_bias: u64,
+    pub missing_antenna: u64,
+    pub carrier_outliers: u64,
+    pub comparison: Vec<Comparison>,
+    pub carrier_increment_error_s: Summary,
+    pub noise_training_bins: Vec<NoiseBin>,
+    pub heldout_noise_bins: Vec<NoiseBin>,
+    pub assumptions: Vec<String>,
+}
+
+struct Processor<'a, W> {
+    opt: Options,
+    origin: Epoch,
+    label: String,
+    clock: StationClock,
+    tracks: BTreeMap<String, &'a ProductTrack>,
+    antennas: Antennas,
+    biases: BiasTable,
+    local: Basis,
+    latitude_deg: f64,
+    altitude_m: f64,
+    pressure: f64,
+    frequency: [f64; 2],
+    weights: [f64; 2],
+    metadata: Option<Metadata>,
+    history: BTreeMap<String, Arc>,
+    noise: NoiseModel,
+    heldout_noise: NoiseModel,
+    variants: [VariantStats; 5],
+    reference_integral: Option<(f64, f64)>,
+    carrier_comparison: Stats,
+    last_time: Option<f64>,
+    documents: u64,
+    epochs: u64,
+    fixes: u64,
+    rates: u64,
+    selected: u64,
+    no_geometry: u64,
+    no_bias: u64,
+    no_antenna: u64,
+    outliers: u64,
+    writer: W,
+}
+impl<W: Write> Processor<'_, W> {
+    fn event(&mut self, event: Event) -> Result<(), String> {
+        match event {
+            Event::Header(meta) => {
+                if meta.marker != self.opt.station.get(..4).unwrap_or(&self.opt.station)
+                    && meta.marker != self.opt.station
+                    || meta.marker_number != self.clock.marker_number
+                    || meta.antenna_type.trim_end() != self.opt.antenna_type.trim_end()
+                    || meta.clock_offsets_applied.unwrap_or(0) != 0
+                {
+                    return Err("RINEX marker, antenna, or unapplied receiver-clock convention differs from station configuration".into());
+                }
+                if self.metadata.as_ref().is_some_and(|old| old != &meta) {
+                    return Err("RINEX station metadata changed within experiment".into());
+                }
+                self.metadata = Some(meta);
+                self.documents += 1;
+                self.history.clear();
+                self.reference_integral = None;
+            }
+            Event::Break => {
+                self.history.clear();
+                self.reference_integral = None;
+            }
+            Event::Epoch {
+                time,
+                power_loss,
+                observations,
+            } => self.epoch(time.relative(self.origin), power_loss, observations)?,
+        }
+        Ok(())
+    }
+    fn observation(&mut self, t: f64, o: SatelliteObservation, sun: Vec3) -> Option<Obs> {
+        let [Some(a), Some(b)] = o.code_m else {
+            self.history.remove(&o.satellite);
+            return None;
+        };
+        let [Some(cn0_a), Some(cn0_b)] = o.cn0_dbhz else {
+            self.history.remove(&o.satellite);
+            return None;
+        };
+        let cn0 = cn0_a.min(cn0_b);
+        if cn0 < self.opt.min_cn0_dbhz {
+            self.history.remove(&o.satellite);
+            return None;
+        }
+        let old = self.history.remove(&o.satellite);
+        let Some(g) = self.tracks.get(&o.satellite).and_then(|track| {
+            geometry(
+                track,
+                t,
+                combination(self.weights, [a, b]),
+                self.clock.position,
+                sun,
+            )
+        }) else {
+            self.no_geometry += 1;
+            return None;
+        };
+        let sin_el = dot(g.ray, self.local.z).clamp(-1.0, 1.0);
+        let elevation = sin_el.asin().to_degrees();
+        if elevation < self.opt.elevation_mask_deg {
+            return None;
+        }
+        let meta = self.metadata.as_ref()?;
+        let bias_a = self
+            .biases
+            .code_m(&o.satellite, &format!("C{}", self.opt.signals[0]), t);
+        let bias_b = self
+            .biases
+            .code_m(&o.satellite, &format!("C{}", self.opt.signals[1]), t);
+        let Some((ba, bb)) = bias_a.zip(bias_b) else {
+            self.no_bias += 1;
+            return None;
+        };
+        let Some(ant) = self.antennas.corrections(
+            &o.satellite,
+            &meta.antenna_serial,
+            &self.opt.signals,
+            g.tx_s,
+            g.ray,
+            self.local,
+            g.body,
+            meta.arp_offset_neu_m,
+        ) else {
+            self.no_antenna += 1;
+            return None;
+        };
+        let (trop, wet_map) = neutral_delay(
+            self.latitude_deg,
+            self.altitude_m,
+            self.pressure,
+            self.opt.zenith_wet_m,
+            sin_el,
+        );
+        // Subtract the large modeled geometric range separately per band
+        // before combining, retaining precision at centimetre scale.
+        let base = g.range_m - C * g.clock_s + trop;
+        let raw = combination(self.weights, [a - base, b - base]);
+        let bias = raw - combination(self.weights, [ba, bb]);
+        let corrected = bias - combination(self.weights, ant);
+        let mut rate = None;
+        if let [Some(a), Some(b)] = o.phase_cycles {
+            if o.lli.iter().all(|v| v & 2 == 0) {
+                let continuous = old.filter(|p| {
+                    o.lli.iter().all(|v| v & 1 == 0)
+                        && (t - p.t - self.opt.period_s).abs() < 1e-7 * self.opt.period_s
+                });
+                if let Some(principal) = windup_cycles(g.ray, self.local, g.body) {
+                    let windup = continuous
+                        .map_or(principal, |p| principal + (p.windup - principal).round());
+                    let carrier = combination(
+                        self.weights,
+                        [
+                            (a - windup) * C / self.frequency[0] - base - ant[0],
+                            (b - windup) * C / self.frequency[1] - base - ant[1],
+                        ],
+                    );
+                    rate = continuous.map(|p| (carrier - p.carrier_m) / self.opt.period_s);
+                    self.history.insert(
+                        o.satellite,
+                        Arc {
+                            t,
+                            carrier_m: carrier,
+                            windup,
+                        },
+                    );
+                }
+            }
+        }
+        self.selected += 1;
+        Some(Obs {
+            raw_m: raw,
+            bias_m: bias,
+            corrected_m: corrected,
+            elevation_deg: elevation,
+            cn0_dbhz: cn0,
+            wet_map,
+            rate_mps: rate,
+        })
+    }
+    fn epoch(
+        &mut self,
+        t: f64,
+        power_loss: bool,
+        observations: Vec<SatelliteObservation>,
+    ) -> Result<(), String> {
+        if self.last_time.is_some_and(|p| t <= p) {
+            return Err("duplicate or unordered station epochs".into());
+        }
+        if (t / self.opt.period_s - (t / self.opt.period_s).round()).abs() > 1e-6 {
+            return Err("station observation time not on requested grid".into());
+        }
+        if power_loss
+            || self
+                .last_time
+                .is_some_and(|p| (t - p - self.opt.period_s).abs() > 1e-7 * self.opt.period_s)
+        {
+            self.history.clear();
+            self.reference_integral = None;
+        }
+        self.last_time = Some(t);
+        self.epochs += 1;
+        let sun = sun_ecef(self.origin, t, self.clock.gps_minus_utc_s);
+        let obs: Vec<_> = observations
+            .into_iter()
+            .filter_map(|o| self.observation(t, o, sun))
+            .collect();
+        // Keep only histories at the latest epoch. Missing satellites
+        // cannot reconnect an old carrier ambiguity.
+        self.history.retain(|_, p| p.t == t);
+        let training = t < self.opt.training_end_s;
+        if !training && self.noise.all.n == 0 {
+            return Err("no training observations before held-out interval".into());
+        }
+        let mut fix = [None; 5];
+        let reference = self.clock.exact(t);
+        if obs.len() >= self.opt.min_satellites {
+            if training {
+                self.noise.train(&obs);
+            } else {
+                self.heldout_noise.train(&obs);
+            }
+            fix = solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m);
+            if fix.iter().all(Option::is_some) {
+                self.fixes += 1;
+            }
+            if let Some(reference) = reference {
+                for (value, stats) in fix.iter().zip(&mut self.variants) {
+                    if let Some(value) = value {
+                        let error = value - reference;
+                        if training {
+                            stats.train.add(error);
+                        } else {
+                            stats.heldout.add(error);
+                            if stats.train.n > 0 {
+                                stats.calibrated_heldout.add(error - stats.train.mean);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut rates: Vec<_> = obs.iter().filter_map(|o| o.rate_mps).collect();
+        rates.sort_by(f64::total_cmp);
+        let mut rate = None;
+        let mut rate_n = 0;
+        if rates.len() >= self.opt.min_satellites {
+            let median = rates[rates.len() / 2];
+            let mut sum = 0.0;
+            let mut weight = 0.0;
+            for o in &obs {
+                if let Some(v) = o.rate_mps {
+                    if (v - median).abs() * self.opt.period_s > self.opt.carrier_outlier_m {
+                        self.outliers += 1;
+                        continue;
+                    }
+                    let w = o.sin_el().powi(2);
+                    sum += w * v;
+                    weight += w;
+                    rate_n += 1;
+                }
+            }
+            if rate_n >= self.opt.min_satellites && weight > 0.0 {
+                rate = Some(sum / weight / C);
+                self.rates += 1;
+            }
+        }
+        // Integral across complete intervals between exact published station
+        // clock epochs. Never interpolate reference values through gaps.
+        if let Some((reference_t, expected)) = self.reference_integral {
+            if let Some(rate) = rate {
+                let remaining = expected + rate * self.opt.period_s;
+                if let Some(reference) = reference {
+                    if !training && reference_t >= self.opt.training_end_s {
+                        self.carrier_comparison.add(remaining - reference);
+                    }
+                    self.reference_integral = Some((t, reference));
+                } else {
+                    self.reference_integral = Some((reference_t, remaining));
+                }
+            } else {
+                self.reference_integral = None;
+            }
+        }
+        if self.reference_integral.is_none() {
+            self.reference_integral = reference.map(|r| (t, r));
+        }
+        let field = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
+        writeln!(
+            self.writer,
+            "{t:.9},{},{},{},{},{},{},{},{},{}",
+            field(reference),
+            obs.len(),
+            field(fix[0]),
+            field(fix[1]),
+            field(fix[2]),
+            field(fix[3]),
+            field(fix[4]),
+            field(rate),
+            rate_n
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    fn report(self) -> Result<Report, String> {
+        if self.fixes == 0 || self.variants[0].train.n == 0 || self.variants[0].heldout.n == 0 {
+            return Err(format!(
+                "insufficient matched station-clock epochs: fixes={}, train={}, heldout={}, missing geometry/bias/antenna={}/{}/{}",
+                self.fixes,
+                self.variants[0].train.n,
+                self.variants[0].heldout.n,
+                self.no_geometry,
+                self.no_bias,
+                self.no_antenna
+            ));
+        }
+        Ok(Report{options:self.opt,epoch_label:self.label,station_ecef_m:self.clock.position,pressure_hpa:self.pressure,
+            documents:self.documents,epochs:self.epochs,code_fixes:self.fixes,carrier_rate_fixes:self.rates,
+            selected_observations:self.selected,missing_geometry:self.no_geometry,missing_bias:self.no_bias,missing_antenna:self.no_antenna,carrier_outliers:self.outliers,
+            comparison:VARIANTS.into_iter().zip(self.variants).map(|(name,s)|Comparison{name:name.into(),training_reference_error_s:s.train.summary(),heldout_reference_error_s:s.heldout.summary(),heldout_after_training_offset_s:s.calibrated_heldout.summary()}).collect(),
+            carrier_increment_error_s:self.carrier_comparison.summary(),noise_training_bins:self.noise.report(),heldout_noise_bins:self.heldout_noise.report(),
+            assumptions:vec![
+                "GPS-only surveyed static station; precise SP3/CLK with declared Bias-SINEX clock reference and matching ANTEX release. Bias and clock products can still have different datums; provenance is explicit.".into(),
+                "Code observations are combined ionosphere-free; model includes satellite clock relativity, transmit-time and Earth rotation, receiver and satellite antenna PCO/PCV, ARP offsets, code OSBs and pressure/wet neutral atmosphere approximation.".into(),
+                "ANTEX phase corrections approximate code antenna delays; group-delay variation, site displacement, detailed meteorology, higher-order ionosphere and receiver hardware bias are not independently modeled. Nominal satellite yaw and phase wind-up omit eclipse maneuvers and EOP.".into(),
+                "Training-only leave-one-out residual second moments estimate relative code weights, with shrinkage. Exact published station-clock epochs are compared without interpolation, and constant offset is estimated only on training. Station reference shares GNSS products and is not independent UTC truth.".into(),
+                "Carrier increments use continuous matched arcs and median-relative slip rejection; phase ambiguities cancel only within arcs. Complete reference-interval increments are compared without filling gaps.".into(),
+            ]})
+    }
+}
+
+pub struct Inputs<'a> {
+    pub sp3: &'a str,
+    pub clock: &'a str,
+    pub bias: &'a str,
+    pub antenna: &'a str,
+}
+
+/// Process chronological RINEX observation streams into epoch solutions and
+/// a compact held-out station timing report.
+///
+/// # Errors
+/// Invalid or inconsistent products, metadata, observations or insufficient
+/// training/held-out coverage.
+pub fn analyze(
+    inputs: Inputs<'_>,
+    options: Options,
+    readers: impl IntoIterator<Item = impl BufRead>,
+    mut writer: impl Write,
+) -> Result<Report, String> {
+    let frequency = options.validate()?;
+    let sky: RecordedSky = import_products(
+        PreciseInput {
+            sp3: inputs.sp3,
+            clock: Some(inputs.clock),
+        },
+        ModelInput::Truth,
+    )?;
+    let (label, _) = sky
+        .epoch_label
+        .split_once(" GPS / ")
+        .ok_or("invalid precise product epoch label")?;
+    let origin = parse_epoch(label)?;
+    let clock = StationClock::parse(inputs.clock, &options.station, origin)?;
+    let biases = BiasTable::parse(inputs.bias, origin)?;
+    if biases.clock_reference != options.clock_reference
+        || biases.antenna_model != clock.antenna_model
+    {
+        return Err(
+            "bias clock datum or antenna release does not match configured precise product".into(),
+        );
+    }
+    let antennas = Antennas::parse(
+        inputs.antenna,
+        origin,
+        &options.antenna_type,
+        &clock.antenna_model,
+    )?;
+    let site = site_from_ecef(clock.position).ok_or("invalid station ECEF")?;
+    let pressure = options
+        .pressure_hpa
+        .unwrap_or(1013.25 * (1.0 - 2.25577e-5 * site.altitude_m).powf(5.25588));
+    let local = local_basis(site.latitude_deg, site.longitude_deg);
+    let tracks = sky
+        .tracks
+        .iter()
+        .map(|t| (t.name.clone(), &t.truth))
+        .collect();
+    writeln!(writer,"time_s,reference_clock_s,satellites,raw_clock_s,bias_clock_s,corrected_clock_s,learned_clock_s,learned_wet_clock_s,carrier_rate,rate_satellites").map_err(|e|e.to_string())?;
+    let signals = options.signals.clone();
+    let mut p = Processor {
+        opt: options,
+        origin,
+        label: sky.epoch_label.clone(),
+        clock,
+        tracks,
+        antennas,
+        biases,
+        local,
+        latitude_deg: site.latitude_deg,
+        altitude_m: site.altitude_m,
+        pressure,
+        frequency,
+        weights: if_weights(frequency),
+        metadata: None,
+        history: BTreeMap::new(),
+        noise: NoiseModel::default(),
+        heldout_noise: NoiseModel::default(),
+        variants: Default::default(),
+        reference_integral: None,
+        carrier_comparison: Stats::default(),
+        last_time: None,
+        documents: 0,
+        epochs: 0,
+        fixes: 0,
+        rates: 0,
+        selected: 0,
+        no_geometry: 0,
+        no_bias: 0,
+        no_antenna: 0,
+        outliers: 0,
+        writer,
+    };
+    for reader in readers {
+        read_observations(reader, &signals, |e| p.event(e))?;
+        p.history.clear();
+        p.reference_integral = None;
+    }
+    p.writer.flush().map_err(|e| e.to_string())?;
+    p.report()
+}

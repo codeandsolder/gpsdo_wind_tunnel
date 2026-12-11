@@ -1,0 +1,434 @@
+//! ANTEX 1.4 absolute GPS antenna correction, with time-valid satellite
+//! calibrations, receiver serial/type selection and azimuth/zenith PCV.
+use crate::ephemeris::{Epoch, parse_epoch};
+use crate::orbit::{Vec3, add, dot, norm, rotate_z, scale, sub};
+use std::collections::BTreeMap;
+
+fn numbers(s: &str) -> Result<Vec<f64>, String> {
+    let out = s
+        .split_whitespace()
+        .map(str::parse::<f64>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "invalid ANTEX numeric value")?;
+    if out.iter().any(|v| !v.is_finite()) {
+        return Err("nonfinite ANTEX value".into());
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+struct Pattern {
+    offset_m: Vec3,
+    zenith: [f64; 3],
+    dazi: f64,
+    noazi: Vec<f64>,
+    azimuth: Vec<Vec<f64>>,
+}
+impl Pattern {
+    fn valid(&self) -> bool {
+        let [lo, hi, step] = self.zenith;
+        let intervals = (hi - lo) / step;
+        if !(step > 0.0
+            && lo >= 0.0
+            && hi <= 180.0
+            && hi >= lo
+            && intervals.is_finite()
+            && (intervals - intervals.round()).abs() < 1e-8
+            && intervals < 1000.0)
+        {
+            return false;
+        }
+        let n = intervals.round() as usize + 1;
+        if self.noazi.len() != n || self.dazi < 0.0 {
+            return false;
+        }
+        if self.dazi == 0.0 {
+            return self.azimuth.is_empty();
+        }
+        let rows = 360.0 / self.dazi;
+        rows.is_finite()
+            && (rows - rows.round()).abs() < 1e-8
+            && rows < 10000.0
+            && self.azimuth.len() == rows.round() as usize + 1
+            && self.azimuth.iter().all(|r| r.len() == n)
+    }
+    fn pcv_m(&self, zenith_deg: f64, azimuth_deg: f64) -> Option<f64> {
+        let [lo, hi, step] = self.zenith;
+        if !zenith_deg.is_finite() || zenith_deg < lo - 1e-8 || zenith_deg > hi + 1e-8 {
+            return None;
+        }
+        let x = (zenith_deg.clamp(lo, hi) - lo) / step;
+        let i = x.floor() as usize;
+        let f = x - i as f64;
+        let interp = |row: &[f64]| {
+            let a = *row.get(i)?;
+            let b = row.get(i + 1).copied().unwrap_or(a);
+            Some(a + (b - a) * f)
+        };
+        if self.dazi == 0.0 {
+            return interp(&self.noazi);
+        }
+        let a = azimuth_deg.rem_euclid(360.0) / self.dazi;
+        let j = a.floor() as usize;
+        let f = a - j as f64;
+        let v = interp(self.azimuth.get(j)?)?;
+        let w = interp(self.azimuth.get(j + 1)?)?;
+        Some(v + (w - v) * f)
+    }
+
+    fn correction_m(&self, ray_body: Vec3) -> Option<f64> {
+        let zenith = ray_body[2].clamp(-1.0, 1.0).acos().to_degrees();
+        let azimuth = ray_body[1].atan2(ray_body[0]).to_degrees();
+        Some(-dot(self.offset_m, ray_body) + self.pcv_m(zenith, azimuth)?)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Antenna {
+    kind: String,
+    serial: String,
+    svn: String,
+    start_s: f64,
+    end_s: f64,
+    model: String,
+    patterns: BTreeMap<String, Pattern>,
+}
+impl Default for Antenna {
+    fn default() -> Self {
+        Self {
+            kind: String::new(),
+            serial: String::new(),
+            svn: String::new(),
+            start_s: f64::NEG_INFINITY,
+            end_s: f64::INFINITY,
+            model: String::new(),
+            patterns: BTreeMap::new(),
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub(crate) struct Antennas {
+    satellites: BTreeMap<String, Vec<Antenna>>,
+    receivers: Vec<Antenna>,
+}
+fn band(signal: &str) -> Option<&'static str> {
+    match signal.as_bytes().first()? {
+        b'1' => Some("G01"),
+        b'2' => Some("G02"),
+        b'5' => Some("G05"),
+        _ => None,
+    }
+}
+
+impl Antennas {
+    pub(crate) fn parse(
+        text: &str,
+        origin: Epoch,
+        receiver_type: &str,
+        model: &str,
+    ) -> Result<Self, String> {
+        let mut absolute = false;
+        let mut in_header = true;
+        let mut current = None::<Antenna>;
+        let mut wanted = false;
+        let mut dazi = 0.0;
+        let mut zenith = [0.0; 3];
+        let mut freq = None::<(String, Pattern)>;
+        let mut out = Self {
+            satellites: BTreeMap::new(),
+            receivers: Vec::new(),
+        };
+        for line in text.lines() {
+            let label = line.get(60..80).unwrap_or("").trim();
+            let data = line.get(..60).unwrap_or(line);
+            if in_header {
+                match label {
+                    "ANTEX VERSION / SYST" => {
+                        if data.split_whitespace().next() != Some("1.4") {
+                            return Err("expected ANTEX 1.4".into());
+                        }
+                    }
+                    "PCV TYPE / REFANT" => absolute = data.starts_with('A'),
+                    "END OF HEADER" => {
+                        in_header = false;
+                        if !absolute {
+                            return Err("ANTEX relative calibrations unsupported".into());
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match label {
+                "START OF ANTENNA" => {
+                    current = Some(Antenna::default());
+                    wanted = false;
+                    dazi = 0.0;
+                    zenith = [0.0; 3];
+                    freq = None;
+                }
+                "TYPE / SERIAL NO" => {
+                    let a = current.as_mut().ok_or("ANTEX antenna type outside block")?;
+                    a.kind = data.get(..20).ok_or("truncated ANTEX type")?.to_owned();
+                    a.serial = data
+                        .get(20..40)
+                        .ok_or("truncated ANTEX serial")?
+                        .trim()
+                        .to_owned();
+                    a.svn = data.get(40..50).unwrap_or("").trim().to_owned();
+                    wanted = (a.serial.len() == 3
+                        && a.serial.starts_with('G')
+                        && a.svn.starts_with('G'))
+                        || a.kind.trim_end() == receiver_type.trim_end();
+                }
+                _ if !wanted => {}
+                "VALID FROM" | "VALID UNTIL" => {
+                    let t = parse_epoch(data.trim())?.relative(origin);
+                    let a = current.as_mut().ok_or("ANTEX validity outside block")?;
+                    if label == "VALID FROM" {
+                        a.start_s = t;
+                    } else {
+                        a.end_s = t;
+                    }
+                }
+                "SINEX CODE" => {
+                    current.as_mut().ok_or("ANTEX model outside block")?.model =
+                        data.trim().to_owned()
+                }
+                "DAZI" => {
+                    dazi = *numbers(data)?.first().ok_or("ANTEX DAZI missing")?;
+                }
+                "ZEN1 / ZEN2 / DZEN" => {
+                    zenith = numbers(data)?
+                        .try_into()
+                        .map_err(|_| "expected three ANTEX zenith values")?
+                }
+                "START OF FREQUENCY" => {
+                    let name = data.trim().to_owned();
+                    freq = if matches!(name.as_str(), "G01" | "G02" | "G05") {
+                        Some((
+                            name,
+                            Pattern {
+                                offset_m: [f64::NAN; 3],
+                                zenith,
+                                dazi,
+                                noazi: Vec::new(),
+                                azimuth: Vec::new(),
+                            },
+                        ))
+                    } else {
+                        None
+                    };
+                }
+                "NORTH / EAST / UP" => {
+                    if let Some((_, p)) = &mut freq {
+                        let v: [f64; 3] = numbers(data)?
+                            .try_into()
+                            .map_err(|_| "invalid ANTEX offset")?;
+                        p.offset_m = v.map(|v| v * 1e-3);
+                    }
+                }
+                "END OF FREQUENCY" => {
+                    if let Some((name, p)) = freq.take() {
+                        if !p.valid() || p.offset_m.iter().any(|v| !v.is_finite()) {
+                            return Err(format!("invalid ANTEX grid for {name}"));
+                        }
+                        if current
+                            .as_mut()
+                            .ok_or("ANTEX frequency outside block")?
+                            .patterns
+                            .insert(name, p)
+                            .is_some()
+                        {
+                            return Err("duplicate ANTEX frequency".into());
+                        }
+                    }
+                }
+                "END OF ANTENNA" => {
+                    let a = current.take().ok_or("unmatched ANTEX end")?;
+                    wanted = false;
+                    if a.patterns.is_empty() {
+                        continue;
+                    }
+                    // Ignore incompatible historical records, but require the
+                    // requested calibration release for any selected interval.
+                    if a.model != model {
+                        continue;
+                    }
+                    if a.start_s > a.end_s {
+                        return Err("invalid ANTEX validity interval".into());
+                    }
+                    if a.serial.len() == 3 && a.serial.starts_with('G') && a.svn.starts_with('G') {
+                        out.satellites.entry(a.serial.clone()).or_default().push(a);
+                    } else {
+                        out.receivers.push(a);
+                    }
+                }
+                // Grid rows extend past the standard 80-column label field.
+                _ => {
+                    if let Some((_, p)) = &mut freq {
+                        let prefix = line.get(..8).unwrap_or(line).trim();
+                        if prefix == "NOAZI" {
+                            p.noazi = numbers(line.get(8..).ok_or("truncated ANTEX NOAZI")?)?
+                                .into_iter()
+                                .map(|v| v * 1e-3)
+                                .collect();
+                        } else if let Ok(az) = prefix.parse::<f64>() {
+                            if p.dazi <= 0.0 || (az - p.azimuth.len() as f64 * p.dazi).abs() > 1e-7
+                            {
+                                return Err("unordered ANTEX azimuth grid".into());
+                            }
+                            p.azimuth.push(
+                                numbers(line.get(8..).ok_or("truncated ANTEX azimuth row")?)?
+                                    .into_iter()
+                                    .map(|v| v * 1e-3)
+                                    .collect(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if in_header || out.receivers.is_empty() || out.satellites.is_empty() {
+            return Err(
+                "missing requested absolute ANTEX satellite or receiver calibration".into(),
+            );
+        }
+        Ok(out)
+    }
+
+    fn satellite(&self, sat: &str, time_s: f64) -> Option<&Antenna> {
+        let mut matches = self
+            .satellites
+            .get(sat)?
+            .iter()
+            .filter(|a| time_s >= a.start_s && time_s <= a.end_s);
+        let found = matches.next()?;
+        matches.next().is_none().then_some(found)
+    }
+    fn receiver(&self, serial: &str, time_s: f64) -> Option<&Antenna> {
+        let mut matches = self
+            .receivers
+            .iter()
+            .filter(|a| time_s >= a.start_s && time_s <= a.end_s);
+        let valid: Vec<_> = matches.by_ref().collect();
+        let exact: Vec<_> = valid
+            .iter()
+            .copied()
+            .filter(|a| !a.serial.is_empty() && a.serial == serial)
+            .collect();
+        match exact.as_slice() {
+            [a] => Some(*a),
+            [] => {
+                let mut generic = valid.into_iter().filter(|a| a.serial.is_empty());
+                let found = generic.next()?;
+                generic.next().is_none().then_some(found)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn corrections(
+        &self,
+        sat: &str,
+        serial: &str,
+        signals: &[String; 2],
+        time_s: f64,
+        ray: Vec3,
+        local: Basis,
+        body: Basis,
+        arp_neu: Vec3,
+    ) -> Option<[f64; 2]> {
+        let antenna = self.satellite(sat, time_s)?;
+        let receiver = self.receiver(serial, time_s)?;
+        let receiver_ray = local.project(ray);
+        let satellite_ray = body.project(scale(ray, -1.0));
+        let mut result = [0.0; 2];
+        for i in 0..2 {
+            let f = band(&signals[i])?;
+            result[i] = antenna.patterns.get(f)?.correction_m(satellite_ray)?
+                + receiver.patterns.get(f)?.correction_m(receiver_ray)?
+                - dot(arp_neu, receiver_ray);
+        }
+        Some(result)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Basis {
+    pub x: Vec3,
+    pub y: Vec3,
+    pub z: Vec3,
+}
+impl Basis {
+    pub(crate) fn project(self, v: Vec3) -> Vec3 {
+        [dot(v, self.x), dot(v, self.y), dot(v, self.z)]
+    }
+}
+pub(crate) fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
+    let n = norm(v);
+    (n.is_finite() && n > 1e-12).then(|| scale(v, 1.0 / n))
+}
+pub(crate) fn local_basis(latitude_deg: f64, longitude_deg: f64) -> Basis {
+    let (sl, cl) = latitude_deg.to_radians().sin_cos();
+    let (so, co) = longitude_deg.to_radians().sin_cos();
+    Basis {
+        x: [-sl * co, -sl * so, cl],
+        y: [-so, co, 0.0],
+        z: [cl * co, cl * so, sl],
+    }
+}
+
+/// Approximate Sun ECEF position for nominal yaw-steering, sufficient for
+/// centimetre-scale PCO projection. No EOP, yaw manoeuvre or eclipse model.
+pub(crate) fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
+    let d = origin.j2000_days(time_s);
+    let tt = d + 51.184 / 86400.0;
+    let g = (357.528 + 0.9856003 * tt).to_radians();
+    let lon = (280.460 + 0.9856474 * tt + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()).to_radians();
+    let obliquity = (23.439 - 0.0000004 * tt).to_radians();
+    let r = 149_597_870_700.0 * (1.00014 - 0.01671 * g.cos() - 0.00014 * (2.0 * g).cos());
+    let eci = scale(
+        [
+            lon.cos(),
+            obliquity.cos() * lon.sin(),
+            obliquity.sin() * lon.sin(),
+        ],
+        r,
+    );
+    let gmst = (280.46061837 + 360.98564736629 * (d - gps_minus_utc_s / 86400.0)).to_radians();
+    rotate_z(eci, -gmst)
+}
+
+pub(crate) fn satellite_basis(position: Vec3, sun: Vec3) -> Option<Basis> {
+    let z = unit(scale(position, -1.0))?;
+    let solar = unit(sub(sun, position))?;
+    let y = unit(cross(z, solar))?;
+    let x = cross(y, z);
+    Some(Basis { x, y, z })
+}
+
+/// Principal phase wind-up in cycles. Caller unwraps on each continuous arc.
+/// Receiver dipoles point north and west; ray is receiver -> satellite.
+pub(crate) fn windup_cycles(ray: Vec3, receiver: Basis, satellite: Basis) -> Option<f64> {
+    let k = scale(ray, -1.0);
+    let ds = sub(
+        sub(satellite.x, scale(k, dot(k, satellite.x))),
+        cross(k, satellite.y),
+    );
+    let west = scale(receiver.y, -1.0);
+    let dr = add(
+        sub(receiver.x, scale(k, dot(k, receiver.x))),
+        cross(k, west),
+    );
+    let ds = unit(ds)?;
+    let dr = unit(dr)?;
+    Some(dot(k, cross(ds, dr)).atan2(dot(ds, dr)) / std::f64::consts::TAU)
+}
