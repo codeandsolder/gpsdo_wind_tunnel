@@ -3,8 +3,9 @@
 //! measurement intervals; no sample-rate approximation of the poles.
 use crate::{
     actuator::Actuator,
-    actuator_curve::SwitchingPole,
+    actuator_curve::{DynamicCalibration, SwitchingPole},
     config::{Oscillator, Scenario},
+    dac_calibration::Application,
 };
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
@@ -20,6 +21,7 @@ pub struct PoleOptions {
 #[serde(deny_unknown_fields)]
 pub struct Options {
     pub provenance: String,
+    pub application: Application,
     pub training_end_s: f64,
     /// Explicit candidate analog time constants. Held-out data never
     /// participates in selection.
@@ -198,17 +200,9 @@ fn analog(intervals: &[Interval], initial: f64, tau: f64) -> Vec<f64> {
     intervals
         .iter()
         .map(|i| {
-            let r = i.dt / tau;
-            let decay = -(-r).exp_m1();
-            let response = if r < 1e-4 {
-                r * (0.5 + r * (-1.0 / 6.0 + r * (1.0 / 24.0 - r / 120.0)))
-            } else {
-                1.0 - decay / r
-            };
-            let d = i.target - state;
-            let area = (state + d * response) * i.dt;
-            state += d * decay;
-            area
+            let response = crate::dynamics::first_order(state, i.target, i.dt, tau);
+            state = response.endpoint;
+            response.mean * i.dt
         })
         .collect()
 }
@@ -455,16 +449,27 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         ]})
 }
 
-/// Update analog settling and switching response only, not baseline
+/// Update known dynamic calibration and optionally physical estimate, not baseline
 /// oscillator frequency or drift nuisance.
 ///
 /// # Errors
 /// Invalid resulting scenario.
 pub fn apply(mut cfg: Scenario, report: &Report) -> Result<Scenario, String> {
-    cfg.oscillator.actuator_tau_s = report.actuator_tau_s;
-    cfg.oscillator.actuator_switch_signed_phase_s_per_lsb = report.signed_impulse_s_per_lsb;
-    cfg.oscillator.actuator_switch_phase_s_per_lsb = report.absolute_impulse_s_per_lsb;
-    cfg.oscillator.actuator_switching_poles = report.switching_poles.clone();
+    cfg.oscillator.actuator_dynamic_calibration = DynamicCalibration {
+        tau_s: report.actuator_tau_s,
+        signed_impulse_s_per_lsb: report.signed_impulse_s_per_lsb,
+        absolute_impulse_s_per_lsb: report.absolute_impulse_s_per_lsb,
+        switching_poles: report.switching_poles.clone(),
+    };
+    if matches!(
+        report.options.application,
+        Application::MeasuredTransferAndCalibration
+    ) {
+        cfg.oscillator.actuator_tau_s = report.actuator_tau_s;
+        cfg.oscillator.actuator_switch_signed_phase_s_per_lsb = report.signed_impulse_s_per_lsb;
+        cfg.oscillator.actuator_switch_phase_s_per_lsb = report.absolute_impulse_s_per_lsb;
+        cfg.oscillator.actuator_switching_poles = report.switching_poles.clone();
+    }
     cfg.validate()?;
     Ok(cfg)
 }

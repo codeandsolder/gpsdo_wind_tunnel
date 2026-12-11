@@ -12,6 +12,7 @@ pub mod control;
 pub mod coupling;
 pub mod dac_calibration;
 pub mod dac_transient;
+mod dynamics;
 pub mod elevation;
 pub mod ephemeris;
 pub mod metrics;

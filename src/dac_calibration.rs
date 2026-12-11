@@ -112,6 +112,7 @@ pub struct Report {
     pub max_abs_up_down_difference: Option<f64>,
     pub training_calibration_projection_rms: f64,
     pub heldout_linear_error: Summary,
+    pub heldout_endpoint_affine_error: Summary,
     pub heldout_measured_transfer_error: Summary,
     pub heldout_calibration_error: Summary,
     pub codes: Vec<CodeReport>,
@@ -346,12 +347,14 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         });
     }
     let mut linear_error = Stats::default();
+    let mut affine_error = Stats::default();
     let mut physical_error = Stats::default();
     let mut calibration_error = Stats::default();
     for m in &measurements[cut..] {
         let value = m.fractional_frequency - zero;
         let code = m.code as f64;
         linear_error.add(value - code * o.actuator_step);
+        affine_error.add(value - first.fractional_frequency - slope * (code - first.code as f64));
         physical_error.add(value - physical.value(code, o.actuator_step));
         calibration_error.add(value - calibration.value(code, o.actuator_step));
     }

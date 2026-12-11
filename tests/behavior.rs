@@ -1313,6 +1313,7 @@ fn kalman_discipline_uses_delayed_phase_and_interval_rate() -> Result<(), String
         c.rx.latency_epochs = 3;
         c.oscillator.initial_fractional_frequency = 2e-8;
         c.oscillator.actuator_tau_s = 100.0;
+        c.oscillator.actuator_dynamic_calibration.tau_s = 100.0;
         c.controller.mode = ControlMode::Kalman;
         c.controller.natural_period_s = 3600.0;
         c.controller.kalman_frequency_rw = 0.0;

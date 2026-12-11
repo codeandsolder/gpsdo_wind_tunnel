@@ -110,17 +110,17 @@ impl Actuator {
             .validate(limit, o.actuator_step, false)?;
         o.actuator_calibration
             .validate(limit, o.actuator_step, true)?;
-        if !o.actuator_switch_signed_phase_s_per_lsb.is_finite()
-            || o.actuator_switching_poles.len() > 64
-            || o.actuator_switching_poles.iter().any(|p| {
-                !p.tau_s.is_finite()
-                    || p.tau_s <= 0.0
-                    || !p.signed_area_s_per_lsb.is_finite()
-                    || !p.absolute_area_s_per_lsb.is_finite()
-            })
-        {
-            return Err("invalid actuator switching transient".into());
+        let [lo, hi] = Self::command_bounds(o);
+        if lo >= 0.0 || hi <= 0.0 {
+            return Err("calibrated tuning range must span zero".into());
         }
+        crate::actuator_curve::validate_dynamics(
+            o.actuator_tau_s,
+            o.actuator_switch_signed_phase_s_per_lsb,
+            o.actuator_switch_phase_s_per_lsb,
+            &o.actuator_switching_poles,
+        )?;
+        o.actuator_dynamic_calibration.validate()?;
         o.actuator_modulation.validate(o, duration_s)
     }
 
@@ -169,16 +169,23 @@ impl Actuator {
         }
     }
 
-    /// Known digital commands and nominal analog response, without simulated
-    /// gain error or switching-induced phase perturbations.
+    /// Known digital commands and calibrated dynamics, without access to
+    /// the simulated physical transfer, gain error or actual switching response.
     #[must_use]
     pub(crate) fn nominal(o: &Oscillator, seed: u64) -> Self {
         let mut a = Self::new(o, seed);
         a.gain = 1.0;
-        a.switch_phase = 0.0;
-        a.switch_signed_phase = 0.0;
-        a.transients.clear();
         a.transfer = a.calibration.clone();
+        let known = &o.actuator_dynamic_calibration;
+        a.tau = known.tau_s;
+        a.switch_phase = known.absolute_impulse_s_per_lsb;
+        a.switch_signed_phase = known.signed_impulse_s_per_lsb;
+        a.transients = known
+            .switching_poles
+            .iter()
+            .copied()
+            .map(Transient::new)
+            .collect();
         a
     }
 
@@ -267,19 +274,9 @@ impl Actuator {
     }
 
     fn integrate(&mut self, target: f64, dt: f64) -> f64 {
-        // Exact endpoint and integrated phase of a first-order ZOH response.
-        // Compute 1 - (1-exp(-r))/r without cancellation for small r.
-        let r = dt / self.tau;
-        let decay = -(-r).exp_m1();
-        let mean_response = if r < 1e-4 {
-            r * (0.5 + r * (-1.0 / 6.0 + r * (1.0 / 24.0 - r / 120.0)))
-        } else {
-            1.0 - decay / r
-        };
-        let difference = target - self.endpoint;
-        let mean = self.endpoint + difference * mean_response;
-        self.endpoint += difference * decay;
-        mean * dt
+        let interval = crate::dynamics::first_order(self.endpoint, target, dt, self.tau);
+        self.endpoint = interval.endpoint;
+        interval.mean * dt
     }
 
     /// Advance over [start, start+dt) with a constant requested command.

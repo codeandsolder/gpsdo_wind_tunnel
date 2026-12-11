@@ -386,3 +386,24 @@ fn nonlinear_calibration_command_rails_are_asymmetric_and_controller_respects_th
     );
     Ok(())
 }
+
+#[test]
+fn calibration_outside_command_range_is_rejected_before_control() {
+    use gpsdo_wind_tunnel::actuator_curve::{Curve, Point};
+    let o = Oscillator {
+        actuator_calibration: Curve::Table {
+            points: vec![
+                Point {
+                    code: -10,
+                    fractional_frequency: 1e-8,
+                },
+                Point {
+                    code: 10,
+                    fractional_frequency: 2e-8,
+                },
+            ],
+        },
+        ..dac(Modulation::Nearest)
+    };
+    assert!(Actuator::validate(&o, 100.0).is_err());
+}

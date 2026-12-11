@@ -207,19 +207,17 @@ impl<'a> Couplings<'a> {
                 for (pole, stored) in output.poles.iter().zip(states) {
                     let target = pole.gain * input;
                     let previous = stored.unwrap_or(target);
-                    let decay = -(-dt / pole.tau_s).exp_m1();
-                    let next = previous + decay * (target - previous);
-                    *stored = Some(next);
-                    // Use the interval mean for frequency-like injected effects;
-                    // sampled delay and temperature use the end value.
-                    value += if dt > 0.0
-                        && matches!(
-                            output.target,
-                            Target::OscillatorFrequency | Target::ActuatorFrequency
-                        ) {
-                        target + (previous - target) * pole.tau_s / dt * decay
+                    let interval = crate::dynamics::first_order(previous, target, dt, pole.tau_s);
+                    *stored = Some(interval.endpoint);
+                    // Mean for frequency-like ports, endpoint for sampled
+                    // temperature and delay ports.
+                    value += if matches!(
+                        output.target,
+                        Target::OscillatorFrequency | Target::ActuatorFrequency
+                    ) {
+                        interval.mean
                     } else {
-                        next
+                        interval.endpoint
                     };
                 }
                 effects.add(output.target, value);

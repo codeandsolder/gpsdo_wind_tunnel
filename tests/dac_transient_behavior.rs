@@ -51,6 +51,8 @@ fn identify_settling_and_signed_rectified_switching_from_heldout_phase_steps() -
     }
     let options = Options {
         provenance: "Synthetic controlled phase step response".into(),
+        application:
+            gpsdo_wind_tunnel::dac_calibration::Application::MeasuredTransferAndCalibration,
         training_end_s: 20.0,
         actuator_tau_candidates_s: vec![0.1, 0.15, 0.2, 0.25, 0.3],
         fit_baseline_drift: true,

@@ -93,6 +93,58 @@ pub struct SwitchingPole {
     pub absolute_area_s_per_lsb: f64,
 }
 
+/// Controller-known dynamic tuning model, distinct from physical response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DynamicCalibration {
+    pub tau_s: f64,
+    pub signed_impulse_s_per_lsb: f64,
+    pub absolute_impulse_s_per_lsb: f64,
+    pub switching_poles: Vec<SwitchingPole>,
+}
+impl Default for DynamicCalibration {
+    fn default() -> Self {
+        Self {
+            tau_s: 2.0,
+            signed_impulse_s_per_lsb: 0.0,
+            absolute_impulse_s_per_lsb: 0.0,
+            switching_poles: Vec::new(),
+        }
+    }
+}
+impl DynamicCalibration {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        validate_dynamics(
+            self.tau_s,
+            self.signed_impulse_s_per_lsb,
+            self.absolute_impulse_s_per_lsb,
+            &self.switching_poles,
+        )
+    }
+}
+pub(crate) fn validate_dynamics(
+    tau: f64,
+    signed: f64,
+    absolute: f64,
+    poles: &[SwitchingPole],
+) -> Result<(), String> {
+    if !tau.is_finite()
+        || tau <= 0.0
+        || !signed.is_finite()
+        || !absolute.is_finite()
+        || poles.len() > 64
+        || poles.iter().any(|p| {
+            !p.tau_s.is_finite()
+                || p.tau_s <= 0.0
+                || !p.signed_area_s_per_lsb.is_finite()
+                || !p.absolute_area_s_per_lsb.is_finite()
+        })
+    {
+        return Err("invalid actuator dynamic response".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Transient {
     pole: SwitchingPole,
