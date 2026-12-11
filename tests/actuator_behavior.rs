@@ -146,3 +146,37 @@ fn nonintegral_rails_never_create_fractional_dac_codes_and_bad_cadence_is_reject
     cfg.validate()?;
     Ok(())
 }
+
+#[test]
+fn isolated_probe_resolves_expected_half_code_tone_and_ideal_path_is_quiet() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_probe::{Options, characterize};
+    let mut cfg = Scenario::default();
+    cfg.oscillator = dac(Modulation::ErrorFeedback {
+        update_period_s: 0.1,
+    });
+    cfg.oscillator.actuator_tau_s = 0.1;
+    let options = Options {
+        command: 0.5 * cfg.oscillator.actuator_step,
+        sample_period_s: 0.005,
+        duration_s: 24.0,
+        warmup_s: 4.0,
+        segment_samples: 2048,
+    };
+    let measured = characterize(&cfg, options)?;
+    assert!(measured.report.mean_frequency_error.abs() < 1e-20);
+    assert!((measured.report.code_activity_per_s - 10.0).abs() < 1e-12);
+    let peak = measured
+        .report
+        .strongest_spectral_peaks
+        .first()
+        .ok_or("missing modulation tone")?;
+    assert!((peak.frequency_hz - 5.0).abs() < measured.report.resolution_hz);
+    assert!(measured.report.centered_detrended_phase_rms_s > 0.0);
+    cfg.oscillator.actuator_step = 0.0;
+    cfg.oscillator.actuator_modulation = Modulation::Nearest;
+    let ideal = characterize(&cfg, options)?;
+    assert_eq!(ideal.report.centered_detrended_phase_rms_s, 0.0);
+    assert!(ideal.report.strongest_spectral_peaks.is_empty());
+    assert!(ideal.report.small_angle_ssb_power_dbc.is_none());
+    Ok(())
+}
