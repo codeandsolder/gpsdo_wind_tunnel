@@ -953,3 +953,71 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     }
     Ok(())
 }
+
+#[test]
+fn empirical_replay_respects_measurement_time_cadence_missing_data_and_outages()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::replay::{ReferenceSource, ReplaySample, ReplayTrace};
+    let mut cfg = no_noise();
+    cfg.duration_s = 12.0;
+    cfg.warmup_s = 0.0;
+    cfg.step_s = 0.25;
+    cfg.receiver_period_steps = 4;
+    cfg.controller.mode = ControlMode::FreeRunning;
+    cfg.oscillator.initial_fractional_frequency = 2e-8;
+    cfg.rx.latency_epochs = 2;
+    cfg.outages = vec![Outage {
+        start_s: 5.25,
+        end_s: 5.75,
+    }];
+    let mut samples = vec![ReplaySample::Phase { error_s: 1e-9 }];
+    samples.extend((1..=12).map(|i| {
+        if i == 3 {
+            ReplaySample::Missing
+        } else {
+            ReplaySample::PhaseAndRate {
+                error_s: f64::from(i) * 1e-9,
+                rate_error: 3e-10,
+            }
+        }
+    }));
+    let trace = ReplayTrace {
+        label: "test".into(),
+        reference: "known comparison".into(),
+        epoch_label: "relative".into(),
+        provenance: "synthetic behavioral fixture".into(),
+        period_s: 1.0,
+        start_s: 0.0,
+        phase_sigma_s: 2e-9,
+        rate_sigma: 4e-10,
+        samples,
+    };
+    trace.validate(1.0)?;
+    assert!(trace.at(1.5).is_none());
+    assert!(trace.at(-1.0).is_none());
+    cfg.rx.source = ReferenceSource::Replay { trace };
+    let rows = run(&cfg)?;
+    for r in rows.iter().filter(|r| r.receiver_epoch) {
+        let t = r.time_s - 2.0;
+        let expected_valid = t >= 1.0 && t != 3.0 && t != 6.0;
+        assert_eq!(
+            r.fix_phase_s.is_some(),
+            expected_valid,
+            "measurement at {t}"
+        );
+        if expected_valid {
+            assert!((r.fix_age_s.ok_or("age")? - 2.0).abs() < 1e-12);
+            assert!((r.fix_phase_s.ok_or("phase")? - (t * 2e-8 + t * 1e-9)).abs() < 1e-17);
+            assert!((r.fix_sigma_s.ok_or("sigma")? - 2e-9).abs() < 1e-17);
+            if t == 1.0 || t == 7.0 {
+                assert!(r.fix_frequency.is_none());
+            } else {
+                assert!((r.fix_frequency.ok_or("rate")? - 2.03e-8).abs() < 1e-17);
+            }
+        }
+    }
+    assert!(gpsdo_wind_tunnel::budget::analyze(&cfg, &[1.0], 4096).is_err());
+    cfg.receiver_period_steps = 2;
+    assert!(run(&cfg).is_err(), "replay must not silently resample");
+    Ok(())
+}

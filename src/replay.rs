@@ -1,0 +1,172 @@
+//! Empirical receiver-output error replay. Input residuals are relative to an
+//! explicitly identified external comparison reference, not absolute clock truth.
+//! A rate record describes the interval ending at its phase epoch.
+use crate::config::Scenario;
+use crate::rx::{Fix, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReferenceSource {
+    #[default]
+    Model,
+    Replay {
+        trace: ReplayTrace,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReplaySample {
+    Missing,
+    Phase { error_s: f64 },
+    PhaseAndRate { error_s: f64, rate_error: f64 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayTrace {
+    pub label: String,
+    pub reference: String,
+    pub epoch_label: String,
+    pub provenance: String,
+    pub period_s: f64,
+    /// Scenario time corresponding to the first recorded epoch.
+    pub start_s: f64,
+    /// Receiver covariance priors, not inferred independent sample errors.
+    pub phase_sigma_s: f64,
+    pub rate_sigma: f64,
+    pub samples: Vec<ReplaySample>,
+}
+
+impl ReplayTrace {
+    /// Validate data and require exact replay cadence. No interpolation or
+    /// silent resampling of gaps, code offsets or carrier increments.
+    ///
+    /// # Errors
+    /// Invalid metadata, cadence, nonfinite values or absent usable epochs.
+    pub fn validate(&self, period_s: f64) -> Result<(), String> {
+        if self.label.trim().is_empty()
+            || self.reference.trim().is_empty()
+            || self.epoch_label.trim().is_empty()
+            || self.provenance.trim().is_empty()
+            || !self.period_s.is_finite()
+            || self.period_s <= 0.0
+            || !period_s.is_finite()
+            || (self.period_s / period_s - 1.0).abs() > 1e-10
+            || !self.start_s.is_finite()
+            || ((self.start_s / period_s).round() - self.start_s / period_s).abs() > 1e-8
+            || !self.phase_sigma_s.is_finite()
+            || self.phase_sigma_s <= 0.0
+            || !self.rate_sigma.is_finite()
+            || self.rate_sigma < 0.0
+            || !(2..=10_000_001).contains(&self.samples.len())
+        {
+            return Err("invalid empirical replay metadata or cadence".into());
+        }
+        let mut valid = false;
+        for (i, s) in self.samples.iter().enumerate() {
+            match *s {
+                ReplaySample::Missing => {}
+                ReplaySample::Phase { error_s } if error_s.is_finite() => valid = true,
+                ReplaySample::PhaseAndRate {
+                    error_s,
+                    rate_error,
+                } if i > 0
+                    && error_s.is_finite()
+                    && rate_error.is_finite()
+                    && self.rate_sigma > 0.0 =>
+                {
+                    valid = true
+                }
+                _ => return Err(format!("invalid empirical replay sample {i}")),
+            }
+        }
+        if !valid {
+            return Err("empirical replay has no valid phase samples".into());
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn at(&self, time_s: f64) -> Option<ReplaySample> {
+        let index = (time_s - self.start_s) / self.period_s;
+        let rounded = index.round();
+        if !index.is_finite()
+            || rounded < 0.0
+            || (index - rounded).abs() > 1e-7
+            || rounded >= self.samples.len() as f64
+        {
+            return None;
+        }
+        self.samples.get(rounded as usize).copied()
+    }
+}
+
+pub struct ReplayReceiver<'a> {
+    cfg: &'a Scenario,
+    trace: &'a ReplayTrace,
+    front_end: ReceiverFrontEnd,
+    previous: Option<(f64, f64)>,
+    queue: VecDeque<Option<Fix>>,
+}
+
+impl<'a> ReplayReceiver<'a> {
+    #[must_use]
+    pub fn new(cfg: &'a Scenario, trace: &'a ReplayTrace) -> Self {
+        Self {
+            cfg,
+            trace,
+            front_end: ReceiverFrontEnd::new(&cfg.rx),
+            previous: None,
+            queue: VecDeque::new(),
+        }
+    }
+    fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
+        let delay = self.front_end.delay(self.cfg, epoch);
+        let phase = epoch.phase_s + delay;
+        if epoch.outage {
+            self.previous = None;
+            return None;
+        }
+        let previous = self.previous.replace((epoch.time_s, phase));
+        let (error_s, rate_error) = match self.trace.at(epoch.time_s)? {
+            ReplaySample::Missing => return None,
+            ReplaySample::Phase { error_s } => (error_s, None),
+            ReplaySample::PhaseAndRate {
+                error_s,
+                rate_error,
+            } => (error_s, Some(rate_error)),
+        };
+        // Rate is the exact virtual clock phase increment over the receiver
+        // interval, not the last (possibly much shorter) plant frequency step.
+        let frequency = rate_error.zip(previous).and_then(|(error, (time, last))| {
+            ((epoch.time_s - time - epoch.dt).abs() < epoch.dt * 1e-7)
+                .then_some((phase - last) / epoch.dt + error)
+        });
+        let (delay_phase_var, delay_rate_var) = self.front_end.variance(&self.cfg.rx, epoch.dt);
+        Some(Fix {
+            time_s: epoch.time_s,
+            phase_s: self.front_end.timestamp(self.cfg, epoch, phase + error_s),
+            frequency,
+            phase_sigma_s: (self.trace.phase_sigma_s.powi(2) + delay_phase_var).sqrt(),
+            frequency_sigma: frequency
+                .map(|_| (self.trace.rate_sigma.powi(2) + delay_rate_var).sqrt()),
+            // Aggregated empirical traces need not identify individual satellites.
+            satellites: 0,
+            position_delta_m: [0.0; 3],
+        })
+    }
+}
+impl TimingReceiver for ReplayReceiver<'_> {
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
+        let fix = self.measure(epoch);
+        self.queue.push_back(fix);
+        if self.queue.len() > self.cfg.rx.latency_epochs as usize {
+            self.queue.pop_front().flatten()
+        } else {
+            None
+        }
+    }
+}

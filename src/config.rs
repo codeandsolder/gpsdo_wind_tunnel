@@ -186,6 +186,7 @@ impl Default for Signal {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Receiver {
+    pub source: crate::replay::ReferenceSource,
     pub stages: Vec<RfStage>,
     /// One signal uses single-frequency timing. Two or more select a
     /// first-order ionosphere-free combination of simultaneously locked bands.
@@ -212,6 +213,7 @@ pub struct Receiver {
 impl Default for Receiver {
     fn default() -> Self {
         Self {
+            source: crate::replay::ReferenceSource::Model,
             stages: vec![
                 RfStage {
                     name: "antenna_lna".into(),
@@ -418,6 +420,16 @@ impl Scenario {
         s.recorded.validate()?;
         crate::coupling::validate(&self.couplings)?;
         let r = &self.rx;
+        if let crate::replay::ReferenceSource::Replay { trace } = &r.source {
+            trace.validate(self.step_s * f64::from(self.receiver_period_steps))?;
+            if trace.start_s > self.duration_s
+                || trace.start_s + trace.period_s * ((trace.samples.len() - 1) as f64)
+                    < self.step_s * f64::from(self.receiver_period_steps)
+            {
+                return Err("empirical replay does not overlap receiver epochs".into());
+            }
+        }
+
         let o = &self.oscillator;
         let t = &self.thermal;
         let c = &self.controller;

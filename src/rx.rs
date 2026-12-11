@@ -233,6 +233,55 @@ pub trait TimingReceiver {
     fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix>;
 }
 
+/// Shared physical timing path, applied before phase quantization and
+/// timestamp jitter. Replay inputs are already corrected for their original
+/// receiver, so these parameters represent *additional* simulated effects.
+pub(crate) struct ReceiverFrontEnd {
+    states: Vec<Ou>,
+}
+impl ReceiverFrontEnd {
+    pub(crate) fn new(rx: &Receiver) -> Self {
+        Self {
+            states: vec![Ou::default(); rx.stages.len()],
+        }
+    }
+    pub(crate) fn delay(&mut self, cfg: &Scenario, epoch: ReceiverEpoch) -> f64 {
+        let mut delay = epoch.extra_delay_s - cfg.rx.calibrated_delay_s;
+        for (i, (state, stage)) in self.states.iter_mut().zip(&cfg.rx.stages).enumerate() {
+            delay += stage.delay_s
+                + stage.delay_tempco_s_per_k * (epoch.temperature_c - cfg.thermal.ambient_c)
+                + state.advance(
+                    stage.delay_noise_s,
+                    stage.delay_correlation_s,
+                    epoch.dt,
+                    normal(cfg.seed, 4, i as u64, epoch.sample),
+                );
+        }
+        delay
+    }
+    pub(crate) fn timestamp(&self, cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
+        quantize(
+            phase + cfg.rx.timestamp_jitter_s * normal(cfg.seed, 18, 0, epoch.sample),
+            cfg.rx.timestamp_resolution_s,
+        )
+    }
+    pub(crate) fn variance(&self, rx: &Receiver, dt: f64) -> (f64, f64) {
+        let phase = rx.timestamp_jitter_s.powi(2)
+            + rx.timestamp_resolution_s.powi(2) / 12.0
+            + rx.stages
+                .iter()
+                .map(|s| s.delay_noise_s.powi(2))
+                .sum::<f64>();
+        let rate = 2.0
+            * rx.stages
+                .iter()
+                .map(|s| s.delay_noise_s.powi(2) * -(-dt / s.delay_correlation_s).exp_m1())
+                .sum::<f64>()
+            / dt.powi(2);
+        (phase, rate)
+    }
+}
+
 pub struct GnssReceiver<'a> {
     cfg: &'a Scenario,
     channels: Vec<Channel>,
@@ -243,7 +292,7 @@ pub struct GnssReceiver<'a> {
     iono: Ou,
     tropo: Ou,
     common_clock: Ou,
-    rf_delay: Vec<Ou>,
+    front_end: ReceiverFrontEnd,
     observations: Vec<Observation>,
     queue: VecDeque<Option<Fix>>,
 }
@@ -268,7 +317,7 @@ impl<'a> GnssReceiver<'a> {
             iono: Ou::default(),
             tropo: Ou::default(),
             common_clock: Ou::default(),
-            rf_delay: vec![Ou::default(); cfg.rx.stages.len()],
+            front_end: ReceiverFrontEnd::new(&cfg.rx),
             observations: Vec::with_capacity(count),
             queue: VecDeque::new(),
         }
@@ -282,12 +331,11 @@ impl<'a> GnssReceiver<'a> {
         let ReceiverEpoch {
             phase_s,
             fractional_frequency,
-            temperature_c,
-            extra_delay_s,
             sample,
             time_s,
             dt,
             outage,
+            ..
         } = epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
@@ -311,17 +359,7 @@ impl<'a> GnssReceiver<'a> {
             dt,
             z(3, 0),
         );
-        let mut delay = extra_delay_s - r.calibrated_delay_s;
-        for (i, (state, stage)) in self.rf_delay.iter_mut().zip(&r.stages).enumerate() {
-            delay += stage.delay_s
-                + stage.delay_tempco_s_per_k * (temperature_c - self.cfg.thermal.ambient_c)
-                + state.advance(
-                    stage.delay_noise_s,
-                    stage.delay_correlation_s,
-                    dt,
-                    z(4, i as u64),
-                );
-        }
+        let delay = self.front_end.delay(self.cfg, epoch);
         self.observations.clear();
         for (i, ch) in self.channels.iter_mut().enumerate() {
             let id = i as u32;
@@ -535,33 +573,18 @@ impl<'a> GnssReceiver<'a> {
         } else {
             None
         };
-        let common_phase_var = s.common_clock_sigma_s.powi(2)
-            + r.stages
-                .iter()
-                .map(|stage| stage.delay_noise_s.powi(2))
-                .sum::<f64>();
-        let common_rate_var = 2.0
-            * (s.common_clock_sigma_s.powi(2) * -(-dt / s.common_clock_correlation_s).exp_m1()
-                + r.stages
-                    .iter()
-                    .map(|stage| {
-                        stage.delay_noise_s.powi(2) * -(-dt / stage.delay_correlation_s).exp_m1()
-                    })
-                    .sum::<f64>())
-            / dt.powi(2);
-        let phase = quantize(
-            solution[0] / C + r.timestamp_jitter_s * z(18, 0),
-            r.timestamp_resolution_s,
-        );
+        let (phase_var, rate_var) = self.front_end.variance(r, dt);
+        let common_phase_var = s.common_clock_sigma_s.powi(2) + phase_var;
+        let common_rate_var =
+            2.0 * s.common_clock_sigma_s.powi(2) * -(-dt / s.common_clock_correlation_s).exp_m1()
+                / dt.powi(2)
+                + rate_var;
+        let phase = self.front_end.timestamp(self.cfg, epoch, solution[0] / C);
         Some(Fix {
             time_s,
             phase_s: phase,
             frequency: frequency.map(|(v, _)| v[0] / C),
-            phase_sigma_s: (var / C.powi(2)
-                + r.timestamp_jitter_s.powi(2)
-                + r.timestamp_resolution_s.powi(2) / 12.0
-                + common_phase_var)
-                .sqrt(),
+            phase_sigma_s: (var / C.powi(2) + common_phase_var).sqrt(),
             frequency_sigma: frequency.map(|(_, v)| (v / C.powi(2) + common_rate_var).sqrt()),
             satellites: self.observations.len(),
             position_delta_m: [solution[1], solution[2], solution[3]],

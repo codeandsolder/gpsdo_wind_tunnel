@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -70,6 +70,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         [cmd] if cmd == "default-study" => {
             println!("{}", serde_json::to_string_pretty(&Study::default())?)
+        }
+        [cmd, trace, out] if cmd == "import-replay" => {
+            let trace: gpsdo_wind_tunnel::replay::ReplayTrace = read(trace)?;
+            trace.validate(trace.period_s)?;
+            let mut cfg = Scenario::default();
+            cfg.step_s = trace.period_s.min(1.0);
+            let steps = (trace.period_s / cfg.step_s).round();
+            cfg.step_s = trace.period_s / steps;
+            cfg.receiver_period_steps = steps as u32;
+            cfg.duration_s = trace.start_s + trace.period_s * (trace.samples.len() - 1) as f64;
+            cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
+            cfg.rx.stages.clear();
+            cfg.rx.calibrated_delay_s = 0.0;
+            cfg.rx.timestamp_resolution_s = 0.0;
+            cfg.rx.timestamp_jitter_s = 0.0;
+            cfg.rx.source = gpsdo_wind_tunnel::replay::ReferenceSource::Replay { trace };
+            cfg.validate()?;
+            write_json(Path::new(out), &cfg)?;
         }
         [cmd, truth, out, args @ ..] if cmd == "import-products" => import_files(truth, out, args)?,
         [cmd, truth, out] if cmd == "import-sp3" => {

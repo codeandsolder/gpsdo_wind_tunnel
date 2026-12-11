@@ -79,14 +79,26 @@ impl Sample {
 pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
     cfg.validate()?;
     let mut plant = Plant::new(cfg);
-    let mut rx = GnssReceiver::new(cfg);
     let mut discipline = Loop::new(
         &cfg.controller,
         cfg.oscillator.actuator_range,
         cfg.oscillator.actuator_tau_s,
         cfg.step_s * f64::from(cfg.receiver_period_steps),
     );
-    simulate(cfg, &mut plant, &mut rx, &mut discipline)
+    match &cfg.rx.source {
+        crate::replay::ReferenceSource::Model => simulate(
+            cfg,
+            &mut plant,
+            &mut GnssReceiver::new(cfg),
+            &mut discipline,
+        ),
+        crate::replay::ReferenceSource::Replay { trace } => simulate(
+            cfg,
+            &mut plant,
+            &mut crate::replay::ReplayReceiver::new(cfg, trace),
+            &mut discipline,
+        ),
+    }
 }
 
 /// Compose arbitrary plant, receiver and discipline implementations with a common clock.

@@ -162,6 +162,9 @@ pub(crate) struct ClockTransfers {
 }
 
 fn tracking(cfg: &Scenario, period: f64, z: Complex) -> Complex {
+    if matches!(cfg.rx.source, crate::replay::ReferenceSource::Replay { .. }) {
+        return Complex::real(1.0);
+    }
     // At a valid steady epoch the DLL/PLL states incorporate the current
     // input, so their ZOH transfer has a numerator z, not a sample delay.
     let sampled_pole = |bandwidth: f64| {

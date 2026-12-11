@@ -9,6 +9,7 @@ pub mod metrics;
 pub mod noise;
 pub mod orbit;
 pub mod plant;
+pub mod replay;
 pub mod response;
 pub mod rx;
 pub mod signal;

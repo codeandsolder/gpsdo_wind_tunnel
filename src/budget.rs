@@ -170,6 +170,9 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
 /// resolution or excessive alias/integration workload.
 pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudget, String> {
     cfg.validate()?;
+    if matches!(cfg.rx.source, crate::replay::ReferenceSource::Replay { .. }) {
+        return Err("empirical reference replay is not a stationary analytic noise model; use spectrum and paired simulations".into());
+    }
     if matches!(cfg.controller.mode, ControlMode::Kalman) {
         return Err(
             "analytic budget requires PI or free-running controller; use trace spectra for Kalman"
