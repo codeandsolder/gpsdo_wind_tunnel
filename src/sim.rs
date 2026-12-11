@@ -19,6 +19,8 @@ pub struct Sample {
     pub fractional_frequency: f64,
     pub free_frequency: f64,
     pub applied_frequency: f64,
+    pub actuator_code_activity: f64,
+    pub actuator_switching_phase_s: f64,
     pub command: f64,
     pub ambient_c: f64,
     pub oven_c: f64,
@@ -60,6 +62,8 @@ impl Sample {
                 },
             free_frequency: p.free_frequency,
             applied_frequency: p.applied_frequency,
+            actuator_code_activity: p.actuator_code_activity,
+            actuator_switching_phase_s: p.actuator_switching_phase_s,
             command,
             ambient_c: p.ambient_c,
             oven_c: p.oven_c,
@@ -79,13 +83,7 @@ impl Sample {
 pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
     cfg.validate()?;
     let mut plant = Plant::new(cfg);
-    let mut discipline = Loop::new(
-        &cfg.controller,
-        cfg.oscillator.actuator_range,
-        cfg.oscillator.actuator_tau_s,
-        cfg.step_s * f64::from(cfg.receiver_period_steps),
-        cfg.rx.latency_epochs,
-    );
+    let mut discipline = Loop::new(cfg);
     match &cfg.rx.source {
         crate::replay::ReferenceSource::Model => simulate(
             cfg,

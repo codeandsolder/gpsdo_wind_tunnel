@@ -1,6 +1,6 @@
 //! Disciplined oscillator controller implementations. Only receiver observations
 //! and the controller's own command enter the estimator; simulated truth is private.
-use crate::config::{ControlMode, Controller};
+use crate::config::{ControlMode, Controller, Scenario};
 use crate::rx::Fix;
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -18,22 +18,19 @@ pub struct Loop<'a> {
     x: [f64; 2],
     p: [[f64; 2]; 2],
     /// Nominal actuator model; uses the commanded value, never truth.
-    actuator_tau_s: f64,
     receiver_period_s: f64,
-    actuator: f64,
+    actuator: crate::actuator::Actuator,
     actuator_phase: f64,
     actuator_history: VecDeque<(f64, f64)>,
     history_limit: usize,
     filter_time_s: f64,
 }
 impl<'a> Loop<'a> {
-    pub fn new(
-        cfg: &'a Controller,
-        limit: f64,
-        actuator_tau_s: f64,
-        receiver_period_s: f64,
-        latency_epochs: u32,
-    ) -> Self {
+    pub fn new(scenario: &'a Scenario) -> Self {
+        let cfg = &scenario.controller;
+        let limit = scenario.oscillator.actuator_range;
+        let receiver_period_s = scenario.step_s * f64::from(scenario.receiver_period_steps);
+        let latency_epochs = scenario.rx.latency_epochs;
         Self {
             cfg,
             limit,
@@ -45,9 +42,8 @@ impl<'a> Loop<'a> {
                 [cfg.kalman_initial_phase_sigma_s.powi(2), 0.0],
                 [0.0, cfg.kalman_initial_frequency_sigma.powi(2)],
             ],
-            actuator_tau_s,
             receiver_period_s,
-            actuator: 0.0,
+            actuator: crate::actuator::Actuator::nominal(&scenario.oscillator, scenario.seed),
             actuator_phase: 0.0,
             actuator_history: VecDeque::from([(0.0, 0.0)]),
             history_limit: latency_epochs as usize + 2,
@@ -182,11 +178,8 @@ impl Discipline for Loop<'_> {
             return 0.0;
         }
         if matches!(self.cfg.mode, ControlMode::Kalman) {
-            let decay = -(-dt / self.actuator_tau_s).exp_m1();
-            let applied =
-                self.command + (self.actuator - self.command) * self.actuator_tau_s / dt * decay;
-            self.actuator += decay * (self.command - self.actuator);
-            self.actuator_phase += dt * applied;
+            let applied = self.actuator.advance(self.command, time_s - dt, dt);
+            self.actuator_phase += dt * applied.mean;
             let epoch = (time_s / self.receiver_period_s).round();
             if (time_s - epoch * self.receiver_period_s).abs() <= 1e-7 * self.receiver_period_s {
                 self.actuator_history

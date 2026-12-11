@@ -343,6 +343,10 @@ fn flatten(m: &Metrics) -> Vec<(String, f64)> {
         ("unavailability".into(), 1.0 - m.fix_availability),
         ("max_holdover_s".into(), m.max_holdover_s),
         ("saturation_fraction".into(), m.saturation_fraction),
+        (
+            "actuator_code_activity_per_s".into(),
+            m.actuator_code_activity_per_s,
+        ),
     ];
     for s in &m.stability {
         values.push((format!("adev@{}s", s.tau_s), s.overlapping_adev));

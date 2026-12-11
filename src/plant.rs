@@ -10,6 +10,8 @@ pub struct PlantSample {
     pub fractional_frequency: f64,
     pub free_frequency: f64,
     pub applied_frequency: f64,
+    pub actuator_code_activity: f64,
+    pub actuator_switching_phase_s: f64,
     pub ambient_c: f64,
     pub oven_c: f64,
     pub crystal_c: f64,
@@ -37,7 +39,7 @@ pub struct Plant<'a> {
     flicker: Vec<IntegratedOu>,
     rw: f64,
     heater_integral: f64,
-    actuator: f64,
+    actuator: crate::actuator::Actuator,
 }
 impl<'a> Plant<'a> {
     pub fn new(cfg: &'a Scenario) -> Self {
@@ -52,6 +54,8 @@ impl<'a> Plant<'a> {
                 fractional_frequency: o.initial_fractional_frequency,
                 free_frequency: o.initial_fractional_frequency,
                 applied_frequency: 0.0,
+                actuator_code_activity: 0.0,
+                actuator_switching_phase_s: 0.0,
                 ambient_c: t.ambient_c,
                 oven_c: t.initial_oven_c,
                 crystal_c: t.initial_oven_c,
@@ -63,7 +67,7 @@ impl<'a> Plant<'a> {
             flicker: vec![IntegratedOu::default(); o.flicker_tau_s.len()],
             rw: 0.0,
             heater_integral: initial_heater,
-            actuator: 0.0,
+            actuator: crate::actuator::Actuator::new(o, cfg.seed),
         }
     }
 }
@@ -161,25 +165,17 @@ impl ClockPlant for Plant<'_> {
             + o.cubic_tempco_per_k3 * temp.powi(3)
             + o.supply_tempco_per_v * (supply.mean + effects.supply_v)
             + effects.oscillator_frequency;
-        let target_command = o.actuator_gain
-            * quantize(
-                command.clamp(-o.actuator_range, o.actuator_range),
-                o.actuator_step,
-            )
-            .clamp(-o.actuator_range, o.actuator_range);
-        let actuator0 = self.actuator;
-        let decay = -(-dt / o.actuator_tau_s).exp_m1();
-        self.actuator += decay * (target_command - self.actuator);
-        let applied = target_command
-            + (actuator0 - target_command) * o.actuator_tau_s / dt * decay
-            + o.actuator_noise / dt.sqrt() * z(106, 0)
-            + effects.actuator_frequency;
+        let actuation = self.actuator.advance(command, time_s, dt);
+        let applied =
+            actuation.mean + o.actuator_noise / dt.sqrt() * z(106, 0) + effects.actuator_frequency;
         let frequency = free + applied;
         self.state = PlantSample {
             phase_s: self.state.phase_s + frequency * dt,
             fractional_frequency: frequency,
             free_frequency: free,
             applied_frequency: applied,
+            actuator_code_activity: actuation.code_activity,
+            actuator_switching_phase_s: actuation.switching_phase_s,
             ambient_c: ambient,
             oven_c: oven,
             crystal_c: crystal,

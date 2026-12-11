@@ -25,13 +25,13 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     let mut w = BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         w,
-        "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage,core_phase_s,core_fractional_frequency,output_delay_s,receiver_delay_s,supply_v"
+        "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage,core_phase_s,core_fractional_frequency,output_delay_s,receiver_delay_s,supply_v,actuator_code_activity,actuator_switching_phase_s"
     )?;
     let opt = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
     for r in rows {
         writeln!(
             w,
-            "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e}",
+            "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e}",
             r.time_s,
             r.phase_s,
             r.fractional_frequency,
@@ -53,7 +53,9 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
             r.core_fractional_frequency,
             r.output_delay_s,
             r.receiver_delay_s,
-            r.supply_v
+            r.supply_v,
+            r.actuator_code_activity,
+            r.actuator_switching_phase_s
         )?;
     }
     w.flush()?;

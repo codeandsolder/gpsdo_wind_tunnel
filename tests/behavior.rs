@@ -1357,3 +1357,55 @@ fn kalman_discipline_uses_delayed_phase_and_interval_rate() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn fractional_tuning_reduces_coarse_reference_limit_cycle() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        actuator::Modulation,
+        replay::{ReferenceSource, ReplaySample, ReplayTrace},
+    };
+    let mut c = no_noise();
+    c.duration_s = 43_200.0;
+    c.warmup_s = 21_600.0;
+    c.receiver_period_steps = 300;
+    c.controller.natural_period_s = 6000.0;
+    c.oscillator.initial_fractional_frequency = 1.03e-8;
+    c.oscillator.actuator_step = 2.4e-10;
+    c.rx.source = ReferenceSource::Replay {
+        trace: ReplayTrace {
+            label: "ideal sparse reference".into(),
+            reference: "ideal".into(),
+            epoch_label: "relative".into(),
+            provenance: "synthetic closed-loop behavioral fixture".into(),
+            period_s: 300.0,
+            start_s: 0.0,
+            phase_sigma_s: 1e-12,
+            rate_sigma: 0.0,
+            samples: vec![ReplaySample::Phase { error_s: 0.0 }; 145],
+        },
+    };
+    let measure = |c: &Scenario| -> Result<_, String> {
+        let rows = run(c)?;
+        summarize(
+            &rows,
+            c.step_s,
+            c.warmup_s,
+            &[300.0],
+            c.oscillator.actuator_range,
+            c.thermal.setpoint_c,
+        )
+    };
+    let nearest = measure(&c)?;
+    c.oscillator.actuator_modulation = Modulation::ErrorFeedback {
+        update_period_s: 0.1,
+    };
+    let fractional = measure(&c)?;
+    assert!(
+        fractional.phase_rms_s < nearest.phase_rms_s * 0.1,
+        "nearest {}, fractional {}",
+        nearest.phase_rms_s,
+        fractional.phase_rms_s
+    );
+    assert!(fractional.actuator_code_activity_per_s > 0.0);
+    Ok(())
+}

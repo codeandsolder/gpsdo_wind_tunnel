@@ -86,6 +86,8 @@ pub struct Metrics {
     pub fix_availability: f64,
     pub max_holdover_s: f64,
     pub saturation_fraction: f64,
+    pub actuator_code_activity_per_s: f64,
+    pub actuator_switching_phase_rate: f64,
     pub stability: Vec<Stability>,
 }
 pub fn summarize(
@@ -164,6 +166,16 @@ pub fn summarize(
         },
         max_holdover_s: max_hold,
         saturation_fraction: rows.iter().filter(|r| r.command.abs() >= limit).count() as f64 / n,
+        actuator_code_activity_per_s: frequency_rows
+            .iter()
+            .map(|r| r.actuator_code_activity)
+            .sum::<f64>()
+            / (nf * dt),
+        actuator_switching_phase_rate: frequency_rows
+            .iter()
+            .map(|r| r.actuator_switching_phase_s)
+            .sum::<f64>()
+            / (nf * dt),
         stability: out,
     })
 }
