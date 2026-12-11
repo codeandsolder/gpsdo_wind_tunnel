@@ -1,0 +1,88 @@
+use gpsdo_wind_tunnel::{
+    config::Scenario,
+    dac_transient::{Measurement, Options, PoleOptions, apply, fit},
+};
+
+#[test]
+fn identify_settling_and_signed_rectified_switching_from_heldout_phase_steps() -> Result<(), String>
+{
+    let mut cfg = Scenario::default();
+    cfg.oscillator.actuator_range = 10e-9;
+    cfg.oscillator.actuator_step = 1e-9;
+    let tau = 0.2_f64;
+    let pole_tau = 0.045_f64;
+    let signed = 2e-12;
+    let absolute = -3e-13;
+    let pole_signed = 1.3e-11;
+    let pole_absolute = 5e-12;
+    let dt = 0.01;
+    let baseline = 7e-9;
+    let drift = 2e-13;
+    let mut samples = Vec::new();
+    let mut x = 0.0;
+    let mut phase = 0.0;
+    let mut previous = 0;
+    let mut tail = 0.0;
+    let codes = [0, 3, -2, 7, -5, 0, 1, -1, 4, 0];
+    for i in 0..3001 {
+        let t = f64::from(i) * dt;
+        let code = codes[((i / 13 + i / 79) % 10) as usize];
+        samples.push(Measurement {
+            time_s: t,
+            code,
+            phase_s: phase,
+        });
+        let change = (code - previous) as f64;
+        let target = code as f64 * 1e-9;
+        let e = (-dt / tau).exp();
+        let decay = (-dt / pole_tau).exp();
+        tail += pole_signed * change + pole_absolute * change.abs();
+        // Closed-form integral of a step and the exponential tail.
+        phase += target * dt
+            + (x - target) * tau * (1.0 - e)
+            + tail * (1.0 - decay)
+            + signed * change
+            + absolute * change.abs()
+            + baseline * dt
+            + drift * dt * (t + dt * 0.5);
+        x = target + (x - target) * e;
+        tail *= decay;
+        previous = code;
+    }
+    let options = Options {
+        provenance: "Synthetic controlled phase step response".into(),
+        training_end_s: 20.0,
+        actuator_tau_candidates_s: vec![0.1, 0.15, 0.2, 0.25, 0.3],
+        fit_baseline_drift: true,
+        fit_signed_impulse: true,
+        fit_absolute_impulse: true,
+        switching_poles: vec![PoleOptions {
+            tau_s: pole_tau,
+            signed: true,
+            absolute: true,
+        }],
+    };
+    let report = fit(&cfg.oscillator, options.clone(), &samples)?;
+    assert_eq!(report.actuator_tau_s, tau);
+    assert!((report.signed_impulse_s_per_lsb - signed).abs() < 1e-21);
+    assert!((report.absolute_impulse_s_per_lsb - absolute).abs() < 1e-21);
+    assert!((report.switching_poles[0].signed_area_s_per_lsb - pole_signed).abs() < 1e-21);
+    assert!((report.switching_poles[0].absolute_area_s_per_lsb - pole_absolute).abs() < 1e-21);
+    assert!((report.baseline_drift_per_s - drift).abs() < 1e-21);
+    assert!(report.heldout.phase_increment_rms_s < 1e-22);
+    assert!(report.heldout.accumulated_phase_rms_s < 1e-20);
+    let new = apply(cfg.clone(), &report)?;
+    assert_eq!(
+        new.oscillator.initial_fractional_frequency,
+        cfg.oscillator.initial_fractional_frequency
+    );
+    assert_eq!(new.oscillator.aging_per_s, cfg.oscillator.aging_per_s);
+    // A one-direction staircase cannot distinguish signed from rectified
+    // impulse response, and must not yield arbitrary coefficients.
+    let mut bad = samples;
+    for (i, m) in bad.iter_mut().enumerate() {
+        m.code = (i / 300) as i64;
+    }
+    assert!(fit(&cfg.oscillator, options, &bad).is_err());
+    Ok(())
+}
