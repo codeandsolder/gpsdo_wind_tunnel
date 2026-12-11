@@ -1,0 +1,1095 @@
+{
+  "options": {
+    "station": "WROC00POL",
+    "antenna_type": "LEIAR25.R4      LEIT",
+    "signals": [
+      "1C",
+      "2W"
+    ],
+    "clock_reference": [
+      "C1W",
+      "C2W"
+    ],
+    "period_s": 30.0,
+    "training_end_s": 21600.0,
+    "elevation_mask_deg": 15.0,
+    "min_cn0_dbhz": 30.0,
+    "min_satellites": 4,
+    "pressure_hpa": null,
+    "zenith_wet_m": 0.1,
+    "zenith_wet_sigma_m": 0.05,
+    "carrier_outlier_m": 0.1,
+    "provenance": "WROC GPS day 2026-332; CODE final SP3 and 5 s CLK, CODE rapid daily OSBs (same declared GPS C1W/C2W convention but not the same solution), IGS20_2444 ANTEX. Published WROC receiver clocks are same-product comparison, not independent UTC."
+  },
+  "epoch_label": "2026 11 28  0  0  0.00000000 GPS / IGc20",
+  "station_ecef_m": [
+    3835750.923,
+    1177250.306,
+    4941605.437
+  ],
+  "pressure_hpa": 991.7181526830105,
+  "documents": 1,
+  "epochs": 2880,
+  "code_fixes": 2879,
+  "carrier_rate_fixes": 2878,
+  "selected_observations": 21664,
+  "missing_geometry": 11,
+  "missing_bias": 0,
+  "missing_antenna": 0,
+  "carrier_outliers": 0,
+  "comparison": [
+    {
+      "name": "raw",
+      "training_reference_error_s": {
+        "count": 71,
+        "mean": -5.8722633196609995e-9,
+        "rms": 5.896792609874039e-9,
+        "centered_rms": 5.372956247998488e-10
+      },
+      "heldout_reference_error_s": {
+        "count": 216,
+        "mean": -4.510445062345774e-9,
+        "rms": 4.5938799782202595e-9,
+        "centered_rms": 8.715610098286884e-10
+      },
+      "heldout_after_training_offset_s": {
+        "count": 216,
+        "mean": 1.3618182573152237e-9,
+        "rms": 1.6168387550435193e-9,
+        "centered_rms": 8.715610098286891e-10
+      }
+    },
+    {
+      "name": "code_bias",
+      "training_reference_error_s": {
+        "count": 71,
+        "mean": -5.874188565667662e-9,
+        "rms": 5.885658779257763e-9,
+        "centered_rms": 3.6727096377645095e-10
+      },
+      "heldout_reference_error_s": {
+        "count": 216,
+        "mean": -4.6181939529222556e-9,
+        "rms": 4.680070950728123e-9,
+        "centered_rms": 7.585174467614785e-10
+      },
+      "heldout_after_training_offset_s": {
+        "count": 216,
+        "mean": 1.2559946127454069e-9,
+        "rms": 1.467266568925714e-9,
+        "centered_rms": 7.585174467614783e-10
+      }
+    },
+    {
+      "name": "antenna_and_bias",
+      "training_reference_error_s": {
+        "count": 71,
+        "mean": -9.415475172218637e-10,
+        "rms": 9.922193277278786e-10,
+        "centered_rms": 3.1302949881777517e-10
+      },
+      "heldout_reference_error_s": {
+        "count": 216,
+        "mean": 1.3898024990656465e-10,
+        "rms": 5.280668770573726e-10,
+        "centered_rms": 5.094498177259808e-10
+      },
+      "heldout_after_training_offset_s": {
+        "count": 216,
+        "mean": 1.0805277671284282e-9,
+        "rms": 1.1946042743589118e-9,
+        "centered_rms": 5.094498177259809e-10
+      }
+    },
+    {
+      "name": "learned_weights",
+      "training_reference_error_s": {
+        "count": 71,
+        "mean": -8.630609130896032e-10,
+        "rms": 9.121866042050436e-10,
+        "centered_rms": 2.9531383507731095e-10
+      },
+      "heldout_reference_error_s": {
+        "count": 216,
+        "mean": 8.230972558003003e-11,
+        "rms": 4.911326825843509e-10,
+        "centered_rms": 4.841863494331918e-10
+      },
+      "heldout_after_training_offset_s": {
+        "count": 216,
+        "mean": 9.453706386696332e-10,
+        "rms": 1.0621497377658534e-9,
+        "centered_rms": 4.841863494331918e-10
+      }
+    },
+    {
+      "name": "learned_weights_wet_prior",
+      "training_reference_error_s": {
+        "count": 71,
+        "mean": -9.029657095911854e-10,
+        "rms": 9.50157404510205e-10,
+        "centered_rms": 2.9572287812757483e-10
+      },
+      "heldout_reference_error_s": {
+        "count": 216,
+        "mean": 8.973079864012795e-11,
+        "rms": 5.01922631565479e-10,
+        "centered_rms": 4.938367259054559e-10
+      },
+      "heldout_after_training_offset_s": {
+        "count": 216,
+        "mean": 9.92696508231314e-10,
+        "rms": 1.1087475227966299e-9,
+        "centered_rms": 4.938367259054558e-10
+      }
+    }
+  ],
+  "carrier_increment_error_s": {
+    "count": 215,
+    "mean": -1.907149591347602e-12,
+    "rms": 1.2816363375850328e-11,
+    "centered_rms": 1.267367155239792e-11
+  },
+  "noise_training_bins": [
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 30,
+      "normalized_leave_one_out_m": {
+        "count": 4,
+        "mean": 0.2247079054069825,
+        "rms": 0.22482959876176264,
+        "centered_rms": 0.007396331995103888
+      }
+    },
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 35,
+      "normalized_leave_one_out_m": {
+        "count": 136,
+        "mean": 0.10596925508755596,
+        "rms": 0.18255877028971945,
+        "centered_rms": 0.1486547058988818
+      }
+    },
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 329,
+        "mean": 0.08884284984280075,
+        "rms": 0.17589107041886834,
+        "centered_rms": 0.15180453446753447
+      }
+    },
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 184,
+        "mean": 0.15910616680834785,
+        "rms": 0.21567056488819852,
+        "centered_rms": 0.14559883324652306
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 30,
+      "normalized_leave_one_out_m": {
+        "count": 3,
+        "mean": 0.30930526647828815,
+        "rms": 0.31346300430637725,
+        "centered_rms": 0.05088523555585666
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 35,
+      "normalized_leave_one_out_m": {
+        "count": 99,
+        "mean": 0.29372758802388294,
+        "rms": 0.3158652284058879,
+        "centered_rms": 0.11616775176259467
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 627,
+        "mean": 0.009471238181907243,
+        "rms": 0.27042626046001916,
+        "centered_rms": 0.2702603522414853
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 631,
+        "mean": 0.15187945381096485,
+        "rms": 0.2624407638905068,
+        "centered_rms": 0.21402753575536893
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 4,
+        "mean": 0.466781976655018,
+        "rms": 0.5706600596395386,
+        "centered_rms": 0.3282795911076959
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 217,
+        "mean": -0.029074985158429205,
+        "rms": 0.2591647542916837,
+        "centered_rms": 0.2575286685111114
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 690,
+        "mean": 0.1301227003558913,
+        "rms": 0.31334063893828645,
+        "centered_rms": 0.28504462608922226
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 199,
+        "mean": 0.24757137577704869,
+        "rms": 0.37583594088279537,
+        "centered_rms": 0.28277388202434006
+      }
+    },
+    {
+      "elevation_min_deg": 40,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 13,
+        "mean": -0.26881177560462144,
+        "rms": 0.37462648578492985,
+        "centered_rms": 0.2609314721298619
+      }
+    },
+    {
+      "elevation_min_deg": 40,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 502,
+        "mean": -0.10204912969712211,
+        "rms": 0.28149508112410554,
+        "centered_rms": 0.26234606119613596
+      }
+    },
+    {
+      "elevation_min_deg": 40,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 74,
+        "mean": -0.19838581127060945,
+        "rms": 0.340668553656409,
+        "centered_rms": 0.2769442783970302
+      }
+    },
+    {
+      "elevation_min_deg": 50,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 4,
+        "mean": -0.5056668458475608,
+        "rms": 0.5088685111500872,
+        "centered_rms": 0.056993005278591594
+      }
+    },
+    {
+      "elevation_min_deg": 50,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 244,
+        "mean": -0.0941038572101825,
+        "rms": 0.325883347270399,
+        "centered_rms": 0.3120006732145382
+      }
+    },
+    {
+      "elevation_min_deg": 50,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 169,
+        "mean": -0.19387551740440645,
+        "rms": 0.2903971821749912,
+        "centered_rms": 0.21620084913419912
+      }
+    },
+    {
+      "elevation_min_deg": 60,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 123,
+        "mean": 0.04169802696472496,
+        "rms": 0.3261325528886398,
+        "centered_rms": 0.32345589591304486
+      }
+    },
+    {
+      "elevation_min_deg": 60,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 193,
+        "mean": -0.29491126699327225,
+        "rms": 0.35899274374283285,
+        "centered_rms": 0.20470255167054008
+      }
+    },
+    {
+      "elevation_min_deg": 70,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 74,
+        "mean": 0.1056032822731923,
+        "rms": 0.42830975369855406,
+        "centered_rms": 0.4150869690636464
+      }
+    },
+    {
+      "elevation_min_deg": 70,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 281,
+        "mean": -0.16155710132602244,
+        "rms": 0.3582130439201004,
+        "centered_rms": 0.3197121953345495
+      }
+    },
+    {
+      "elevation_min_deg": 80,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 9,
+        "mean": 0.38153098850509926,
+        "rms": 0.6295549256236491,
+        "centered_rms": 0.5007729117946778
+      }
+    },
+    {
+      "elevation_min_deg": 80,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 212,
+        "mean": -0.06478613615728189,
+        "rms": 0.33934412330780994,
+        "centered_rms": 0.3331023725303623
+      }
+    }
+  ],
+  "heldout_noise_bins": [
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 30,
+      "normalized_leave_one_out_m": {
+        "count": 7,
+        "mean": 0.05754368995045653,
+        "rms": 0.12448637437436273,
+        "centered_rms": 0.11038831981581984
+      }
+    },
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 35,
+      "normalized_leave_one_out_m": {
+        "count": 489,
+        "mean": -0.045533774394521206,
+        "rms": 0.1756236469196282,
+        "centered_rms": 0.16961822056235312
+      }
+    },
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 1176,
+        "mean": -0.03355067031341725,
+        "rms": 0.1935682835119923,
+        "centered_rms": 0.1906384874659349
+      }
+    },
+    {
+      "elevation_min_deg": 10,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 652,
+        "mean": 0.1355454940828899,
+        "rms": 0.23266106337249773,
+        "centered_rms": 0.1890994168247133
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 35,
+      "normalized_leave_one_out_m": {
+        "count": 97,
+        "mean": 0.07133948966789914,
+        "rms": 0.2012569777797547,
+        "centered_rms": 0.18818886342970562
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 1442,
+        "mean": -0.12690227563192277,
+        "rms": 0.25612829297901024,
+        "centered_rms": 0.22248036970434312
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 1742,
+        "mean": 0.08114287219060394,
+        "rms": 0.2161700077771064,
+        "centered_rms": 0.2003629370792252
+      }
+    },
+    {
+      "elevation_min_deg": 20,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 18,
+        "mean": -0.0589461247527817,
+        "rms": 0.17577399670529978,
+        "centered_rms": 0.1655954476861735
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 35,
+      "normalized_leave_one_out_m": {
+        "count": 4,
+        "mean": -0.2708904870086934,
+        "rms": 0.29540455469140303,
+        "centered_rms": 0.11782272692744403
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 905,
+        "mean": -0.2713701153140782,
+        "rms": 0.4078424091223362,
+        "centered_rms": 0.30445638635629735
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 1690,
+        "mean": 0.005871575376291105,
+        "rms": 0.3374428815893335,
+        "centered_rms": 0.33739179441402173
+      }
+    },
+    {
+      "elevation_min_deg": 30,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 284,
+        "mean": 0.032251561237557104,
+        "rms": 0.29017161129206137,
+        "centered_rms": 0.2883737172447781
+      }
+    },
+    {
+      "elevation_min_deg": 40,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 173,
+        "mean": -0.05238627984473758,
+        "rms": 0.34746295873408856,
+        "centered_rms": 0.34349117219555403
+      }
+    },
+    {
+      "elevation_min_deg": 40,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 1769,
+        "mean": -0.10739430737982038,
+        "rms": 0.41042906577655697,
+        "centered_rms": 0.3961293737866784
+      }
+    },
+    {
+      "elevation_min_deg": 40,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 622,
+        "mean": -0.016103605361925098,
+        "rms": 0.40960259502092594,
+        "centered_rms": 0.40928591441952167
+      }
+    },
+    {
+      "elevation_min_deg": 50,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 17,
+        "mean": -0.1438256832676663,
+        "rms": 0.43155223523219693,
+        "centered_rms": 0.4068802091113481
+      }
+    },
+    {
+      "elevation_min_deg": 50,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 1585,
+        "mean": -0.23421128618721318,
+        "rms": 0.5565374377287198,
+        "centered_rms": 0.5048554179328771
+      }
+    },
+    {
+      "elevation_min_deg": 50,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 521,
+        "mean": 0.169633549697907,
+        "rms": 0.34247270564770843,
+        "centered_rms": 0.2975096854399024
+      }
+    },
+    {
+      "elevation_min_deg": 60,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 8,
+        "mean": 0.022786830498182628,
+        "rms": 0.6016706836285722,
+        "centered_rms": 0.6012390305809501
+      }
+    },
+    {
+      "elevation_min_deg": 60,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 1062,
+        "mean": -0.14142381836074244,
+        "rms": 0.5527265688851595,
+        "centered_rms": 0.5343275807515728
+      }
+    },
+    {
+      "elevation_min_deg": 60,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 823,
+        "mean": 0.2645940501386255,
+        "rms": 0.43506489302866,
+        "centered_rms": 0.34535698889305533
+      }
+    },
+    {
+      "elevation_min_deg": 70,
+      "cn0_min_dbhz": 40,
+      "normalized_leave_one_out_m": {
+        "count": 1,
+        "mean": 0.245204231933704,
+        "rms": 0.245204231933704,
+        "centered_rms": 0.0
+      }
+    },
+    {
+      "elevation_min_deg": 70,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 261,
+        "mean": -0.059954827127425094,
+        "rms": 0.7247096707385707,
+        "centered_rms": 0.722225398034525
+      }
+    },
+    {
+      "elevation_min_deg": 70,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 694,
+        "mean": 0.3161202365346554,
+        "rms": 0.6817423050411763,
+        "centered_rms": 0.6040203361941796
+      }
+    },
+    {
+      "elevation_min_deg": 80,
+      "cn0_min_dbhz": 45,
+      "normalized_leave_one_out_m": {
+        "count": 55,
+        "mean": 0.7173823869821504,
+        "rms": 0.884968833227491,
+        "centered_rms": 0.5182010677640668
+      }
+    },
+    {
+      "elevation_min_deg": 80,
+      "cn0_min_dbhz": 50,
+      "normalized_leave_one_out_m": {
+        "count": 545,
+        "mean": 0.5767314952627149,
+        "rms": 0.8833716217285299,
+        "centered_rms": 0.6691234597944732
+      }
+    },
+    {
+      "elevation_min_deg": 80,
+      "cn0_min_dbhz": 55,
+      "normalized_leave_one_out_m": {
+        "count": 1,
+        "mean": 0.762340344823386,
+        "rms": 0.762340344823386,
+        "centered_rms": 0.0
+      }
+    }
+  ],
+  "training_signal_profile": [
+    {
+      "elevation_min_deg": 10,
+      "observed_rows": 653,
+      "code_observations": [
+        653,
+        653
+      ],
+      "carrier_observations": [
+        653,
+        653
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 653,
+          "mean": 45.2856049004594,
+          "rms": 45.30883735791373,
+          "centered_rms": 1.4507692874356324
+        },
+        {
+          "count": 653,
+          "mean": 42.52151607963251,
+          "rms": 42.64342814563875,
+          "centered_rms": 3.222209537228898
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 20,
+      "observed_rows": 1364,
+      "code_observations": [
+        1364,
+        1364
+      ],
+      "carrier_observations": [
+        1364,
+        1364
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 1364,
+          "mean": 47.18493401759537,
+          "rms": 47.201975605897175,
+          "centered_rms": 1.268267659007301
+        },
+        {
+          "count": 1364,
+          "mean": 44.69512463343115,
+          "rms": 44.796494199829006,
+          "centered_rms": 3.011930709257731
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 30,
+      "observed_rows": 1106,
+      "code_observations": [
+        1106,
+        1106
+      ],
+      "carrier_observations": [
+        1106,
+        1106
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 1106,
+          "mean": 49.15804701627487,
+          "rms": 49.172494985614755,
+          "centered_rms": 1.1919214135241138
+        },
+        {
+          "count": 1106,
+          "mean": 47.827441229656436,
+          "rms": 47.88798556415175,
+          "centered_rms": 2.4072861932404974
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 40,
+      "observed_rows": 589,
+      "code_observations": [
+        589,
+        589
+      ],
+      "carrier_observations": [
+        589,
+        589
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 589,
+          "mean": 49.55925297113751,
+          "rms": 49.56625156009041,
+          "centered_rms": 0.8329097555936985
+        },
+        {
+          "count": 589,
+          "mean": 48.249320882852345,
+          "rms": 48.282743360869816,
+          "centered_rms": 1.7962017690578778
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 50,
+      "observed_rows": 417,
+      "code_observations": [
+        417,
+        417
+      ],
+      "carrier_observations": [
+        417,
+        417
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 417,
+          "mean": 49.95059952038371,
+          "rms": 49.961221173057,
+          "centered_rms": 1.0301595300543918
+        },
+        {
+          "count": 417,
+          "mean": 49.3775779376499,
+          "rms": 49.39832525875049,
+          "centered_rms": 1.4315499923566646
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 60,
+      "observed_rows": 316,
+      "code_observations": [
+        316,
+        316
+      ],
+      "carrier_observations": [
+        316,
+        316
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 316,
+          "mean": 50.72246835443036,
+          "rms": 50.73321010536328,
+          "centered_rms": 1.043940433523576
+        },
+        {
+          "count": 316,
+          "mean": 50.43117088607595,
+          "rms": 50.44889639181316,
+          "centered_rms": 1.3372173388437147
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 70,
+      "observed_rows": 355,
+      "code_observations": [
+        355,
+        355
+      ],
+      "carrier_observations": [
+        355,
+        355
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 355,
+          "mean": 51.17901408450703,
+          "rms": 51.18839278916683,
+          "centered_rms": 0.9798334939457564
+        },
+        {
+          "count": 355,
+          "mean": 50.88915492957747,
+          "rms": 50.90261393714279,
+          "centered_rms": 1.1704769059081992
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 80,
+      "observed_rows": 221,
+      "code_observations": [
+        221,
+        221
+      ],
+      "carrier_observations": [
+        221,
+        221
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 221,
+          "mean": 52.50723981900453,
+          "rms": 52.510835339521115,
+          "centered_rms": 0.6144873016135549
+        },
+        {
+          "count": 221,
+          "mean": 52.0343891402715,
+          "rms": 52.042989973961575,
+          "centered_rms": 0.9461248483473743
+        }
+      ]
+    }
+  ],
+  "heldout_signal_profile": [
+    {
+      "elevation_min_deg": 10,
+      "observed_rows": 2324,
+      "code_observations": [
+        2324,
+        2324
+      ],
+      "carrier_observations": [
+        2324,
+        2324
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 2324,
+          "mean": 44.71800774526677,
+          "rms": 44.75279711495959,
+          "centered_rms": 1.764265543220977
+        },
+        {
+          "count": 2324,
+          "mean": 42.67319277108437,
+          "rms": 42.78391793444123,
+          "centered_rms": 3.076077460480113
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 20,
+      "observed_rows": 3299,
+      "code_observations": [
+        3299,
+        3299
+      ],
+      "carrier_observations": [
+        3299,
+        3299
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 3299,
+          "mean": 46.87719005759322,
+          "rms": 46.904268584941505,
+          "centered_rms": 1.5935695129532632
+        },
+        {
+          "count": 3299,
+          "mean": 45.06964231585328,
+          "rms": 45.159329038884024,
+          "centered_rms": 2.844703985169849
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 30,
+      "observed_rows": 2883,
+      "code_observations": [
+        2883,
+        2883
+      ],
+      "carrier_observations": [
+        2883,
+        2883
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 2883,
+          "mean": 48.535587929240286,
+          "rms": 48.556914354892776,
+          "centered_rms": 1.4389704762006092
+        },
+        {
+          "count": 2883,
+          "mean": 46.84474505723207,
+          "rms": 46.91821767917847,
+          "centered_rms": 2.62469249888571
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 40,
+      "observed_rows": 2564,
+      "code_observations": [
+        2564,
+        2564
+      ],
+      "carrier_observations": [
+        2564,
+        2564
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 2564,
+          "mean": 49.53751950078006,
+          "rms": 49.55993979622359,
+          "centered_rms": 1.4905684536921906
+        },
+        {
+          "count": 2564,
+          "mean": 48.2798556942279,
+          "rms": 48.33135086467239,
+          "centered_rms": 2.2304731669756914
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 50,
+      "observed_rows": 2123,
+      "code_observations": [
+        2123,
+        2123
+      ],
+      "carrier_observations": [
+        2123,
+        2123
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 2123,
+          "mean": 49.52932171455473,
+          "rms": 49.54679017957098,
+          "centered_rms": 1.3155636033915383
+        },
+        {
+          "count": 2123,
+          "mean": 48.6423928403203,
+          "rms": 48.67406674919254,
+          "centered_rms": 1.755674421072397
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 60,
+      "observed_rows": 1893,
+      "code_observations": [
+        1893,
+        1893
+      ],
+      "carrier_observations": [
+        1893,
+        1893
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 1893,
+          "mean": 50.10871632329639,
+          "rms": 50.13139091419746,
+          "centered_rms": 1.5076151443553059
+        },
+        {
+          "count": 1893,
+          "mean": 49.647860538827295,
+          "rms": 49.67939810834892,
+          "centered_rms": 1.769898393969952
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 70,
+      "observed_rows": 956,
+      "code_observations": [
+        956,
+        956
+      ],
+      "carrier_observations": [
+        956,
+        956
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 956,
+          "mean": 50.8189853556485,
+          "rms": 50.83399856950906,
+          "centered_rms": 1.2353695751609117
+        },
+        {
+          "count": 956,
+          "mean": 50.63028242677819,
+          "rms": 50.64678646866457,
+          "centered_rms": 1.292857682492828
+        }
+      ]
+    },
+    {
+      "elevation_min_deg": 80,
+      "observed_rows": 601,
+      "code_observations": [
+        601,
+        601
+      ],
+      "carrier_observations": [
+        601,
+        601
+      ],
+      "cn0_dbhz": [
+        {
+          "count": 601,
+          "mean": 52.07828618968387,
+          "rms": 52.08925588068039,
+          "centered_rms": 1.0689648022167608
+        },
+        {
+          "count": 601,
+          "mean": 51.72637271214643,
+          "rms": 51.740494838727685,
+          "centered_rms": 1.2087895600640872
+        }
+      ]
+    }
+  ],
+  "assumptions": [
+    "GPS-only surveyed static station; precise SP3/CLK with declared Bias-SINEX clock reference and matching ANTEX release. Bias and clock products can still have different datums; provenance is explicit.",
+    "Code observations are combined ionosphere-free; model includes satellite clock relativity, transmit-time and Earth rotation, receiver and satellite antenna PCO/PCV, ARP offsets, code OSBs and pressure/wet neutral atmosphere approximation.",
+    "ANTEX phase corrections approximate code antenna delays; group-delay variation, site displacement, detailed meteorology, higher-order ionosphere and receiver hardware bias are not independently modeled. Nominal satellite yaw and phase wind-up omit eclipse maneuvers and EOP.",
+    "Training-only leave-one-out residual second moments estimate relative code weights, with shrinkage. Exact training clock offsets are evaluated with the frozen final training weights; training CSV learned fixes are online estimates. Exact published station-clock epochs are compared without interpolation, and constant offset is estimated only on training. Station reference shares GNSS products and is not independent UTC truth.",
+    "Per-band C/N0 and code/carrier counts are conditional on RINEX rows containing at least one selected code and visible product geometry; they are not absolute acquisition probability.",
+    "Carrier increments use continuous matched arcs and median-relative slip rejection; phase ambiguities cancel only within arcs. Complete reference-interval increments are compared without filling gaps."
+  ]
+}

@@ -52,6 +52,12 @@ The observation calibration reports geometry-free code/carrier variograms and cr
 
 Configuration change: former flat signal tracking parameters belong inside `rx.signals`; former scalar multipath and fixed cross-band correlation parameters are replaced by `sky.multipath`. Historical qualification inputs belong to their recorded revisions.
 
+## Surveyed station calibration
+
+`station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE...` processes raw RINEX 3 GPS code/carrier observations at a fixed surveyed station. It validates station metadata, uses precise CLK station coordinates and exact published receiver-clock epochs, applies signal-specific Bias-SINEX OSBs, ANTEX 1.4 antenna PCO/PCV, ARP offsets, transmit-time geometry, Earth rotation, relativistic satellite-clock corrections, nominal yaw and carrier wind-up, and an approximate pressure/wet atmosphere. See `examples/wroc-station.json` and [WROC qualification](docs/qualification/20261211-station/README.md).
+
+`station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE...` characterizes conditional received C/N0 without requiring OSBs. `apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json...` turns training-only profiles into per-band elevation gain tables and reports held-out bin-mean discrepancies. `station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR` exports exact-clock residuals and complete-interval carrier rate errors at the reference cadence. Use `import-replay` to simulate those errors; sparse station clocks are never silently interpolated to 1 Hz.
+
 ## Validation
 
 ```sh
