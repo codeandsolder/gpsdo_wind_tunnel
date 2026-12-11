@@ -5,7 +5,7 @@
 use crate::ephemeris::{Epoch, parse_epoch};
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::BufRead;
 
@@ -76,7 +76,7 @@ impl Covariance {
         }
     }
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CovarianceSummary {
     pub count: u64,
     pub mean: Option<[f64; 2]>,
@@ -84,7 +84,7 @@ pub struct CovarianceSummary {
     pub covariance: Option<[f64; 3]>,
     pub correlation: Option<f64>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LagStatistics {
     pub lag_s: f64,
     /// Covariance of (multipath(t+lag)-multipath(t))/sqrt(2), in m².
@@ -277,24 +277,7 @@ impl Analyzer {
             })
             .collect();
         let fit = std::array::from_fn(|band| fit_variogram(&lags, band));
-        let points: Vec<_> = lags
-            .iter()
-            .filter_map(|lag| {
-                (lag.aggregate.count >= 10).then_some((lag.lag_s, lag.aggregate.covariance?))
-            })
-            .collect();
-        let joint = if points.len() >= 3 {
-            let low = points[0].0;
-            let high = points[points.len() - 1].0 * 10.0;
-            let n = points.len().min(5) - 1;
-            let mut taus = vec![low * 0.01];
-            for i in 0..n {
-                taus.push(low * (high / low).powf(i as f64 / (n - 1) as f64));
-            }
-            Some(crate::variogram::fit(&points, &taus)?)
-        } else {
-            None
-        };
+        let joint = refit_lags(&lags, None)?;
         Ok(CalibrationReport{signals:self.cfg.signals,frequency_hz:self.frequency,period_s:self.cfg.period_s,
             documents:self.documents,epochs:self.epochs,matched_observations:self.matched,carrier_arcs:self.arcs,
             flagged_lock_losses:self.slips,rejected_half_cycle:self.half_cycle,cn0_dbhz:self.cn0.summary(),
@@ -309,6 +292,37 @@ impl Analyzer {
     }
 }
 
+/// Refit existing calibration diagnostics without reading the raw observations.
+/// With no explicit poles, use a small logarithmic grid spanning the measured
+/// lags and one short-time pole for the effective white residual floor.
+///
+/// # Errors
+/// Invalid covariance data or explicit pole grid.
+pub fn refit_lags(
+    lags: &[LagStatistics],
+    taus: Option<&[f64]>,
+) -> Result<Option<crate::variogram::JointFit>, String> {
+    let points: Vec<_> = lags
+        .iter()
+        .filter_map(|lag| {
+            (lag.aggregate.count >= 10).then_some((lag.lag_s, lag.aggregate.covariance?))
+        })
+        .collect();
+    if points.len() < 3 {
+        return Ok(None);
+    }
+    if let Some(taus) = taus {
+        return crate::variogram::fit(&points, taus).map(Some);
+    }
+    let low = points[0].0;
+    let high = points[points.len() - 1].0 * 10.0;
+    let n = points.len().min(5) - 1;
+    let mut taus = vec![low * 0.01];
+    for i in 0..n {
+        taus.push(low * (high / low).powf(i as f64 / (n - 1) as f64));
+    }
+    crate::variogram::fit(&points, &taus).map(Some)
+}
 // Fit nonnegative white + OU variogram using a logarithmic tau search and
 // weighted least squares in relative variance units. At each tau the two
 // coefficients have an exact constrained least-squares solution.

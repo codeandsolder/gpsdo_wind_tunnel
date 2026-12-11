@@ -62,7 +62,7 @@ impl Default for Study {
             ),
             ("multipath", &["/sky/multipath/zenith_scale_m"]),
             (
-                "receiver_tracking",
+                "primary_signal_tracking",
                 &[
                     "/rx/signals/0/dll_bandwidth_hz",
                     "/rx/signals/0/pll_bandwidth_hz",

@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -88,6 +88,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cfg.rx.source = gpsdo_wind_tunnel::replay::ReferenceSource::Replay { trace };
             cfg.validate()?;
             write_json(Path::new(out), &cfg)?;
+        }
+        [cmd, path, poles, out] if cmd == "fit-variogram" => {
+            #[derive(serde::Deserialize)]
+            struct Lags {
+                lags: Vec<gpsdo_wind_tunnel::calibration::LagStatistics>,
+            }
+            let data: Lags = read(path)?;
+            let taus = if poles == "auto" {
+                None
+            } else {
+                Some(
+                    poles
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<Result<Vec<f64>, _>>()?,
+                )
+            };
+            let fit = gpsdo_wind_tunnel::calibration::refit_lags(&data.lags, taus.as_deref())?
+                .ok_or("insufficient covariance observations")?;
+            write_json(Path::new(out), &fit)?;
+            println!(
+                "relative Frobenius RMS error: {:.5}, converged: {}",
+                fit.relative_frobenius_rms_error, fit.converged
+            );
         }
         [cmd, first, second, period, lags, out, files @ ..] if cmd == "calibrate-rinex" => {
             use std::io::{BufRead, BufReader};

@@ -30,20 +30,19 @@ impl Mixing {
                 out[..signals.len()].fill(*gain);
             }
             Self::Bands { gains } => {
-                let mut seen = 0_u16;
+                let mut seen = std::collections::HashSet::new();
                 for g in gains {
-                    if !g.gain.is_finite() {
-                        return Err("nonfinite multipath gain".into());
+                    if !g.gain.is_finite() || !(1e8..=1e10).contains(&g.carrier_hz) {
+                        return Err("invalid multipath frequency or loading".into());
                     }
-                    let i = signals
-                        .iter()
-                        .position(|s| s.carrier_hz == g.carrier_hz)
-                        .ok_or("multipath loading refers to an unconfigured frequency")?;
-                    if seen & (1 << i) != 0 {
+                    if !seen.insert(g.carrier_hz.to_bits()) {
                         return Err("duplicate multipath band loading".into());
                     }
-                    seen |= 1 << i;
-                    out[i] = g.gain;
+                    // The environment may describe more bands than the current
+                    // receiver uses; preserve it across single/dual/triple-band studies.
+                    if let Some(i) = signals.iter().position(|s| s.carrier_hz == g.carrier_hz) {
+                        out[i] = g.gain;
+                    }
                 }
             }
         }

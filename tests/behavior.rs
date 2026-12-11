@@ -1253,3 +1253,51 @@ fn joint_variogram_fit_recovers_signed_covariance_without_nonphysical_modes() ->
     }
     Ok(())
 }
+
+#[test]
+fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        config::Signal,
+        multipath::{BandGain, Mixing, Mode, Model},
+    };
+    let l1 = Signal::default();
+    let l5 = Signal {
+        carrier_hz: 1_176_450_000.0,
+        ..l1.clone()
+    };
+    let model = Model {
+        zenith_scale_m: 0.1,
+        modes: vec![Mode {
+            correlation_s: 100.0,
+            code: Mixing::Bands {
+                gains: vec![
+                    BandGain {
+                        carrier_hz: l1.carrier_hz,
+                        gain: 2.0,
+                    },
+                    BandGain {
+                        carrier_hz: l5.carrier_hz,
+                        gain: -3.0,
+                    },
+                ],
+            },
+            carrier: Mixing::All { gain: 0.0 },
+        }],
+    };
+    let single = model.resolve(&[l1.clone()])?;
+    let dual = model.resolve(&[l1, l5])?;
+    let mut single_state = single.state();
+    let mut dual_state = dual.state();
+    for i in 0..50 {
+        let a = single_state.advance(&single, 1, 1, i, 1.0);
+        let b = dual_state.advance(&dual, 1, 1, i, 1.0);
+        assert_eq!(a.code_m[0], b.code_m[0]);
+    }
+    let fit = gpsdo_wind_tunnel::variogram::fit(
+        &[(1.0, [0.0; 3]), (10.0, [0.0; 3]), (100.0, [0.0; 3])],
+        &[0.1, 10.0],
+    )?;
+    assert!(fit.converged && fit.relative_frobenius_rms_error == 0.0);
+    assert!(fit.modes.iter().all(|m| m.covariance_m2 == [0.0; 3]));
+    Ok(())
+}
