@@ -338,3 +338,37 @@ fn elevation_pattern_uses_explicit_endpoints_and_changes_receiver_lock() -> Resu
     assert!(tracked > 0);
     Ok(())
 }
+
+#[test]
+fn sparse_replay_import_default_controller_remains_stable() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        metrics::summarize,
+        replay::{ReplaySample, ReplayTrace},
+        sim::run,
+    };
+    let cfg = ReplayTrace {
+        label: "coarse reference".into(),
+        reference: "ideal".into(),
+        epoch_label: "relative".into(),
+        provenance: "synthetic closed-loop behavioral fixture".into(),
+        period_s: 300.0,
+        start_s: 0.0,
+        phase_sigma_s: 1e-9,
+        rate_sigma: 0.0,
+        samples: vec![ReplaySample::Phase { error_s: 0.0 }; 216],
+    }
+    .into_scenario()?;
+    let rows = run(&cfg)?;
+    let metrics = summarize(
+        &rows,
+        cfg.step_s,
+        cfg.warmup_s,
+        &[1000.0],
+        cfg.oscillator.actuator_range,
+        cfg.thermal.setpoint_c,
+    )?;
+    assert!(metrics.phase_rms_s < 1e-6, "{}", metrics.phase_rms_s);
+    assert!(metrics.frequency_rms < 1e-9, "{}", metrics.frequency_rms);
+    assert!(metrics.fix_availability > 0.99);
+    Ok(())
+}

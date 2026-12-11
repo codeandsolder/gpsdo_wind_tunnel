@@ -73,20 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         [cmd, trace, out] if cmd == "import-replay" => {
             let trace: gpsdo_wind_tunnel::replay::ReplayTrace = read(trace)?;
-            trace.validate(trace.period_s)?;
-            let mut cfg = Scenario::default();
-            cfg.step_s = trace.period_s.min(1.0);
-            let steps = (trace.period_s / cfg.step_s).round();
-            cfg.step_s = trace.period_s / steps;
-            cfg.receiver_period_steps = steps as u32;
-            cfg.duration_s = trace.start_s + trace.period_s * (trace.samples.len() - 1) as f64;
-            cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
-            cfg.rx.stages.clear();
-            cfg.rx.calibrated_delay_s = 0.0;
-            cfg.rx.timestamp_resolution_s = 0.0;
-            cfg.rx.timestamp_jitter_s = 0.0;
-            cfg.rx.source = gpsdo_wind_tunnel::replay::ReferenceSource::Replay { trace };
-            cfg.validate()?;
+            let cfg = trace.into_scenario()?;
             write_json(Path::new(out), &cfg)?;
         }
         [cmd, path, poles, out] if cmd == "fit-variogram" => {

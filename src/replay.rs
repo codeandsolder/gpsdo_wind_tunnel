@@ -89,6 +89,34 @@ impl ReplayTrace {
         Ok(())
     }
 
+    /// Construct a default simulator scenario at the recorded cadence.
+    ///
+    /// The imported trace already includes receiver timing error. Additional
+    /// frontend effects are disabled by default. Keep the nominal PI natural
+    /// period at least twenty receiver intervals to avoid reusing aggressive
+    /// one-second controller defaults on sparse measurement records.
+    ///
+    /// # Errors
+    /// Invalid trace metadata or a scenario outside the simulation limits.
+    pub fn into_scenario(self) -> Result<Scenario, String> {
+        self.validate(self.period_s)?;
+        let mut cfg = Scenario::default();
+        cfg.step_s = self.period_s.min(1.0);
+        let steps = (self.period_s / cfg.step_s).round();
+        cfg.step_s = self.period_s / steps;
+        cfg.receiver_period_steps = steps as u32;
+        cfg.duration_s = self.start_s + self.period_s * (self.samples.len() - 1) as f64;
+        cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
+        cfg.controller.natural_period_s = cfg.controller.natural_period_s.max(20.0 * self.period_s);
+        cfg.rx.stages.clear();
+        cfg.rx.calibrated_delay_s = 0.0;
+        cfg.rx.timestamp_resolution_s = 0.0;
+        cfg.rx.timestamp_jitter_s = 0.0;
+        cfg.rx.source = ReferenceSource::Replay { trace: self };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
     #[must_use]
     pub fn at(&self, time_s: f64) -> Option<ReplaySample> {
         let index = (time_s - self.start_s) / self.period_s;
