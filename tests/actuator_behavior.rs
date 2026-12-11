@@ -263,3 +263,126 @@ fn randomized_feedback_breaks_half_code_periodicity_without_phase_random_walk() 
     );
     Ok(())
 }
+
+#[test]
+fn calibrated_fractional_feedback_preserves_frequency_area_not_just_code_area() -> Result<(), String>
+{
+    use gpsdo_wind_tunnel::actuator_curve::{Curve, Point};
+    let o = Oscillator {
+        actuator_range: 2e-9,
+        actuator_step: 1e-9,
+        actuator_tau_s: 0.5,
+        actuator_transfer: Curve::Table {
+            points: vec![
+                Point {
+                    code: -2,
+                    fractional_frequency: -2e-9,
+                },
+                Point {
+                    code: -1,
+                    fractional_frequency: -0.8e-9,
+                },
+                Point {
+                    code: 0,
+                    fractional_frequency: 0.0,
+                },
+                Point {
+                    code: 1,
+                    fractional_frequency: 1.6e-9,
+                },
+                Point {
+                    code: 2,
+                    fractional_frequency: 2.1e-9,
+                },
+            ],
+        },
+        ..dac(Modulation::ErrorFeedback {
+            update_period_s: 0.1,
+        })
+    };
+    let mut calibrated = o.clone();
+    calibrated.actuator_calibration = o.actuator_transfer.clone();
+    Actuator::validate(&calibrated, 100.0)?;
+    let mut raw = Actuator::new(&o, 1);
+    let mut corrected = Actuator::new(&calibrated, 1);
+    let requested = 0.5e-9;
+    let a = raw.advance(requested, 0.0, 100.0);
+    let b = corrected.advance(requested, 0.0, 100.0);
+    let raw_area = a.mean * 100.0 + o.actuator_tau_s * a.endpoint;
+    let corrected_area = b.mean * 100.0 + o.actuator_tau_s * b.endpoint;
+    assert!((raw_area / 100.0 - 0.8e-9).abs() < 1e-20);
+    assert!((corrected_area - requested * 100.0).abs() <= 0.8e-9 * 0.1 + 1e-20);
+    // Physical nonmonotone response is allowed; inverse calibration is not.
+    let mut invalid = calibrated.clone();
+    if let Curve::Table { points } = &mut invalid.actuator_calibration {
+        points[3].fractional_frequency = -0.1e-9;
+    }
+    assert!(Actuator::validate(&invalid, 100.0).is_err());
+    Ok(())
+}
+
+#[test]
+fn switching_transient_retains_tail_and_signed_changes_cancel() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_curve::SwitchingPole;
+    let o = Oscillator {
+        actuator_switch_signed_phase_s_per_lsb: 2e-12,
+        actuator_switch_phase_s_per_lsb: 3e-12,
+        actuator_switching_poles: vec![SwitchingPole {
+            tau_s: 2.0,
+            signed_area_s_per_lsb: 1e-11,
+            absolute_area_s_per_lsb: 4e-12,
+        }],
+        ..dac(Modulation::Nearest)
+    };
+    Actuator::validate(&o, 100.0)?;
+    let mut a = Actuator::new(&o, 1);
+    let first = a.advance(o.actuator_step, 0.0, 1.0);
+    let decay = (-0.5_f64).exp();
+    assert!((first.switching_phase_s - (5e-12 + 14e-12 * (1.0 - decay))).abs() < 1e-24);
+    let next = a.advance(0.0, 1.0, 1.0);
+    assert!(
+        (next.switching_phase_s - (1e-12 + (14e-12 * decay - 6e-12) * (1.0 - decay))).abs() < 1e-24
+    );
+    let tail = a.advance(0.0, 2.0, 98.0);
+    assert_eq!(tail.code_activity, 0.0);
+    assert!(
+        (first.switching_phase_s + next.switching_phase_s + tail.switching_phase_s - 14e-12).abs()
+            < 1e-23
+    );
+    Ok(())
+}
+
+#[test]
+fn nonlinear_calibration_command_rails_are_asymmetric_and_controller_respects_them()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        actuator_curve::{Curve, Point},
+        sim::run,
+    };
+    let mut c = Scenario::default();
+    c.duration_s = 3600.0;
+    c.warmup_s = 1800.0;
+    c.oscillator.actuator_range = 2e-8;
+    c.oscillator.actuator_step = 1e-9;
+    c.oscillator.actuator_calibration = Curve::Table {
+        points: vec![
+            Point {
+                code: -20,
+                fractional_frequency: -5e-9,
+            },
+            Point {
+                code: 20,
+                fractional_frequency: 10e-9,
+            },
+        ],
+    };
+    c.oscillator.actuator_transfer = c.oscillator.actuator_calibration.clone();
+    let bounds = Actuator::command_bounds(&c.oscillator);
+    assert_eq!(bounds, [-5e-9, 1e-8]);
+    let rows = run(&c)?;
+    assert!(
+        rows.iter()
+            .all(|r| (bounds[0]..=bounds[1]).contains(&r.command))
+    );
+    Ok(())
+}

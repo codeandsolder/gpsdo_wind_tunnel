@@ -95,7 +95,7 @@ pub fn summarize(
     dt: f64,
     warmup_s: f64,
     taus: &[f64],
-    limit: f64,
+    bounds: [f64; 2],
     setpoint: f64,
 ) -> Result<Metrics, String> {
     let first = rows.partition_point(|s| s.time_s < warmup_s);
@@ -165,7 +165,11 @@ pub fn summarize(
             fixes as f64 / epochs as f64
         },
         max_holdover_s: max_hold,
-        saturation_fraction: rows.iter().filter(|r| r.command.abs() >= limit).count() as f64 / n,
+        saturation_fraction: rows
+            .iter()
+            .filter(|r| r.command <= bounds[0] || r.command >= bounds[1])
+            .count() as f64
+            / n,
         actuator_code_activity_per_s: frequency_rows
             .iter()
             .map(|r| r.actuator_code_activity)

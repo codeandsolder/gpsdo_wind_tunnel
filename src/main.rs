@@ -265,7 +265,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cfg.step_s,
                 cfg.warmup_s,
                 &default_taus(cfg.step_s),
-                cfg.oscillator.actuator_range,
+                gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator),
                 cfg.thermal.setpoint_c,
             )?;
             let out = Path::new(out);

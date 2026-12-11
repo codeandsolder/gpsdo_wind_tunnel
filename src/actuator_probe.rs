@@ -36,6 +36,10 @@ pub struct Report {
     pub dac_step: f64,
     pub actuator_tau_s: f64,
     pub switch_phase_s_per_lsb: f64,
+    pub switch_signed_phase_s_per_lsb: f64,
+    pub switching_poles: Vec<crate::actuator_curve::SwitchingPole>,
+    pub transfer: crate::actuator_curve::Curve,
+    pub calibration: crate::actuator_curve::Curve,
     pub analyzed_samples: usize,
     pub mean_frequency_error: f64,
     pub frequency_error_centered_rms: f64,
@@ -102,6 +106,10 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
         actuator_step: 0.0,
         actuator_modulation: Modulation::Nearest,
         actuator_switch_phase_s_per_lsb: 0.0,
+        actuator_switch_signed_phase_s_per_lsb: 0.0,
+        actuator_switching_poles: Vec::new(),
+        actuator_transfer: crate::actuator_curve::Curve::Linear,
+        actuator_calibration: crate::actuator_curve::Curve::Linear,
         ..o.clone()
     };
     let mut actual = Actuator::new(o, cfg.seed);

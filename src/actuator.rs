@@ -1,4 +1,5 @@
 //! Clocked DAC modulation and exact first-order analog tuning response.
+use crate::actuator_curve::{Curve, Transient};
 use crate::config::Oscillator;
 use crate::noise::uniform;
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,10 @@ pub struct Actuator {
     gain: f64,
     tau: f64,
     switch_phase: f64,
+    switch_signed_phase: f64,
+    transfer: Curve,
+    calibration: Curve,
+    transients: Vec<Transient>,
     modulation: Modulation,
     seed: u64,
     code: f64,
@@ -100,7 +105,41 @@ impl Actuator {
         {
             return Err("invalid tuning path parameters".into());
         }
+        let limit = (o.actuator_range / o.actuator_step).floor();
+        o.actuator_transfer
+            .validate(limit, o.actuator_step, false)?;
+        o.actuator_calibration
+            .validate(limit, o.actuator_step, true)?;
+        if !o.actuator_switch_signed_phase_s_per_lsb.is_finite()
+            || o.actuator_switching_poles.len() > 64
+            || o.actuator_switching_poles.iter().any(|p| {
+                !p.tau_s.is_finite()
+                    || p.tau_s <= 0.0
+                    || !p.signed_area_s_per_lsb.is_finite()
+                    || !p.absolute_area_s_per_lsb.is_finite()
+            })
+        {
+            return Err("invalid actuator switching transient".into());
+        }
         o.actuator_modulation.validate(o, duration_s)
+    }
+
+    /// Achievable calibrated command interval, also limited by the
+    /// configured requested tuning range. Call after validation.
+    #[must_use]
+    pub fn command_bounds(o: &Oscillator) -> [f64; 2] {
+        if o.actuator_step == 0.0 {
+            return [-o.actuator_range, o.actuator_range];
+        }
+        let limit = (o.actuator_range / o.actuator_step).floor();
+        [
+            o.actuator_calibration
+                .value(-limit, o.actuator_step)
+                .max(-o.actuator_range),
+            o.actuator_calibration
+                .value(limit, o.actuator_step)
+                .min(o.actuator_range),
+        ]
     }
 
     /// Construct physical tuning path; scenario validation precedes simulation.
@@ -112,6 +151,15 @@ impl Actuator {
             gain: o.actuator_gain,
             tau: o.actuator_tau_s,
             switch_phase: o.actuator_switch_phase_s_per_lsb,
+            switch_signed_phase: o.actuator_switch_signed_phase_s_per_lsb,
+            transfer: o.actuator_transfer.clone(),
+            calibration: o.actuator_calibration.clone(),
+            transients: o
+                .actuator_switching_poles
+                .iter()
+                .copied()
+                .map(Transient::new)
+                .collect(),
             modulation: o.actuator_modulation,
             seed,
             code: 0.0,
@@ -128,6 +176,9 @@ impl Actuator {
         let mut a = Self::new(o, seed);
         a.gain = 1.0;
         a.switch_phase = 0.0;
+        a.switch_signed_phase = 0.0;
+        a.transients.clear();
+        a.transfer = a.calibration.clone();
         a
     }
 
@@ -139,28 +190,80 @@ impl Actuator {
 
     fn update_code(&mut self, command: f64) -> f64 {
         let limit = (self.range / self.step).floor();
-        let wanted = (command / self.step).clamp(-limit, limit);
-        let code = match self.modulation {
-            Modulation::Nearest => wanted.round(),
-            Modulation::ErrorFeedback { .. } | Modulation::DitheredFeedback { .. } => {
-                // In code units. For any sequence of bounded desired codes,
-                // cumulative digital quantization error telescopes to the
-                // bounded residual, including while held at either rail.
-                let adjusted = wanted + self.residual;
-                let code = if matches!(self.modulation, Modulation::DitheredFeedback { .. }) {
-                    self.stochastic_code(adjusted)
-                } else {
-                    adjusted.round()
+        let code = if matches!(self.calibration, Curve::Linear) {
+            let wanted = (command / self.step).clamp(-limit, limit);
+            let code = match self.modulation {
+                Modulation::Nearest => wanted.round(),
+                Modulation::ErrorFeedback { .. } | Modulation::DitheredFeedback { .. } => {
+                    let adjusted = wanted + self.residual;
+                    let code = if matches!(self.modulation, Modulation::DitheredFeedback { .. }) {
+                        self.stochastic_code(adjusted)
+                    } else {
+                        adjusted.round()
+                    }
+                    .clamp(-limit, limit);
+                    self.residual = adjusted - code;
+                    code
                 }
-                .clamp(-limit, limit);
-                self.residual = adjusted - code;
-                code
+                Modulation::Stochastic { .. } => self.stochastic_code(wanted),
+            };
+            code
+        } else {
+            // Residual in calibrated fractional-frequency units, not code
+            // units: code-area conservation alone is insufficient with DNL.
+            let min = self.calibration.value(-limit, self.step);
+            let max = self.calibration.value(limit, self.step);
+            let wanted = command.clamp(min, max);
+            let feedback = matches!(
+                self.modulation,
+                Modulation::ErrorFeedback { .. } | Modulation::DitheredFeedback { .. }
+            );
+            let adjusted = if feedback {
+                wanted + self.residual
+            } else {
+                wanted
+            };
+            let coord = self.calibration.inverse(adjusted, self.step, limit);
+            let lo = coord.floor();
+            let hi = coord.ceil();
+            let a = self.calibration.value(lo, self.step);
+            let b = self.calibration.value(hi, self.step);
+            let code = if lo == hi {
+                lo
+            } else {
+                let fraction = ((adjusted - a) / (b - a)).clamp(0.0, 1.0);
+                match self.modulation {
+                    Modulation::Nearest | Modulation::ErrorFeedback { .. } => {
+                        if fraction > 0.5 || (fraction == 0.5 && coord >= 0.0) {
+                            hi
+                        } else {
+                            lo
+                        }
+                    }
+                    Modulation::Stochastic { .. } | Modulation::DitheredFeedback { .. } => {
+                        self.stochastic_code(lo + fraction)
+                    }
+                }
+            };
+            if feedback {
+                self.residual = adjusted - self.calibration.value(code, self.step);
             }
-            Modulation::Stochastic { .. } => self.stochastic_code(wanted),
+            code
         };
-        let activity = (code - self.code).abs();
+        let change = code - self.code;
         self.code = code;
-        activity
+        for transient in &mut self.transients {
+            transient.transition(change);
+        }
+        change
+    }
+
+    fn target(&self) -> f64 {
+        self.gain * self.transfer.value(self.code, self.step)
+    }
+
+    fn switching_integral(&mut self, dt: f64) -> f64 {
+        self.transients.iter_mut().map(|p| p.integrate(dt)).sum()
     }
 
     fn integrate(&mut self, target: f64, dt: f64) -> f64 {
@@ -189,6 +292,7 @@ impl Actuator {
     pub fn advance(&mut self, command: f64, start_s: f64, dt: f64) -> Output {
         let mut activity = 0.0;
         let mut integral = 0.0;
+        let mut switching_phase_s = 0.0;
         if self.step == 0.0 {
             integral = self.integrate(self.gain * command.clamp(-self.range, self.range), dt);
         } else if let Some(period) = self.modulation.period() {
@@ -199,22 +303,31 @@ impl Actuator {
             loop {
                 let next = self.tick as f64 * period;
                 if next <= cursor + tolerance {
-                    activity += self.update_code(command);
+                    let change = self.update_code(command);
+                    activity += change.abs();
+                    switching_phase_s +=
+                        self.switch_phase * change.abs() + self.switch_signed_phase * change;
                     self.tick += 1;
                     continue;
                 }
                 let boundary = if next >= end - tolerance { end } else { next };
-                integral += self.integrate(self.gain * self.code * self.step, boundary - cursor);
+                let dt = boundary - cursor;
+                integral += self.integrate(self.target(), dt);
+                switching_phase_s += self.switching_integral(dt);
                 cursor = boundary;
                 if cursor == end {
                     break;
                 }
             }
         } else {
-            activity = self.update_code(command);
-            integral = self.integrate(self.gain * self.code * self.step, dt);
+            let change = self.update_code(command);
+            activity = change.abs();
+            integral = self.integrate(self.target(), dt);
+            switching_phase_s = self.switch_phase * activity
+                + self.switch_signed_phase * change
+                + self.switching_integral(dt);
         }
-        let switching_phase_s = self.switch_phase * activity;
+
         Output {
             mean: (integral + switching_phase_s) / dt,
             endpoint: self.endpoint,

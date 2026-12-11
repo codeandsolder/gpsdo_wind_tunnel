@@ -170,6 +170,15 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
 /// resolution or excessive alias/integration workload.
 pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudget, String> {
     cfg.validate()?;
+    if !matches!(
+        cfg.oscillator.actuator_transfer,
+        crate::actuator_curve::Curve::Linear
+    ) || !matches!(
+        cfg.oscillator.actuator_calibration,
+        crate::actuator_curve::Curve::Linear
+    ) {
+        return Err("nonlinear actuator transfer requires a selected operating point; use nonlinear trace spectra and paired studies".into());
+    }
     if matches!(cfg.rx.source, crate::replay::ReferenceSource::Replay { .. }) {
         return Err("empirical reference replay is not a stationary analytic noise model; use spectrum and paired simulations".into());
     }

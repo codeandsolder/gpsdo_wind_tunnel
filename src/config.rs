@@ -278,6 +278,12 @@ pub struct Oscillator {
     pub actuator_range: f64,
     pub actuator_step: f64,
     pub actuator_modulation: crate::actuator::Modulation,
+    /// Actual measured steady-state DAC transfer, before residual gain error.
+    pub actuator_transfer: crate::actuator_curve::Curve,
+    /// Known calibration used to choose codes and predict nominal tuning.
+    pub actuator_calibration: crate::actuator_curve::Curve,
+    pub actuator_switch_signed_phase_s_per_lsb: f64,
+    pub actuator_switching_poles: Vec<crate::actuator_curve::SwitchingPole>,
     /// Signed equivalent clock phase increment per absolute DAC LSB change.
     pub actuator_switch_phase_s_per_lsb: f64,
     pub actuator_gain: f64,
@@ -305,6 +311,10 @@ impl Default for Oscillator {
             actuator_range: 1e-6,
             actuator_step: 2.4e-10,
             actuator_modulation: crate::actuator::Modulation::default(),
+            actuator_transfer: crate::actuator_curve::Curve::default(),
+            actuator_calibration: crate::actuator_curve::Curve::default(),
+            actuator_switch_signed_phase_s_per_lsb: 0.0,
+            actuator_switching_poles: Vec::new(),
             actuator_switch_phase_s_per_lsb: 0.0,
             actuator_gain: 1.0,
             actuator_tau_s: 2.0,

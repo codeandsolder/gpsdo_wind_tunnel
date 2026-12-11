@@ -1,0 +1,115 @@
+//! Static tuning transfer tables. Measured physical transfer and known
+//! calibration are distinct: only the latter participates in code selection.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Point {
+    pub code: i64,
+    pub fractional_frequency: f64,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Curve {
+    #[default]
+    Linear,
+    Table {
+        points: Vec<Point>,
+    },
+}
+
+impl Curve {
+    pub(crate) fn validate(&self, limit: f64, step: f64, inverse: bool) -> Result<(), String> {
+        let Self::Table { points } = self else {
+            return Ok(());
+        };
+        if step <= 0.0
+            || !(2..=1_000_000).contains(&points.len())
+            || points.first().is_none_or(|p| p.code as f64 != -limit)
+            || points.last().is_none_or(|p| p.code as f64 != limit)
+            || points.iter().any(|p| !p.fractional_frequency.is_finite())
+            || points.windows(2).any(|p| {
+                p[0].code >= p[1].code
+                    || (inverse && p[0].fractional_frequency >= p[1].fractional_frequency)
+            })
+        {
+            return Err("DAC table must cover both signed code rails, with finite ordered code knots and strictly increasing frequency for inverse calibration".into());
+        }
+        Ok(())
+    }
+
+    /// Interpolate between measured integer-code knots. Sparse tables do
+    /// not claim to resolve DNL between measured knots.
+    pub(crate) fn value(&self, code: f64, step: f64) -> f64 {
+        match self {
+            Self::Linear => code * step,
+            Self::Table { points } => {
+                let i = points.partition_point(|p| (p.code as f64) < code);
+                if i == 0 {
+                    return points[0].fractional_frequency;
+                }
+                let a = points[i - 1];
+                let Some(b) = points.get(i) else {
+                    return a.fractional_frequency;
+                };
+                let f = (code - a.code as f64) / (b.code - a.code) as f64;
+                a.fractional_frequency + f * (b.fractional_frequency - a.fractional_frequency)
+            }
+        }
+    }
+
+    /// Inverse coordinate on a strictly monotonic calibrated transfer.
+    pub(crate) fn inverse(&self, target: f64, step: f64, limit: f64) -> f64 {
+        match self {
+            Self::Linear => (target / step).clamp(-limit, limit),
+            Self::Table { points } => {
+                let i = points.partition_point(|p| p.fractional_frequency < target);
+                if i == 0 {
+                    return -limit;
+                }
+                let Some(b) = points.get(i) else {
+                    return limit;
+                };
+                let a = points[i - 1];
+                let f = (target - a.fractional_frequency)
+                    / (b.fractional_frequency - a.fractional_frequency);
+                (a.code as f64 + f * (b.code - a.code) as f64).clamp(-limit, limit)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchingPole {
+    pub tau_s: f64,
+    /// Integrated fractional-frequency transient (seconds) per signed LSB.
+    pub signed_area_s_per_lsb: f64,
+    /// Integrated transient (seconds) per absolute LSB change.
+    pub absolute_area_s_per_lsb: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Transient {
+    pole: SwitchingPole,
+    /// Remaining integrated phase of an exponentially decaying transient.
+    remaining_s: f64,
+}
+impl Transient {
+    pub(crate) fn new(pole: SwitchingPole) -> Self {
+        Self {
+            pole,
+            remaining_s: 0.0,
+        }
+    }
+    pub(crate) fn transition(&mut self, change: f64) {
+        self.remaining_s += self.pole.signed_area_s_per_lsb * change
+            + self.pole.absolute_area_s_per_lsb * change.abs();
+    }
+    pub(crate) fn integrate(&mut self, dt: f64) -> f64 {
+        let phase = self.remaining_s * -(-dt / self.pole.tau_s).exp_m1();
+        self.remaining_s -= phase;
+        phase
+    }
+}

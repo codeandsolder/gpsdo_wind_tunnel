@@ -298,6 +298,15 @@ pub(crate) fn thermal_transfers(cfg: &Scenario, f: f64) -> ThermalTransfers {
 /// Invalid scenario or number of response points.
 pub fn analyze(cfg: &Scenario, points: usize) -> Result<Response, String> {
     cfg.validate()?;
+    if !matches!(
+        cfg.oscillator.actuator_transfer,
+        crate::actuator_curve::Curve::Linear
+    ) || !matches!(
+        cfg.oscillator.actuator_calibration,
+        crate::actuator_curve::Curve::Linear
+    ) {
+        return Err("nonlinear actuator transfer requires a selected operating point; use nonlinear trace spectra and paired studies".into());
+    }
     if !(16..=100_000).contains(&points) {
         return Err("response requires 16–100000 points".into());
     }

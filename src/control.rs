@@ -11,7 +11,7 @@ pub trait Discipline {
 
 pub struct Loop<'a> {
     cfg: &'a Controller,
-    limit: f64,
+    bounds: [f64; 2],
     command: f64,
     integral: f64,
     last_fix: Option<f64>,
@@ -28,12 +28,12 @@ pub struct Loop<'a> {
 impl<'a> Loop<'a> {
     pub fn new(scenario: &'a Scenario) -> Self {
         let cfg = &scenario.controller;
-        let limit = scenario.oscillator.actuator_range;
+        let bounds = crate::actuator::Actuator::command_bounds(&scenario.oscillator);
         let receiver_period_s = scenario.step_s * f64::from(scenario.receiver_period_steps);
         let latency_epochs = scenario.rx.latency_epochs;
         Self {
             cfg,
-            limit,
+            bounds,
             command: 0.0,
             integral: 0.0,
             last_fix: None,
@@ -136,7 +136,7 @@ impl<'a> Loop<'a> {
         }
         let predicted_phase =
             self.x[0] + (now - self.filter_time_s) * self.x[1] + self.actuator_phase;
-        self.command = (-self.x[1] - omega * predicted_phase).clamp(-self.limit, self.limit);
+        self.command = (-self.x[1] - omega * predicted_phase).clamp(self.bounds[0], self.bounds[1]);
     }
 }
 
@@ -207,10 +207,14 @@ impl Discipline for Loop<'_> {
                 // integration prevents actuator saturation wind-up.
                 let candidate = self.integral - ki * fix.phase_s * elapsed;
                 let raw = candidate - kp * fix.phase_s;
-                if raw.abs() <= self.limit || raw.signum() == fix.phase_s.signum() {
+                if (self.bounds[0]..=self.bounds[1]).contains(&raw)
+                    || (raw > self.bounds[1] && fix.phase_s > 0.0)
+                    || (raw < self.bounds[0] && fix.phase_s < 0.0)
+                {
                     self.integral = candidate;
                 }
-                self.command = (self.integral - kp * fix.phase_s).clamp(-self.limit, self.limit);
+                self.command =
+                    (self.integral - kp * fix.phase_s).clamp(self.bounds[0], self.bounds[1]);
                 self.command
             }
             ControlMode::Kalman => {

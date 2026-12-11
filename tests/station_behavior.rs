@@ -364,7 +364,7 @@ fn sparse_replay_import_default_controller_remains_stable() -> Result<(), String
         cfg.step_s,
         cfg.warmup_s,
         &[1000.0],
-        cfg.oscillator.actuator_range,
+        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator),
         cfg.thermal.setpoint_c,
     )?;
     assert!(metrics.phase_rms_s < 1e-6, "{}", metrics.phase_rms_s);

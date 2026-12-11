@@ -424,7 +424,7 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
                                 cfg.step_s,
                                 cfg.warmup_s,
                                 taus,
-                                cfg.oscillator.actuator_range,
+                                crate::actuator::Actuator::command_bounds(&cfg.oscillator),
                                 cfg.thermal.setpoint_c,
                             )
                         })
