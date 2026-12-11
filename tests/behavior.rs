@@ -878,9 +878,11 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     };
     let mut cfg = no_noise();
     cfg.sky.ionosphere_sigma_m = 10.0;
-    cfg.sky.zenith_cn0_dbhz = 100.0;
+    cfg.sky.zenith_cn0_dbhz = 140.0;
+    // Ideal tracking isolates first-order cancellation from thermal noise.
     cfg.rx.measurement_mode = ObservationMode::CarrierSmoothedCode;
-    cfg.rx.signals[0].pll_bandwidth_hz = 2.0;
+    cfg.rx.signals[0].dll_bandwidth_hz = 10.0;
+    cfg.rx.signals[0].pll_bandwidth_hz = 10.0;
     let primary = cfg.rx.signals[0].clone();
     cfg.rx.signals.push(Signal {
         carrier_hz: 1_227_600_000.0,
@@ -915,7 +917,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
         if let Some(fix) = fix {
             valid += 1;
             assert!(
-                (fix.phase_s - phase).abs() < 5e-12,
+                (fix.phase_s - phase).abs() < 2e-12,
                 "phase {}",
                 fix.phase_s - phase
             );
@@ -934,6 +936,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     assert!(valid > 190);
     assert!(masks.contains(&0b011) && masks.contains(&0b111));
     cfg.rx.signals.truncate(2);
+    cfg.sky.zenith_cn0_dbhz = 100.0;
     cfg.rx.signals[1].cn0_offset_db = -100.0;
     let mut rx = GnssReceiver::new(&cfg);
     for i in 1..10 {

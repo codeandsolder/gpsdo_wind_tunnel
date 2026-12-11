@@ -281,13 +281,13 @@ impl<'a> GnssReceiver<'a> {
     fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
         let ReceiverEpoch {
             phase_s,
-            fractional_frequency,
             temperature_c,
             extra_delay_s,
             sample,
             time_s,
             dt,
             outage,
+            ..
         } = epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
