@@ -76,7 +76,9 @@ pub struct Sky {
     pub satellite_clock_correlation_s: f64,
     pub common_clock_sigma_s: f64,
     pub common_clock_correlation_s: f64,
+    /// Zenith ionospheric residual at GPS L1, not slant delay.
     pub ionosphere_sigma_m: f64,
+    pub ionosphere_shell_height_m: f64,
     pub troposphere_sigma_m: f64,
     pub atmosphere_correlation_s: f64,
     pub multipath_sigma_m: f64,
@@ -101,6 +103,7 @@ impl Default for Sky {
             common_clock_sigma_s: 0.3e-9,
             common_clock_correlation_s: 3600.0,
             ionosphere_sigma_m: 0.5,
+            ionosphere_shell_height_m: 350_000.0,
             troposphere_sigma_m: 0.1,
             atmosphere_correlation_s: 900.0,
             multipath_sigma_m: 0.4,
@@ -146,19 +149,52 @@ pub enum ObservationMode {
     CarrierSmoothedCode,
 }
 
+/// Independent signal tracking parameters for one RF frequency. Shared RF
+/// delay and noise figure remain in Receiver::stages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Receiver {
-    pub stages: Vec<RfStage>,
+pub struct Signal {
     pub carrier_hz: f64,
     pub code_rms_bandwidth_hz: f64,
     pub dll_bandwidth_hz: f64,
     pub pll_bandwidth_hz: f64,
     pub coherent_integration_s: f64,
+    /// Relative received C/N0 (including signal-specific front-end loss).
+    pub cn0_offset_db: f64,
+    /// Uncalibrated residual code and carrier delays after signal-specific
+    /// satellite/receiver bias correction, in seconds.
+    pub code_bias_s: f64,
+    pub carrier_bias_s: f64,
+    pub cycle_slip_rate_per_s: f64,
+}
+impl Default for Signal {
+    fn default() -> Self {
+        Self {
+            carrier_hz: 1_575_420_000.0,
+            code_rms_bandwidth_hz: 1.0e6,
+            dll_bandwidth_hz: 0.5,
+            pll_bandwidth_hz: 10.0,
+            coherent_integration_s: 0.02,
+            cn0_offset_db: 0.0,
+            code_bias_s: 0.0,
+            carrier_bias_s: 0.0,
+            cycle_slip_rate_per_s: 1e-5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Receiver {
+    pub stages: Vec<RfStage>,
+    /// One signal uses single-frequency timing. Two or more select a
+    /// first-order ionosphere-free combination of simultaneously locked bands.
+    pub signals: Vec<Signal>,
+    /// Cross-band correlation of multipath on a single satellite (0..=1).
+    pub multipath_correlation: f64,
     pub acquisition_cn0_dbhz: f64,
     pub tracking_cn0_dbhz: f64,
     pub acquisition_s: f64,
-    pub cycle_slip_rate_per_s: f64,
     pub acquisition_search_hz: f64,
     pub tracking_residual_limit_hz: f64,
     pub tracking_slew_limit_hz_per_s: f64,
@@ -199,15 +235,11 @@ impl Default for Receiver {
                     ..RfStage::default()
                 },
             ],
-            carrier_hz: 1_575_420_000.0,
-            code_rms_bandwidth_hz: 1.0e6,
-            dll_bandwidth_hz: 0.5,
-            pll_bandwidth_hz: 10.0,
-            coherent_integration_s: 0.02,
+            signals: vec![Signal::default()],
+            multipath_correlation: 1.0,
             acquisition_cn0_dbhz: 30.0,
             tracking_cn0_dbhz: 26.0,
             acquisition_s: 5.0,
-            cycle_slip_rate_per_s: 1e-5,
             acquisition_search_hz: 10000.0,
             tracking_residual_limit_hz: 1000.0,
             tracking_slew_limit_hz_per_s: 1000.0,
@@ -397,12 +429,8 @@ impl Scenario {
             s.satellite_clock_correlation_s,
             s.common_clock_correlation_s,
             s.atmosphere_correlation_s,
+            s.ionosphere_shell_height_m,
             s.multipath_correlation_s,
-            r.carrier_hz,
-            r.code_rms_bandwidth_hz,
-            r.dll_bandwidth_hz,
-            r.pll_bandwidth_hz,
-            r.coherent_integration_s,
             r.acquisition_search_hz,
             r.tracking_residual_limit_hz,
             r.tracking_slew_limit_hz_per_s,
@@ -433,7 +461,6 @@ impl Scenario {
             s.carrier_multipath_ratio,
             r.acquisition_s,
             r.nav_decode_latency_s,
-            r.cycle_slip_rate_per_s,
             r.timestamp_resolution_s,
             r.timestamp_jitter_s,
             r.interference_loss_db,
@@ -474,7 +501,27 @@ impl Scenario {
             || r.acquisition_cn0_dbhz < r.tracking_cn0_dbhz
             || r.latency_epochs > 10000
             || r.stages.len() > 128
-            || r.coherent_integration_s > self.step_s * f64::from(self.receiver_period_steps)
+            || !(0.0..=1.0).contains(&r.multipath_correlation)
+            || r.signals.is_empty()
+            || r.signals.len() > crate::signal::MAX_SIGNALS
+            || r.signals.iter().any(|b| {
+                !(1e8..=1e10).contains(&b.carrier_hz)
+                    || b.code_rms_bandwidth_hz <= 0.0
+                    || b.dll_bandwidth_hz <= 0.0
+                    || b.pll_bandwidth_hz <= 0.0
+                    || b.coherent_integration_s <= 0.0
+                    || b.coherent_integration_s
+                        > self.step_s * f64::from(self.receiver_period_steps)
+                    || b.cn0_offset_db.abs() > 100.0
+                    || b.cycle_slip_rate_per_s < 0.0
+            })
+            || r.signals.iter().enumerate().any(|(i, b)| {
+                r.signals[..i]
+                    .iter()
+                    .any(|a| (a.carrier_hz / b.carrier_hz - 1.0).abs() < 1e-4)
+            })
+            || crate::signal::weights(&r.signals, crate::signal::full_mask(r.signals.len()))
+                .is_none()
             || t.heater_max_w < t.heater_min_w
             || o.flicker_tau_s.len() > 128
             || o.flicker_tau_s.iter().any(|&x| x <= 0.0)

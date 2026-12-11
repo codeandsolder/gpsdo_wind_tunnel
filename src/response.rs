@@ -168,15 +168,36 @@ fn tracking(cfg: &Scenario, period: f64, z: Complex) -> Complex {
         let a = (-4.0 * bandwidth * period).exp();
         Complex::real(1.0 - a) * z / (z - Complex::real(a))
     };
-    let code = sampled_pole(cfg.rx.dll_bandwidth_hz);
+    let weights = crate::signal::weights(
+        &cfg.rx.signals,
+        crate::signal::full_mask(cfg.rx.signals.len()),
+    );
+    let Some(weights) = weights else {
+        return Complex::real(f64::NAN);
+    };
+    let code = cfg
+        .rx
+        .signals
+        .iter()
+        .zip(weights)
+        .fold(Complex::real(0.0), |a, (s, w)| {
+            a + Complex::real(w) * sampled_pole(s.dll_bandwidth_hz)
+        });
+    let carrier = cfg
+        .rx
+        .signals
+        .iter()
+        .zip(weights)
+        .fold(Complex::real(0.0), |a, (s, w)| {
+            a + Complex::real(w) * sampled_pole(s.pll_bandwidth_hz)
+        });
     match cfg.rx.measurement_mode {
         ObservationMode::Code => code,
         ObservationMode::CarrierSmoothedCode => {
             let alpha = (period / cfg.rx.hatch_window_s).min(1.0);
             let beta = Complex::real(1.0 - alpha);
             let inv_z = Complex::real(1.0) / z;
-            (Complex::real(alpha) * code
-                + beta * (Complex::real(1.0) - inv_z) * sampled_pole(cfg.rx.pll_bandwidth_hz))
+            (Complex::real(alpha) * code + beta * (Complex::real(1.0) - inv_z) * carrier)
                 / (Complex::real(1.0) - beta * inv_z)
         }
     }

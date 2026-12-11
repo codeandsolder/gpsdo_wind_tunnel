@@ -63,7 +63,10 @@ impl Default for Study {
             ("multipath", &["/sky/multipath_sigma_m"]),
             (
                 "receiver_tracking",
-                &["/rx/dll_bandwidth_hz", "/rx/pll_bandwidth_hz"],
+                &[
+                    "/rx/signals/0/dll_bandwidth_hz",
+                    "/rx/signals/0/pll_bandwidth_hz",
+                ],
             ),
             (
                 "timestamp",

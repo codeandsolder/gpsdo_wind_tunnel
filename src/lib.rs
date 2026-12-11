@@ -11,6 +11,7 @@ pub mod orbit;
 pub mod plant;
 pub mod response;
 pub mod rx;
+pub mod signal;
 pub mod sim;
 pub mod spectrum;
 pub mod study;

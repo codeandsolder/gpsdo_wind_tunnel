@@ -24,11 +24,11 @@ fn no_noise() -> Scenario {
     c.rx.calibrated_delay_s = 0.0;
     c.rx.timestamp_resolution_s = 0.0;
     c.rx.timestamp_jitter_s = 0.0;
-    c.rx.cycle_slip_rate_per_s = 0.0;
+    c.rx.signals[0].cycle_slip_rate_per_s = 0.0;
     c.rx.acquisition_s = 0.0;
     c.rx.min_satellites = 1;
     c.rx.measurement_mode = ObservationMode::Code;
-    c.rx.dll_bandwidth_hz = 2.0;
+    c.rx.signals[0].dll_bandwidth_hz = 2.0;
     c.oscillator.white_fm_1s = 0.0;
     c.oscillator.rw_fm = 0.0;
     c.oscillator.flicker_fm_per_pole = 0.0;
@@ -138,13 +138,16 @@ fn surveyed_wls_and_position_recovery() -> Result<(), String> {
             range_rate_residual_mps: None,
             code_sigma_m: 1.0,
             rate_sigma_mps: 1.0,
+            ionosphere_mapping: 0.0,
+            troposphere_mapping: 0.0,
+            signal_mask: 1,
         })
         .collect();
-    let (x, _) = solve(&obs, true, false).ok_or("singular")?;
+    let (x, _) = solve(&obs, true, false, [0.0; 2]).ok_or("singular")?;
     for (a, b) in x.into_iter().zip([7.0, 2.0, -3.0, 4.0]) {
         assert!((a - b).abs() < 1e-12);
     }
-    assert!(solve(&obs[..2], true, false).is_none());
+    assert!(solve(&obs[..2], true, false, [0.0; 2]).is_none());
     Ok(())
 }
 
@@ -783,5 +786,170 @@ fn categorical_grid_and_pareto_are_real_simulations() -> Result<(), String> {
     let mut invalid = study;
     invalid.grid[1].path = "/duration_s".into();
     assert!(evaluate(&cfg, &invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn frequency_combinations_preserve_clock_cancel_first_order_iono_and_minimize_code_noise()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        config::Signal,
+        signal::{self, weights},
+    };
+    let signals = vec![
+        Signal::default(),
+        Signal {
+            carrier_hz: 1_227_600_000.0,
+            ..Signal::default()
+        },
+        Signal {
+            carrier_hz: 1_176_450_000.0,
+            code_rms_bandwidth_hz: 3e6,
+            ..Signal::default()
+        },
+    ];
+    let dual = weights(&signals, 0b011).ok_or("missing L1/L2 weights")?;
+    let expected = signals[0].carrier_hz.powi(2)
+        / (signals[0].carrier_hz.powi(2) - signals[1].carrier_hz.powi(2));
+    assert!((dual[0] - expected).abs() < 1e-12);
+    assert!((dual[1] - (1.0 - expected)).abs() < 1e-12);
+    assert_eq!(dual[2], 0.0);
+    let all = weights(&signals, 0b111).ok_or("missing three-band weights")?;
+    let variance = |w: [f64; 8]| {
+        signals
+            .iter()
+            .zip(w)
+            .map(|(s, w)| (w * signal::thermal_noise(s, 45.0).code_sigma_m).powi(2))
+            .sum::<f64>()
+    };
+    for mask in [0b011, 0b101, 0b110, 0b111] {
+        let w = weights(&signals, mask).ok_or("invalid combination")?;
+        assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        assert!(
+            signals
+                .iter()
+                .zip(w)
+                .map(|(s, w)| w * signal::ionosphere_scale(s.carrier_hz))
+                .sum::<f64>()
+                .abs()
+                < 1e-12
+        );
+        assert!(variance(all) <= variance(w) * (1.0 + 1e-12));
+    }
+    assert!(weights(&signals, 0b001).is_none());
+    assert!((signal::ionosphere_mapping(1.0, 350_000.0) - 1.0).abs() < 1e-12);
+    assert!(signal::ionosphere_mapping(0.0, 350_000.0) < 3.2);
+    Ok(())
+}
+
+#[test]
+fn shared_atmosphere_covariance_does_not_average_down() -> Result<(), String> {
+    let o = Observation {
+        sat_id: 0,
+        elevation_deg: 90.0,
+        cn0_dbhz: 45.0,
+        line_of_sight: [0.0, 0.0, 1.0],
+        code_residual_m: 7.0,
+        carrier_residual_m: 0.0,
+        range_rate_residual_mps: Some(2.0),
+        code_sigma_m: 0.01,
+        rate_sigma_mps: 0.02,
+        ionosphere_mapping: 1.0,
+        troposphere_mapping: 1.0,
+        signal_mask: 1,
+    };
+    let obs = vec![o; 32];
+    let (x, v) = solve(&obs, false, false, [3.0, 4.0]).ok_or("correlated fit")?;
+    assert!((x[0] - 7.0).abs() < 1e-9);
+    assert!((v - (25.0 + 0.01_f64.powi(2) / 32.0)).abs() < 1e-8);
+    let (x, v) = solve(&obs, false, true, [0.3, 0.4]).ok_or("correlated rate fit")?;
+    assert!((x[0] - 2.0).abs() < 1e-10);
+    assert!((v - (0.25 + 0.02_f64.powi(2) / 32.0)).abs() < 1e-9);
+    assert!(solve(&obs, true, false, [3.0, 4.0]).is_none());
+    Ok(())
+}
+
+#[test]
+fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -> Result<(), String>
+{
+    use gpsdo_wind_tunnel::{
+        config::Signal,
+        rx::{GnssReceiver, ReceiverEpoch, TimingReceiver},
+    };
+    let mut cfg = no_noise();
+    cfg.sky.ionosphere_sigma_m = 10.0;
+    cfg.sky.zenith_cn0_dbhz = 100.0;
+    cfg.rx.measurement_mode = ObservationMode::CarrierSmoothedCode;
+    cfg.rx.signals[0].pll_bandwidth_hz = 2.0;
+    let primary = cfg.rx.signals[0].clone();
+    cfg.rx.signals.push(Signal {
+        carrier_hz: 1_227_600_000.0,
+        ..primary.clone()
+    });
+    // Third band slips after each lock; the remaining two must continue
+    // fixing phase, but rate must be absent whenever the mask changes.
+    cfg.rx.signals.push(Signal {
+        carrier_hz: 1_176_450_000.0,
+        cycle_slip_rate_per_s: 100.0,
+        ..primary
+    });
+    cfg.rx.acquisition_s = 2.0;
+    cfg.validate()?;
+    let mut rx = GnssReceiver::new(&cfg);
+    let mut prior = std::collections::BTreeMap::new();
+    let mut masks = std::collections::BTreeSet::new();
+    let mut valid = 0;
+    for i in 1..200 {
+        let time = i as f64;
+        let phase = 2e-8 + time * 1e-11;
+        let fix = rx.observe(ReceiverEpoch {
+            phase_s: phase,
+            fractional_frequency: 1e-11,
+            temperature_c: cfg.thermal.ambient_c,
+            extra_delay_s: 0.0,
+            sample: i,
+            time_s: time,
+            dt: 1.0,
+            outage: false,
+        });
+        if let Some(fix) = fix {
+            valid += 1;
+            assert!(
+                (fix.phase_s - phase).abs() < 5e-12,
+                "phase {}",
+                fix.phase_s - phase
+            );
+        }
+        let mut current = std::collections::BTreeMap::new();
+        for o in rx.observations() {
+            masks.insert(o.signal_mask);
+            assert!(o.ionosphere_mapping.abs() < 1e-12);
+            if prior.get(&o.sat_id) != Some(&o.signal_mask) {
+                assert!(o.range_rate_residual_mps.is_none());
+            }
+            current.insert(o.sat_id, o.signal_mask);
+        }
+        prior = current;
+    }
+    assert!(valid > 190);
+    assert!(masks.contains(&0b011) && masks.contains(&0b111));
+    cfg.rx.signals.truncate(2);
+    cfg.rx.signals[1].cn0_offset_db = -100.0;
+    let mut rx = GnssReceiver::new(&cfg);
+    for i in 1..10 {
+        assert!(
+            rx.observe(ReceiverEpoch {
+                phase_s: 0.0,
+                fractional_frequency: 0.0,
+                temperature_c: cfg.thermal.ambient_c,
+                extra_delay_s: 0.0,
+                sample: i,
+                time_s: i as f64,
+                dt: 1.0,
+                outage: false
+            })
+            .is_none()
+        );
+    }
     Ok(())
 }
