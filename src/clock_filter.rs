@@ -232,3 +232,47 @@ fn update(mean: &mut [f64], covariance: &mut [f64], idx: usize, value: f64, vari
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Filter, OuPrior};
+    use crate::config::Controller;
+
+    #[test]
+    fn stationary_ou_rate_conditioning_predicts_analytic_future_interval() {
+        // With a known zero baseline, an exact interval-average observation
+        // determines a Gaussian conditional forecast. Independently integrate
+        // the stationary covariance exp(-|t-s|/tau) over the two intervals.
+        let tau = 50.0_f64;
+        let dt = 10.0_f64;
+        let delay = 20.0_f64;
+        let horizon = 15.0_f64;
+        let observed = 2e-10;
+        let cfg = Controller {
+            kalman_frequency_rw: 0.0,
+            kalman_phase_white_fm: 0.0,
+            kalman_initial_frequency_sigma: 0.0,
+            kalman_initial_phase_sigma_s: 0.0,
+            kalman_ou_modes: vec![OuPrior {
+                correlation_s: tau,
+                sigma: 2e-10,
+            }],
+            ..Controller::default()
+        };
+        let mut filter = Filter::new(&cfg);
+        filter.condition(dt, 0.0, observed * dt, 1.0, Some((observed, 1e-36)));
+        let r = dt / tau;
+        let u = horizon / tau;
+        let observed_variance = 2.0 * (r - 1.0 + (-r).exp()) / (r * r);
+        let future_covariance =
+            (-delay / tau).exp() * (1.0 - (-r).exp()) / r * (1.0 - (-u).exp()) / u;
+        let expected = observed * future_covariance / observed_variance;
+        let (_, forecast) = filter.predict_command(dt + delay, horizon);
+        assert!(
+            (forecast / expected - 1.0).abs() < 1e-10,
+            "{forecast:e} versus {expected:e}"
+        );
+        let (_, later) = filter.predict_command(dt + delay + tau, horizon);
+        assert!((later / forecast - (-1.0_f64).exp()).abs() < 1e-10);
+    }
+}

@@ -46,7 +46,7 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
     for i in 160_000..160_100 {
         samples[i] = None;
     }
-    let report = identify(&samples, options())?;
+    let mut report = identify(&samples, options())?;
     assert!(
         report.converged,
         "fit did not converge after {}",
@@ -85,6 +85,17 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
     assert_eq!(new.rx.timestamp_jitter_s, cfg.rx.timestamp_jitter_s);
     assert_eq!(new.oscillator.aging_per_s, cfg.oscillator.aging_per_s);
     assert_eq!(new.oscillator.actuator_step, cfg.oscillator.actuator_step);
+    report.options.application = gpsdo_wind_tunnel::noise_fit::Application::ControllerPriorOnly;
+    let prior = apply(cfg.clone(), &report)?;
+    assert_eq!(prior.oscillator.white_fm_1s, cfg.oscillator.white_fm_1s);
+    assert_eq!(prior.controller.kalman_phase_white_fm, white);
+    assert_eq!(prior.controller.kalman_ou_modes.len(), 2);
+    assert_eq!(prior.controller.kalman_ou_modes[0].correlation_s, 5.0);
+    assert_eq!(
+        prior.controller.kalman_measurement_floor_s,
+        cfg.controller.kalman_measurement_floor_s
+    );
+
     Ok(())
 }
 

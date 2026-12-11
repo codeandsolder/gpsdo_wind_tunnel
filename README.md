@@ -22,9 +22,9 @@ All configuration fields use SI units unless the name indicates otherwise. Parti
 - GPS SP3-c/d orbit and independent RINEX CLK truth/model import, causal RINEX 3 GPS LNAV model, or synthetic Kepler orbits, ECEF geometry, receive/transmit time, separate ephemeris and satellite clock residuals, common reference errors, correlated ionosphere/troposphere and multipath.
 - Configurable RF cascade with Friis noise figure, implementation loss, delay and temperature drift. Independent frequency-specific C/N0, acquisition/lock, DLL/PLL response and noise, cycle slips, code and carrier residuals, carrier-derived Doppler and Hatch smoothing; dynamically selected ionosphere-free combinations.
 - Surveyed position or joint position-clock generalized least squares with correlated atmospheric errors, timestamp jitter, quantization and latency.
-- White/flicker/random-walk FM with exact stochastic interval integration, aging, temperature polynomial, supply pushing, quantized bounded actuator with first-order dynamics, two-node thermal plant and oven PI.
+- White/flicker/random-walk FM with exact stochastic interval integration, aging, temperature polynomial, supply pushing, nonlinear calibrated DAC with switching transients, two-node thermal plant and oven PI.
 - Shared measured or stochastic disturbance ports with direct gain and first-order transfer poles; separate core phase, receiver delay and output delay.
-- PI, two-state Kalman and free-running alternatives, no true phase or frequency leakage into the control law.
+- PI, Kalman with optional stationary colored-frequency states, and free-running alternatives, no true phase or frequency leakage into the control law.
 - OADEV, MDEV, TDEV, MTIE, absolute time error, holdover, availability, frequency RMS, thermal RMS and saturation.
 - Deterministic independent random streams per source/channel/epoch, paired multi-seed sensitivity experiments, uncertainty of the paired mean, pair interactions.
 - Sampled PI and thermal frequency response including actuator, steady common-mode DLL/PLL/Hatch and measurement latency. Conditional linear phase-noise and Allan variance budgets account for multirate aliases and correlated temperature paths; empirical Welch auto/cross spectra retain correlations and missing epochs. Margins are sampled diagnostics, not a proof of stability.
@@ -61,6 +61,24 @@ Configuration change: former flat signal tracking parameters belong inside `rx.s
 ## Fractional actuator tuning
 
 `oscillator.actuator_modulation` selects nearest, error_feedback, dithered_feedback or stochastic code selection. Clocked modes specify update_period_s independently of plant cadence; every analog subinterval is integrated exactly. The physical LSB remains actuator_step. The optional signed actuator_switch_phase_s_per_lsb models an equivalent phase increment for each absolute code movement. Use the isolated `actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR` to resolve phase ripple and tones at a finer cadence than the long-time GNSS simulation. See [paired actuator and controller qualification](docs/qualification/20261211-actuator/README.md).
+
+## Bench calibration
+
+Each fitter takes a base scenario, explicit experiment options, and numeric CSV data, then writes a held-out qualification report and an updated scenario. See [calibration experiments](docs/qualification/20261211-calibration/README.md) for executable examples and controlled validation data generators.
+
+```sh
+cargo run --release --locked -- calibrate-dac BASE.json OPTIONS.json SETTLED.csv OUTPUT_DIR
+cargo run --release --locked -- fit-dac-transient BASE.json OPTIONS.json PHASE_STEPS.csv OUTPUT_DIR
+cargo run --release --locked -- fit-thermal BASE.json OPTIONS.json TEMPERATURES.csv OUTPUT_DIR
+cargo run --release --locked -- fit-oscillator BASE.json OPTIONS.json PHASE.csv OUTPUT_DIR
+```
+
+- Static DAC: settled fractional frequency at integer codes, sparse or dense knots, endpoint gain, INL, observed adjacent DNL, repeatability, direction differences. The physical transfer and monotonic controller calibration are separate.
+- DAC dynamics: timestamp, applied code and phase immediately before each code change, with all transitions logged. Select the analog pole from a training-only grid and identify signed/rectified impulses and exponential tails. Controller-known dynamics are independent of the physical response.
+- Thermal: timestamp, ambient temperature, heater power held until the next timestamp, and oven/crystal temperature observations. Missing temperature samples are allowed. Crystal time constant is identified only with crystal observations.
+- Oscillator: uniformly sampled phase relative to an external reference, with gaps preserved. Fit white phase measurement noise, white FM, random-walk FM and independently weighted OU modes using exact Allan-variance kernels. Apply the fit to the plant, controller priors, or both explicitly; do not silently apply observation noise or detrended drift as oscillator noise.
+
+All fits use chronological training/held-out segments. Unmodeled reference noise, environmental correlations, inadequate excitation and extrapolation remain measurement-design limitations; a small residual does not prove a physical decomposition is unique.
 
 ## Validation
 

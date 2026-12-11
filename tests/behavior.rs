@@ -1410,3 +1410,73 @@ fn fractional_tuning_reduces_coarse_reference_limit_cycle() -> Result<(), String
     assert!(fractional.actuator_code_activity_per_s > 0.0);
     Ok(())
 }
+
+#[test]
+fn colored_frequency_prior_predicts_through_delayed_measurements() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        clock_filter::OuPrior,
+        replay::{ReferenceSource, ReplaySample, ReplayTrace},
+    };
+    let mut c = no_noise();
+    c.duration_s = 14_400.0;
+    c.warmup_s = 3600.0;
+    c.receiver_period_steps = 10;
+    c.rx.latency_epochs = 2;
+    c.controller.mode = ControlMode::Kalman;
+    c.controller.natural_period_s = 180.0;
+    c.controller.kalman_measurement_floor_s = 1e-12;
+    c.controller.kalman_phase_white_fm = 0.0;
+    c.oscillator.flicker_tau_s = vec![50.0];
+    c.oscillator.flicker_fm_per_pole = 2e-10;
+    c.controller.kalman_frequency_rw = 2e-10 * (2.0_f64 / 50.0).sqrt();
+    let mut samples = vec![
+        ReplaySample::PhaseAndRate {
+            error_s: 0.0,
+            rate_error: 0.0
+        };
+        1441
+    ];
+    samples[0] = ReplaySample::Phase { error_s: 0.0 };
+    c.rx.source = ReferenceSource::Replay {
+        trace: ReplayTrace {
+            label: "colored frequency prediction".into(),
+            reference: "ideal".into(),
+            epoch_label: "relative".into(),
+            provenance: "synthetic stationary OU oscillator".into(),
+            period_s: 10.0,
+            start_s: 0.0,
+            phase_sigma_s: 1e-12,
+            rate_sigma: 1e-15,
+            samples,
+        },
+    };
+    let measure = |c: &Scenario| -> Result<f64, String> {
+        let rows = run(c)?;
+        Ok(summarize(
+            &rows,
+            c.step_s,
+            c.warmup_s,
+            &[10.0, 100.0],
+            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator),
+            c.thermal.setpoint_c,
+        )?
+        .phase_rms_s)
+    };
+    let mut free = 0.0;
+    let mut colored = 0.0;
+    c.controller.kalman_frequency_rw = 0.0;
+    c.controller.kalman_ou_modes = vec![OuPrior {
+        correlation_s: 50.0,
+        sigma: 2e-10,
+    }];
+    for seed in [42, 43, 44] {
+        c.seed = seed;
+        c.controller.mode = ControlMode::FreeRunning;
+        free += measure(&c)?;
+        c.controller.mode = ControlMode::Kalman;
+        colored += measure(&c)?;
+    }
+    assert!(colored < 0.01 * free, "colored {colored:e}, free {free:e}");
+    assert!(colored / 3.0 < 10e-9);
+    Ok(())
+}
