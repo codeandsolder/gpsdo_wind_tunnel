@@ -16,36 +16,50 @@ fn dac(mode: Modulation) -> Oscillator {
 
 #[test]
 fn fractional_modulator_conserves_requested_code_area_with_variable_commands_and_rails() {
-    let o = dac(Modulation::ErrorFeedback {
-        update_period_s: 0.1,
-    });
-    let mut a = Actuator::new(&o, 1);
-    let mut requested_phase = 0.0;
-    let mut actual_phase = 0.0;
-    let dt = 0.1;
-    let mut previous_endpoint = 0.0;
-    for n in 0..10_000 {
-        let wanted = match n % 7 {
-            0 => 0.35,
-            1 => -0.75,
-            2 => 10.0,
-            3 => -10.0,
-            4 => 5.2,
-            5 => -4.3,
-            _ => 0.0,
-        };
-        let request = wanted * o.actuator_step;
-        let result = a.advance(request, f64::from(n) * dt, dt);
-        // From the differential equation, analog integrated phase plus
-        // tau times endpoint change gives the exact digital code area.
-        let code = (result.mean * dt + o.actuator_tau_s * (result.endpoint - previous_endpoint))
-            / (dt * o.actuator_step);
-        assert!((code - code.round()).abs() < 1e-10, "non-DAC code {code}");
-        assert!(code.abs() <= 10.0 + 1e-10);
-        previous_endpoint = result.endpoint;
-        requested_phase += request * dt;
-        actual_phase += code.round() * o.actuator_step * dt;
-        assert!((requested_phase - actual_phase).abs() <= 0.50001 * o.actuator_step * dt);
+    for (mode, bound) in [
+        (
+            Modulation::ErrorFeedback {
+                update_period_s: 0.1,
+            },
+            0.50001,
+        ),
+        (
+            Modulation::DitheredFeedback {
+                update_period_s: 0.1,
+            },
+            1.00001,
+        ),
+    ] {
+        let o = dac(mode);
+        let mut a = Actuator::new(&o, 1);
+        let mut requested_phase = 0.0;
+        let mut actual_phase = 0.0;
+        let dt = 0.1;
+        let mut previous_endpoint = 0.0;
+        for n in 0..10_000 {
+            let wanted = match n % 7 {
+                0 => 0.35,
+                1 => -0.75,
+                2 => 10.0,
+                3 => -10.0,
+                4 => 5.2,
+                5 => -4.3,
+                _ => 0.0,
+            };
+            let request = wanted * o.actuator_step;
+            let result = a.advance(request, f64::from(n) * dt, dt);
+            // From the differential equation, analog integrated phase plus
+            // tau times endpoint change gives the exact digital code area.
+            let code = (result.mean * dt
+                + o.actuator_tau_s * (result.endpoint - previous_endpoint))
+                / (dt * o.actuator_step);
+            assert!((code - code.round()).abs() < 1e-10, "non-DAC code {code}");
+            assert!(code.abs() <= 10.0 + 1e-10);
+            previous_endpoint = result.endpoint;
+            requested_phase += request * dt;
+            actual_phase += code.round() * o.actuator_step * dt;
+            assert!((requested_phase - actual_phase).abs() <= bound * o.actuator_step * dt);
+        }
     }
 }
 
@@ -56,6 +70,9 @@ fn clocked_dac_integrates_identically_across_unaligned_plant_boundaries() {
             update_period_s: 0.17,
         },
         Modulation::Stochastic {
+            update_period_s: 0.17,
+        },
+        Modulation::DitheredFeedback {
             update_period_s: 0.17,
         },
     ] {
@@ -202,5 +219,47 @@ fn isolated_probe_supports_dac_rates_that_exceed_day_long_simulation_budget() ->
     )?;
     assert_eq!(report.report.analyzed_samples, 10000);
     assert!(report.report.code_activity_per_s > 9000.0);
+    Ok(())
+}
+
+#[test]
+fn randomized_feedback_breaks_half_code_periodicity_without_phase_random_walk() -> Result<(), String>
+{
+    use gpsdo_wind_tunnel::actuator_probe::{Options, characterize};
+    let mut cfg = Scenario::default();
+    cfg.oscillator = dac(Modulation::ErrorFeedback {
+        update_period_s: 0.1,
+    });
+    let options = Options {
+        command: 0.5 * cfg.oscillator.actuator_step,
+        sample_period_s: 0.005,
+        duration_s: 120.0,
+        warmup_s: 20.0,
+        segment_samples: 16384,
+    };
+    let shaped = characterize(&cfg, options)?;
+    cfg.oscillator.actuator_modulation = Modulation::DitheredFeedback {
+        update_period_s: 0.1,
+    };
+    let randomized = characterize(&cfg, options)?;
+    cfg.oscillator.actuator_modulation = Modulation::Stochastic {
+        update_period_s: 0.1,
+    };
+    let stochastic = characterize(&cfg, options)?;
+    let peak_at = |r: &gpsdo_wind_tunnel::actuator_probe::ResultData| {
+        r.spectrum
+            .iter()
+            .filter(|p| (p.frequency_hz - 5.0).abs() < 2.0 * r.report.resolution_hz)
+            .map(|p| p.phase_psd_rad2_per_hz)
+            .fold(0.0, f64::max)
+    };
+    assert!(peak_at(&randomized) < peak_at(&shaped) * 0.1);
+    assert!(
+        randomized.report.centered_detrended_phase_rms_s
+            < stochastic.report.centered_detrended_phase_rms_s * 0.1
+    );
+    assert!(
+        randomized.report.mean_frequency_error.abs() < cfg.oscillator.actuator_step * 0.1 / 100.0
+    );
     Ok(())
 }

@@ -11,6 +11,9 @@ pub enum Modulation {
     Nearest,
     /// First-order error feedback at a physical DAC update cadence.
     ErrorFeedback { update_period_s: f64 },
+    /// Randomized first-order error feedback; bounded code-area error
+    /// with decorrelated quantization thresholds.
+    DitheredFeedback { update_period_s: f64 },
     /// Independent, unbiased stochastic rounding at each DAC update.
     Stochastic { update_period_s: f64 },
 }
@@ -18,9 +21,9 @@ impl Modulation {
     fn period(self) -> Option<f64> {
         match self {
             Self::Nearest => None,
-            Self::ErrorFeedback { update_period_s } | Self::Stochastic { update_period_s } => {
-                Some(update_period_s)
-            }
+            Self::ErrorFeedback { update_period_s }
+            | Self::DitheredFeedback { update_period_s }
+            | Self::Stochastic { update_period_s } => Some(update_period_s),
         }
     }
 
@@ -128,25 +131,32 @@ impl Actuator {
         a
     }
 
+    fn stochastic_code(&self, desired: f64) -> f64 {
+        let lo = desired.floor();
+        let draw = uniform(self.seed, 112, 0, self.tick);
+        lo + f64::from(u8::from(draw < desired - lo))
+    }
+
     fn update_code(&mut self, command: f64) -> f64 {
         let limit = (self.range / self.step).floor();
         let wanted = (command / self.step).clamp(-limit, limit);
         let code = match self.modulation {
             Modulation::Nearest => wanted.round(),
-            Modulation::ErrorFeedback { .. } => {
+            Modulation::ErrorFeedback { .. } | Modulation::DitheredFeedback { .. } => {
                 // In code units. For any sequence of bounded desired codes,
                 // cumulative digital quantization error telescopes to the
                 // bounded residual, including while held at either rail.
                 let adjusted = wanted + self.residual;
-                let code = adjusted.round().clamp(-limit, limit);
+                let code = if matches!(self.modulation, Modulation::DitheredFeedback { .. }) {
+                    self.stochastic_code(adjusted)
+                } else {
+                    adjusted.round()
+                }
+                .clamp(-limit, limit);
                 self.residual = adjusted - code;
                 code
             }
-            Modulation::Stochastic { .. } => {
-                let lo = wanted.floor();
-                let draw = uniform(self.seed, 112, 0, self.tick);
-                lo + f64::from(u8::from(draw < wanted - lo))
-            }
+            Modulation::Stochastic { .. } => self.stochastic_code(wanted),
         };
         let activity = (code - self.code).abs();
         self.code = code;
