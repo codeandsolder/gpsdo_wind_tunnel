@@ -423,7 +423,7 @@ impl<'a> GnssReceiver<'a> {
                 ch.lose_lock();
                 continue;
             }
-            let cn0_dbhz = s.zenith_cn0_dbhz + 10.0 * sin_el.max(0.01).log10()
+            let cn0_dbhz = s.zenith_cn0_dbhz
                 - self.budget.noise_figure_db
                 - self.budget.implementation_loss_db
                 - r.interference_loss_db;
@@ -450,7 +450,7 @@ impl<'a> GnssReceiver<'a> {
                     epoch,
                     seed,
                     key ^ signal.carrier_hz.to_bits().rotate_left(17),
-                    cn0_dbhz + signal.cn0_offset_db,
+                    cn0_dbhz + signal.cn0_offset_db + signal.elevation_gain.relative_db(sin_el),
                     nondispersive + dispersive + mp.code_m[b] / sin_el + C * signal.code_bias_s,
                     nondispersive - dispersive
                         + mp.carrier_m[b] / sin_el

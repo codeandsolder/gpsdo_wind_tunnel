@@ -157,6 +157,7 @@ pub struct Signal {
     pub coherent_integration_s: f64,
     /// Relative received C/N0 (including signal-specific front-end loss).
     pub cn0_offset_db: f64,
+    pub elevation_gain: crate::elevation::Gain,
     /// Uncalibrated residual code and carrier delays after signal-specific
     /// satellite/receiver bias correction, in seconds.
     pub code_bias_s: f64,
@@ -172,6 +173,7 @@ impl Default for Signal {
             pll_bandwidth_hz: 10.0,
             coherent_integration_s: 0.02,
             cn0_offset_db: 0.0,
+            elevation_gain: crate::elevation::Gain::default(),
             code_bias_s: 0.0,
             carrier_bias_s: 0.0,
             cycle_slip_rate_per_s: 1e-5,
@@ -540,6 +542,9 @@ impl Scenario {
                 .any(|x| x.start_s < 0.0 || x.end_s <= x.start_s)
         {
             return Err("configuration outside supported numerical domain".into());
+        }
+        for signal in &r.signals {
+            signal.elevation_gain.validate()?;
         }
         s.multipath.resolve(&r.signals)?;
         Ok(())

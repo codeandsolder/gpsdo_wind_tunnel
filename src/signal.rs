@@ -31,9 +31,9 @@ pub fn full_mask(n: usize) -> u16 {
 }
 
 /// Minimize nominal independent code variance with the constraints that
-/// sum(w)=1 and sum(w*f^-2)=0. The relative C/N0 scales are independent of
-/// elevation, so weights stay constant throughout a continuous combination
-/// arc. The same weights are used for carrier to avoid dispersive divergence.
+/// sum(w)=1 and sum(w*f^-2)=0. The nominal zenith C/N0 scales deliberately stay constant throughout
+/// a continuous combination arc, even with band-specific elevation patterns.
+/// This avoids changing the carrier ambiguity coefficients within an arc. The same weights are used for carrier to avoid dispersive divergence.
 /// No single-band fallback in an ionosphere-free scenario.
 #[must_use]
 pub fn weights(signals: &[Signal], mask: u16) -> Option<[f64; MAX_SIGNALS]> {

@@ -217,10 +217,18 @@ fn geometry(
 ) -> Option<Geometry> {
     let tag = t - pseudorange / C;
     let mut tx = tag;
-    for _ in 0..3 {
-        tx = tag - track.state(tx)?.clock_s;
+    let mut state = track.state(tx)?;
+    for _ in 0..4 {
+        let next = tag - state.clock_s;
+        if (next - tx).abs() < 1e-10 {
+            break;
+        }
+        tx = next;
+        state = track.state(tx)?;
     }
-    let state = track.state(tx)?;
+    if (tag - state.clock_s - tx).abs() > 1e-9 {
+        return None;
+    }
     let mut delay = norm(sub(state.position_m, receiver)) / C;
     let mut pos = state.position_m;
     for _ in 0..3 {
@@ -374,6 +382,49 @@ pub struct NoiseBin {
     pub normalized_leave_one_out_m: Summary,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct ProfileAccumulator {
+    rows: u64,
+    code: [u64; 2],
+    phase: [u64; 2],
+    cn0: [Stats; 2],
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct ProfileBin {
+    pub elevation_min_deg: i32,
+    pub observed_rows: u64,
+    pub code_observations: [u64; 2],
+    pub carrier_observations: [u64; 2],
+    pub cn0_dbhz: [Summary; 2],
+}
+#[derive(Debug, Default)]
+struct SignalProfile(BTreeMap<i32, ProfileAccumulator>);
+impl SignalProfile {
+    fn observe(&mut self, el: f64, o: &SatelliteObservation) {
+        let key = ((el / 10.0).floor() as i32 * 10).min(80);
+        let b = self.0.entry(key).or_default();
+        b.rows += 1;
+        for i in 0..2 {
+            b.code[i] += u64::from(o.code_m[i].is_some());
+            b.phase[i] += u64::from(o.phase_cycles[i].is_some() && o.lli[i] & 2 == 0);
+            if let Some(v) = o.cn0_dbhz[i] {
+                b.cn0[i].add(v);
+            }
+        }
+    }
+    fn report(&self) -> Vec<ProfileBin> {
+        self.0
+            .iter()
+            .map(|(&el, b)| ProfileBin {
+                elevation_min_deg: el,
+                observed_rows: b.rows,
+                code_observations: b.code,
+                carrier_observations: b.phase,
+                cn0_dbhz: b.cn0.map(|s| s.summary()),
+            })
+            .collect()
+    }
+}
 const VARIANTS: [&str; 5] = [
     "raw",
     "code_bias",
@@ -466,6 +517,8 @@ pub struct Report {
     pub carrier_increment_error_s: Summary,
     pub noise_training_bins: Vec<NoiseBin>,
     pub heldout_noise_bins: Vec<NoiseBin>,
+    pub training_signal_profile: Vec<ProfileBin>,
+    pub heldout_signal_profile: Vec<ProfileBin>,
     pub assumptions: Vec<String>,
 }
 
@@ -486,6 +539,10 @@ struct Processor<'a, W> {
     metadata: Option<Metadata>,
     history: BTreeMap<String, Arc>,
     noise: NoiseModel,
+    training_profile: SignalProfile,
+    heldout_profile: SignalProfile,
+    training_reference_rows: Vec<(f64, Vec<Obs>)>,
+    training_finalized: bool,
     heldout_noise: NoiseModel,
     variants: [VariantStats; 5],
     reference_integral: Option<(f64, f64)>,
@@ -514,7 +571,13 @@ impl<W: Write> Processor<'_, W> {
                 {
                     return Err("RINEX marker, antenna, or unapplied receiver-clock convention differs from station configuration".into());
                 }
-                if self.metadata.as_ref().is_some_and(|old| old != &meta) {
+                if self.metadata.as_ref().is_some_and(|old| {
+                    old.marker != meta.marker
+                        || old.marker_number != meta.marker_number
+                        || old.antenna_type != meta.antenna_type
+                        || old.antenna_serial != meta.antenna_serial
+                        || old.arp_offset_neu_m != meta.arp_offset_neu_m
+                }) {
                     return Err("RINEX station metadata changed within experiment".into());
                 }
                 self.metadata = Some(meta);
@@ -535,35 +598,38 @@ impl<W: Write> Processor<'_, W> {
         Ok(())
     }
     fn observation(&mut self, t: f64, o: SatelliteObservation, sun: Vec3) -> Option<Obs> {
-        let [Some(a), Some(b)] = o.code_m else {
-            self.history.remove(&o.satellite);
-            return None;
-        };
-        let [Some(cn0_a), Some(cn0_b)] = o.cn0_dbhz else {
-            self.history.remove(&o.satellite);
-            return None;
-        };
-        let cn0 = cn0_a.min(cn0_b);
-        if cn0 < self.opt.min_cn0_dbhz {
-            self.history.remove(&o.satellite);
-            return None;
-        }
         let old = self.history.remove(&o.satellite);
-        let Some(g) = self.tracks.get(&o.satellite).and_then(|track| {
-            geometry(
-                track,
-                t,
-                combination(self.weights, [a, b]),
-                self.clock.position,
-                sun,
-            )
-        }) else {
+        let pseudorange = match o.code_m {
+            [Some(a), Some(b)] => combination(self.weights, [a, b]),
+            [Some(a), None] | [None, Some(a)] => a,
+            [None, None] => return None,
+        };
+        let Some(g) = self
+            .tracks
+            .get(&o.satellite)
+            .and_then(|track| geometry(track, t, pseudorange, self.clock.position, sun))
+        else {
             self.no_geometry += 1;
             return None;
         };
         let sin_el = dot(g.ray, self.local.z).clamp(-1.0, 1.0);
         let elevation = sin_el.asin().to_degrees();
         if elevation < self.opt.elevation_mask_deg {
+            return None;
+        }
+        if t < self.opt.training_end_s {
+            self.training_profile.observe(elevation, &o);
+        } else {
+            self.heldout_profile.observe(elevation, &o);
+        }
+        let [Some(a), Some(b)] = o.code_m else {
+            return None;
+        };
+        let [Some(cn0_a), Some(cn0_b)] = o.cn0_dbhz else {
+            return None;
+        };
+        let cn0 = cn0_a.min(cn0_b);
+        if cn0 < self.opt.min_cn0_dbhz {
             return None;
         }
         let meta = self.metadata.as_ref()?;
@@ -643,6 +709,22 @@ impl<W: Write> Processor<'_, W> {
             rate_mps: rate,
         })
     }
+    fn finalize_training(&mut self) {
+        if self.training_finalized {
+            return;
+        }
+        for (reference, obs) in self.training_reference_rows.drain(..) {
+            for (value, stats) in solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m)
+                .iter()
+                .zip(&mut self.variants)
+            {
+                if let Some(value) = value {
+                    stats.train.add(value - reference);
+                }
+            }
+        }
+        self.training_finalized = true;
+    }
     fn epoch(
         &mut self,
         t: f64,
@@ -674,6 +756,9 @@ impl<W: Write> Processor<'_, W> {
         // cannot reconnect an old carrier ambiguity.
         self.history.retain(|_, p| p.t == t);
         let training = t < self.opt.training_end_s;
+        if !training {
+            self.finalize_training();
+        }
         if !training && self.noise.all.n == 0 {
             return Err("no training observations before held-out interval".into());
         }
@@ -690,12 +775,12 @@ impl<W: Write> Processor<'_, W> {
                 self.fixes += 1;
             }
             if let Some(reference) = reference {
-                for (value, stats) in fix.iter().zip(&mut self.variants) {
-                    if let Some(value) = value {
-                        let error = value - reference;
-                        if training {
-                            stats.train.add(error);
-                        } else {
+                if training {
+                    self.training_reference_rows.push((reference, obs.clone()));
+                } else {
+                    for (value, stats) in fix.iter().zip(&mut self.variants) {
+                        if let Some(value) = value {
+                            let error = value - reference;
                             stats.heldout.add(error);
                             if stats.train.n > 0 {
                                 stats.calibrated_heldout.add(error - stats.train.mean);
@@ -783,12 +868,13 @@ impl<W: Write> Processor<'_, W> {
             documents:self.documents,epochs:self.epochs,code_fixes:self.fixes,carrier_rate_fixes:self.rates,
             selected_observations:self.selected,missing_geometry:self.no_geometry,missing_bias:self.no_bias,missing_antenna:self.no_antenna,carrier_outliers:self.outliers,
             comparison:VARIANTS.into_iter().zip(self.variants).map(|(name,s)|Comparison{name:name.into(),training_reference_error_s:s.train.summary(),heldout_reference_error_s:s.heldout.summary(),heldout_after_training_offset_s:s.calibrated_heldout.summary()}).collect(),
-            carrier_increment_error_s:self.carrier_comparison.summary(),noise_training_bins:self.noise.report(),heldout_noise_bins:self.heldout_noise.report(),
+            carrier_increment_error_s:self.carrier_comparison.summary(),noise_training_bins:self.noise.report(),heldout_noise_bins:self.heldout_noise.report(),training_signal_profile:self.training_profile.report(),heldout_signal_profile:self.heldout_profile.report(),
             assumptions:vec![
                 "GPS-only surveyed static station; precise SP3/CLK with declared Bias-SINEX clock reference and matching ANTEX release. Bias and clock products can still have different datums; provenance is explicit.".into(),
                 "Code observations are combined ionosphere-free; model includes satellite clock relativity, transmit-time and Earth rotation, receiver and satellite antenna PCO/PCV, ARP offsets, code OSBs and pressure/wet neutral atmosphere approximation.".into(),
                 "ANTEX phase corrections approximate code antenna delays; group-delay variation, site displacement, detailed meteorology, higher-order ionosphere and receiver hardware bias are not independently modeled. Nominal satellite yaw and phase wind-up omit eclipse maneuvers and EOP.".into(),
-                "Training-only leave-one-out residual second moments estimate relative code weights, with shrinkage. Exact published station-clock epochs are compared without interpolation, and constant offset is estimated only on training. Station reference shares GNSS products and is not independent UTC truth.".into(),
+                "Training-only leave-one-out residual second moments estimate relative code weights, with shrinkage. Exact training clock offsets are evaluated with the frozen final training weights; training CSV learned fixes are online estimates. Exact published station-clock epochs are compared without interpolation, and constant offset is estimated only on training. Station reference shares GNSS products and is not independent UTC truth.".into(),
+                "Per-band C/N0 and code/carrier counts are conditional on RINEX rows containing at least one selected code and visible product geometry; they are not absolute acquisition probability.".into(),
                 "Carrier increments use continuous matched arcs and median-relative slip rejection; phase ambiguities cancel only within arcs. Complete reference-interval increments are compared without filling gaps.".into(),
             ]})
     }
@@ -870,6 +956,10 @@ pub fn analyze(
         metadata: None,
         history: BTreeMap::new(),
         noise: NoiseModel::default(),
+        training_profile: SignalProfile::default(),
+        heldout_profile: SignalProfile::default(),
+        training_reference_rows: Vec::new(),
+        training_finalized: false,
         heldout_noise: NoiseModel::default(),
         variants: Default::default(),
         reference_integral: None,
