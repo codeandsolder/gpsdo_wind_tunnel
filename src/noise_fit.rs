@@ -16,10 +16,19 @@ pub enum PhaseNoise {
     Fit,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Application {
+    PlantOnly,
+    ControllerPriorOnly,
+    PlantAndControllerPrior,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
     pub provenance: String,
+    pub application: Application,
     pub phase_column: String,
     pub sample_period_s: f64,
     pub training_duration_s: f64,
@@ -526,8 +535,8 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
         ]})
 }
 
-/// Populate only the oscillator's stochastic FM terms. Preserve the plant,
-/// controller, deterministic aging and observation noise configuration.
+/// Populate stochastic plant FM and/or independent controller process priors
+/// as explicitly selected. Preserve deterministic aging and observation noise.
 ///
 /// # Errors
 /// Unconverged fit or invalid resulting scenario.
@@ -535,27 +544,47 @@ pub fn apply(mut cfg: Scenario, report: &Report) -> Result<Scenario, String> {
     if !report.converged {
         return Err("oscillator fit has not converged".into());
     }
-    let o = &mut cfg.oscillator;
-    o.flicker_tau_s.clear();
-    o.flicker_relative_amplitudes.clear();
-    let mut amps = Vec::new();
-    for c in &report.components {
-        match c.component {
-            Component::WhitePhase => {}
-            Component::WhiteFm => o.white_fm_1s = c.amplitude,
-            Component::RandomWalkFm => o.rw_fm = c.amplitude,
-            Component::OuFm { correlation_s } => {
-                o.flicker_tau_s.push(correlation_s);
-                amps.push(c.amplitude);
+    if !matches!(report.options.application, Application::ControllerPriorOnly) {
+        let o = &mut cfg.oscillator;
+        o.flicker_tau_s.clear();
+        o.flicker_relative_amplitudes.clear();
+        let mut amps = Vec::new();
+        for c in &report.components {
+            match c.component {
+                Component::WhitePhase => {}
+                Component::WhiteFm => o.white_fm_1s = c.amplitude,
+                Component::RandomWalkFm => o.rw_fm = c.amplitude,
+                Component::OuFm { correlation_s } => {
+                    o.flicker_tau_s.push(correlation_s);
+                    amps.push(c.amplitude);
+                }
+            }
+        }
+        let scale = amps.iter().copied().fold(0.0_f64, f64::max);
+        o.flicker_fm_per_pole = scale;
+        o.flicker_relative_amplitudes = amps
+            .into_iter()
+            .map(|a| if scale > 0.0 { a / scale } else { 0.0 })
+            .collect();
+    }
+    if !matches!(report.options.application, Application::PlantOnly) {
+        let c = &mut cfg.controller;
+        c.kalman_ou_modes.clear();
+        for f in &report.components {
+            match f.component {
+                Component::WhitePhase => {}
+                Component::WhiteFm => c.kalman_phase_white_fm = f.amplitude,
+                Component::RandomWalkFm => c.kalman_frequency_rw = f.amplitude,
+                Component::OuFm { correlation_s } if f.amplitude > 0.0 => {
+                    c.kalman_ou_modes.push(crate::clock_filter::OuPrior {
+                        correlation_s,
+                        sigma: f.amplitude,
+                    })
+                }
+                Component::OuFm { .. } => {}
             }
         }
     }
-    let scale = amps.iter().copied().fold(0.0_f64, f64::max);
-    o.flicker_fm_per_pole = scale;
-    o.flicker_relative_amplitudes = amps
-        .into_iter()
-        .map(|a| if scale > 0.0 { a / scale } else { 0.0 })
-        .collect();
     cfg.validate()?;
     Ok(cfg)
 }

@@ -401,6 +401,7 @@ pub struct Controller {
     pub natural_period_s: f64,
     pub damping: f64,
     pub kalman_frequency_rw: f64,
+    pub kalman_ou_modes: Vec<crate::clock_filter::OuPrior>,
     pub kalman_phase_white_fm: f64,
     pub kalman_measurement_floor_s: f64,
     pub kalman_initial_frequency_sigma: f64,
@@ -413,6 +414,7 @@ impl Default for Controller {
             natural_period_s: 1800.0,
             damping: 0.8,
             kalman_frequency_rw: 2e-13,
+            kalman_ou_modes: Vec::new(),
             kalman_phase_white_fm: 2e-11,
             kalman_measurement_floor_s: 1e-9,
             kalman_initial_frequency_sigma: 1e-7,
@@ -564,6 +566,10 @@ impl Scenario {
             || o.flicker_relative_amplitudes
                 .iter()
                 .any(|&a| a < 0.0 || !(a * o.flicker_fm_per_pole).is_finite())
+            || c.kalman_ou_modes.len() > 32
+            || c.kalman_ou_modes
+                .iter()
+                .any(|p| p.correlation_s <= 0.0 || p.sigma <= 0.0)
             || o.flicker_tau_s.len() > 128
             || o.flicker_tau_s.iter().any(|&x| x <= 0.0)
             || r.stages.iter().any(|x| {

@@ -15,15 +15,13 @@ pub struct Loop<'a> {
     command: f64,
     integral: f64,
     last_fix: Option<f64>,
-    x: [f64; 2],
-    p: [[f64; 2]; 2],
+    filter: crate::clock_filter::Filter<'a>,
     /// Nominal actuator model; uses the commanded value, never truth.
     receiver_period_s: f64,
     actuator: crate::actuator::Actuator,
     actuator_phase: f64,
     actuator_history: VecDeque<(f64, f64)>,
     history_limit: usize,
-    filter_time_s: f64,
 }
 impl<'a> Loop<'a> {
     pub fn new(scenario: &'a Scenario) -> Self {
@@ -37,42 +35,14 @@ impl<'a> Loop<'a> {
             command: 0.0,
             integral: 0.0,
             last_fix: None,
-            x: [0.0; 2],
-            p: [
-                [cfg.kalman_initial_phase_sigma_s.powi(2), 0.0],
-                [0.0, cfg.kalman_initial_frequency_sigma.powi(2)],
-            ],
+            filter: crate::clock_filter::Filter::new(cfg),
             receiver_period_s,
             actuator: crate::actuator::Actuator::nominal(&scenario.oscillator, scenario.seed),
             actuator_phase: 0.0,
             actuator_history: VecDeque::from([(0.0, 0.0)]),
             history_limit: latency_epochs as usize + 2,
-            filter_time_s: 0.0,
         }
     }
-    fn propagate(&mut self, time_s: f64) {
-        let dt = time_s - self.filter_time_s;
-        let q = self.cfg.kalman_frequency_rw.powi(2);
-        let w = self.cfg.kalman_phase_white_fm.powi(2);
-        self.x[0] += dt * self.x[1];
-        let p = self.p;
-        self.p = [
-            [
-                p[0][0]
-                    + dt * (p[0][1] + p[1][0])
-                    + dt * dt * p[1][1]
-                    + q * dt.powi(3) / 3.0
-                    + w * dt,
-                p[0][1] + dt * p[1][1] + q * dt.powi(2) / 2.0,
-            ],
-            [
-                p[1][0] + dt * p[1][1] + q * dt.powi(2) / 2.0,
-                p[1][1] + q * dt,
-            ],
-        ];
-        self.filter_time_s = time_s;
-    }
-
     fn actuator_phase_at(&self, time_s: f64) -> Option<f64> {
         let tolerance = 1e-7 * self.receiver_period_s;
         self.actuator_history
@@ -85,7 +55,7 @@ impl<'a> Loop<'a> {
     fn measure(&mut self, fix: Fix, now: f64, omega: f64) {
         // Anchor the posterior at the measurement epoch, not its arrival.
         // Fixed receiver latency preserves the order of observation epochs.
-        if fix.time_s <= self.filter_time_s || fix.time_s > now {
+        if fix.time_s <= self.filter.time_s || fix.time_s > now {
             return;
         }
         let Some(applied_phase) = self.actuator_phase_at(fix.time_s) else {
@@ -105,70 +75,12 @@ impl<'a> Loop<'a> {
                 self.actuator_phase_at(start)
                     .map(|p| (f - (applied_phase - p) / period, sigma.max(1e-15).powi(2)))
             });
-        if let Some((rate, rate_variance)) =
-            rate.filter(|_| start >= self.filter_time_s - 1e-7 * period)
-        {
-            self.propagate(start.max(self.filter_time_s));
-            let dt = fix.time_s - self.filter_time_s;
-            let q = self.cfg.kalman_frequency_rw.powi(2);
-            let w = self.cfg.kalman_phase_white_fm.powi(2);
-            let p = self.p;
-            let x = self.x;
-            self.propagate(fix.time_s);
-            // Joint prior of end phase, end frequency and interval-average
-            // frequency. Integrated random-walk and white FM enter both
-            // observations, so their process-noise covariance is retained.
-            let phase_rate = p[0][1] + dt * p[1][1] + q * dt.powi(2) / 3.0 + w;
-            let freq_rate = p[1][1] + q * dt / 2.0;
-            let mut joint = [
-                [self.p[0][0], self.p[0][1], phase_rate],
-                [self.p[1][0], self.p[1][1], freq_rate],
-                [phase_rate, freq_rate, p[1][1] + q * dt / 3.0 + w / dt],
-            ];
-            let mut mean = [self.x[0], self.x[1], x[1]];
-            update(&mut mean, &mut joint, 0, phase, phase_variance);
-            update(&mut mean, &mut joint, 2, rate, rate_variance);
-            self.x = [mean[0], mean[1]];
-            self.p = [[joint[0][0], joint[0][1]], [joint[1][0], joint[1][1]]];
-        } else {
-            self.propagate(fix.time_s);
-            update(&mut self.x, &mut self.p, 0, phase, phase_variance);
-        }
-        let predicted_phase =
-            self.x[0] + (now - self.filter_time_s) * self.x[1] + self.actuator_phase;
-        self.command = (-self.x[1] - omega * predicted_phase).clamp(self.bounds[0], self.bounds[1]);
+        self.filter
+            .condition(fix.time_s, start, phase, phase_variance, rate);
+        let (phase, frequency) = self.filter.predict_command(now, self.receiver_period_s);
+        let predicted_phase = phase + self.actuator_phase;
+        self.command = (-frequency - omega * predicted_phase).clamp(self.bounds[0], self.bounds[1]);
     }
-}
-
-fn update<const N: usize>(
-    x: &mut [f64; N],
-    p: &mut [[f64; N]; N],
-    idx: usize,
-    value: f64,
-    variance: f64,
-) {
-    let innovation = value - x[idx];
-    let denom = p[idx][idx] + variance;
-    if denom <= 0.0 || !denom.is_finite() {
-        return;
-    }
-    let k: [f64; N] = std::array::from_fn(|i| p[i][idx] / denom);
-    for (state, gain) in x.iter_mut().zip(k) {
-        *state += gain * innovation;
-    }
-    // Joseph form preserves positive semidefiniteness under roundoff.
-    let old = *p;
-    let m: [[f64; N]; N] = std::array::from_fn(|i| {
-        std::array::from_fn(|j| f64::from(u8::from(i == j)) - if j == idx { k[i] } else { 0.0 })
-    });
-    *p = std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            (0..N)
-                .map(|a| (0..N).map(|b| m[i][a] * old[a][b] * m[j][b]).sum::<f64>())
-                .sum::<f64>()
-                + k[i] * variance * k[j]
-        })
-    });
 }
 
 impl Discipline for Loop<'_> {

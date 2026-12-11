@@ -7,6 +7,7 @@ use gpsdo_wind_tunnel::{
 fn options() -> Options {
     Options {
         provenance: "Controlled phase record with known noise".into(),
+        application: gpsdo_wind_tunnel::noise_fit::Application::PlantOnly,
         phase_column: "phase_s".into(),
         sample_period_s: 1.0,
         training_duration_s: 120_000.0,
