@@ -30,7 +30,6 @@ pub fn rf_budget(rx: &Receiver) -> RfBudget {
 
 #[derive(Debug, Default)]
 struct Band {
-    multipath: Ou,
     dll_noise: Ou,
     pll_noise: Ou,
     acquisition_elapsed: f64,
@@ -43,7 +42,6 @@ struct Band {
 }
 impl Band {
     fn lose_lock(&mut self) {
-        // Multipath evolves independently of lock state.
         self.locked = false;
         self.acquisition_elapsed = 0.0;
         self.code_track = None;
@@ -60,7 +58,7 @@ impl Band {
 struct Channel {
     orbit: [Ou; 3],
     clock: Ou,
-    multipath: Ou,
+    multipath: crate::multipath::State,
     bands: Vec<Band>,
     mask: u16,
     hatch: Option<f64>,
@@ -68,11 +66,11 @@ struct Channel {
 }
 
 impl Channel {
-    fn new(n: usize) -> Self {
+    fn new(n: usize, multipath: &crate::multipath::Resolved) -> Self {
         Self {
             orbit: Default::default(),
             clock: Ou::default(),
-            multipath: Ou::default(),
+            multipath: multipath.state(),
             bands: (0..n).map(|_| Band::default()).collect(),
             mask: 0,
             hatch: None,
@@ -293,22 +291,24 @@ pub struct GnssReceiver<'a> {
     tropo: Ou,
     common_clock: Ou,
     front_end: ReceiverFrontEnd,
+    multipath: crate::multipath::Resolved,
     observations: Vec<Observation>,
     queue: VecDeque<Option<Fix>>,
 }
 
 impl<'a> GnssReceiver<'a> {
-    pub fn new(cfg: &'a Scenario) -> Self {
+    pub fn new(cfg: &'a Scenario) -> Result<Self, String> {
         let (site, up) = orbit::site_ecef(&cfg.site);
         let count = if cfg.sky.recorded.tracks.is_empty() {
             (cfg.sky.planes * cfg.sky.satellites_per_plane) as usize
         } else {
             cfg.sky.recorded.tracks.len()
         };
-        Self {
+        let multipath = cfg.sky.multipath.resolve(&cfg.rx.signals)?;
+        Ok(Self {
             cfg,
             channels: (0..count)
-                .map(|_| Channel::new(cfg.rx.signals.len()))
+                .map(|_| Channel::new(cfg.rx.signals.len(), &multipath))
                 .collect(),
             site,
             assumed_site: add(site, cfg.site.survey_error_m),
@@ -318,9 +318,10 @@ impl<'a> GnssReceiver<'a> {
             tropo: Ou::default(),
             common_clock: Ou::default(),
             front_end: ReceiverFrontEnd::new(&cfg.rx),
+            multipath,
             observations: Vec::with_capacity(count),
             queue: VecDeque::new(),
-        }
+        })
     }
 
     pub fn observations(&self) -> &[Observation] {
@@ -361,8 +362,18 @@ impl<'a> GnssReceiver<'a> {
         let delay = self.front_end.delay(self.cfg, epoch);
         self.observations.clear();
         for (i, ch) in self.channels.iter_mut().enumerate() {
-            let id = i as u32;
-            let key = i as u64;
+            let recorded = s.recorded.tracks.get(i);
+            let id = if let Some(track) = recorded {
+                // Recorded GPS tracks are validated before construction.
+                let Some(prn) = track.gps_prn() else {
+                    ch.lose_lock();
+                    continue;
+                };
+                prn
+            } else {
+                i as u32
+            };
+            let key = u64::from(id) | if recorded.is_some() { 1 << 32 } else { 0 };
             let error = std::array::from_fn(|axis| {
                 ch.orbit[axis].advance(
                     s.ephemeris_sigma_m,
@@ -377,23 +388,8 @@ impl<'a> GnssReceiver<'a> {
                 dt,
                 z(13, key),
             );
-            let mp = ch.multipath.advance(
-                s.multipath_sigma_m,
-                s.multipath_correlation_s,
-                dt,
-                z(14, key),
-            );
-            let independent_mp: [f64; MAX_SIGNALS] = std::array::from_fn(|b| {
-                ch.bands.get_mut(b).map_or(0.0, |band| {
-                    band.multipath.advance(
-                        s.multipath_sigma_m,
-                        s.multipath_correlation_s,
-                        dt,
-                        z(19, key + 256 * b as u64),
-                    )
-                })
-            });
-            let (predicted, truth, clock_residual) = if let Some(track) = s.recorded.tracks.get(i) {
+            let mp = ch.multipath.advance(&self.multipath, seed, key, sample, dt);
+            let (predicted, truth, clock_residual) = if let Some(track) = recorded {
                 let epoch = time_s + s.recorded.start_offset_s;
                 let truth = crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t));
                 let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
@@ -447,20 +443,17 @@ impl<'a> GnssReceiver<'a> {
             let mut mask = 0_u16;
             for (b, (state, signal)) in ch.bands.iter_mut().zip(&r.signals).enumerate() {
                 let dispersive = iono * iono_mapping * signal::ionosphere_scale(signal.carrier_hz);
-                let multipath = (mp * r.multipath_correlation.sqrt()
-                    + independent_mp[b] * (1.0 - r.multipath_correlation).sqrt())
-                    / sin_el;
                 bands[b] = track_band(
                     state,
                     signal,
                     r,
                     epoch,
                     seed,
-                    key + 256 * b as u64,
+                    key ^ signal.carrier_hz.to_bits().rotate_left(17),
                     cn0_dbhz + signal.cn0_offset_db,
-                    nondispersive + dispersive + multipath + C * signal.code_bias_s,
+                    nondispersive + dispersive + mp.code_m[b] / sin_el + C * signal.code_bias_s,
                     nondispersive - dispersive
-                        + s.carrier_multipath_ratio * multipath
+                        + mp.carrier_m[b] / sin_el
                         + C * signal.carrier_bias_s,
                 );
                 if bands[b].is_some() {
@@ -515,13 +508,11 @@ impl<'a> GnssReceiver<'a> {
             ch.hatch = Some(code_residual);
             // Shared atmosphere is accounted for in the joint covariance
             // rather than being incorrectly averaged as independent noise.
-            let mp_variance = (s.multipath_sigma_m / sin_el).powi(2)
-                * (r.multipath_correlation
-                    + (1.0 - r.multipath_correlation) * weights.iter().map(|w| w * w).sum::<f64>());
+            let mp_variance = self.multipath.combination_variance(weights, dt, sin_el);
             let sigma = (code_var
                 + s.ephemeris_sigma_m.powi(2)
                 + (C * s.satellite_clock_sigma_s).powi(2)
-                + mp_variance)
+                + mp_variance.code_m2)
                 .sqrt()
                 .max(1e-6);
             let rate_sigma = (carrier_var
@@ -529,11 +520,8 @@ impl<'a> GnssReceiver<'a> {
                 + 2.0
                     * (C * s.satellite_clock_sigma_s).powi(2)
                     * -(-dt / s.satellite_clock_correlation_s).exp_m1()
-                + 2.0
-                    * mp_variance
-                    * s.carrier_multipath_ratio.powi(2)
-                    * -(-dt / s.multipath_correlation_s).exp_m1())
-            .sqrt()
+                + mp_variance.carrier_difference_m2)
+                .sqrt()
                 / dt;
             self.observations.push(Observation {
                 sat_id: id,

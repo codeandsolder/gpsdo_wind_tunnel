@@ -119,6 +119,15 @@ impl ProductTrack {
 
 impl Track {
     #[must_use]
+    pub fn gps_prn(&self) -> Option<u32> {
+        let name = self.name.as_bytes();
+        if name.len() != 3 || name[0] != b'G' || !name[1..].iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        let prn = u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0');
+        (prn > 0).then_some(prn)
+    }
+    #[must_use]
     pub fn model_state(&self, time_s: f64, received_by_s: f64) -> Option<SatelliteState> {
         match &self.model {
             ModelTrack::Truth => self.truth.state(time_s),
@@ -148,7 +157,7 @@ impl RecordedSky {
                     !messages.is_empty() && messages.iter().all(crate::broadcast::Ephemeris::valid)
                 }
             };
-            if track.name.is_empty()
+            if track.gps_prn().is_none()
                 || !names.insert(&track.name)
                 || !track.truth.validate()
                 || !model_valid

@@ -60,7 +60,7 @@ impl Default for Study {
                 "atmosphere",
                 &["/sky/ionosphere_sigma_m", "/sky/troposphere_sigma_m"],
             ),
-            ("multipath", &["/sky/multipath_sigma_m"]),
+            ("multipath", &["/sky/multipath/zenith_scale_m"]),
             (
                 "receiver_tracking",
                 &[

@@ -89,7 +89,7 @@ pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
         crate::replay::ReferenceSource::Model => simulate(
             cfg,
             &mut plant,
-            &mut GnssReceiver::new(cfg),
+            &mut GnssReceiver::new(cfg)?,
             &mut discipline,
         ),
         crate::replay::ReferenceSource::Replay { trace } => simulate(

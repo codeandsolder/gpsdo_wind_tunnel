@@ -18,7 +18,7 @@ fn no_noise() -> Scenario {
     c.sky.common_clock_sigma_s = 0.0;
     c.sky.ionosphere_sigma_m = 0.0;
     c.sky.troposphere_sigma_m = 0.0;
-    c.sky.multipath_sigma_m = 0.0;
+    c.sky.multipath.zenith_scale_m = 0.0;
     c.sky.zenith_cn0_dbhz = 100.0;
     c.rx.stages.clear();
     c.rx.calibrated_delay_s = 0.0;
@@ -897,7 +897,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     });
     cfg.rx.acquisition_s = 2.0;
     cfg.validate()?;
-    let mut rx = GnssReceiver::new(&cfg);
+    let mut rx = GnssReceiver::new(&cfg)?;
     let mut prior = std::collections::BTreeMap::new();
     let mut masks = std::collections::BTreeSet::new();
     let mut valid = 0;
@@ -938,7 +938,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     cfg.rx.signals.truncate(2);
     cfg.sky.zenith_cn0_dbhz = 100.0;
     cfg.rx.signals[1].cn0_offset_db = -100.0;
-    let mut rx = GnssReceiver::new(&cfg);
+    let mut rx = GnssReceiver::new(&cfg)?;
     for i in 1..10 {
         assert!(
             rx.observe(ReceiverEpoch {
@@ -1131,5 +1131,86 @@ fn empirical_replay_respects_measurement_time_cadence_missing_data_and_outages()
     assert!(gpsdo_wind_tunnel::budget::analyze(&cfg, &[1.0], 4096).is_err());
     cfg.receiver_period_steps = 2;
     assert!(run(&cfg).is_err(), "replay must not silently resample");
+    Ok(())
+}
+
+#[test]
+fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        config::Signal,
+        multipath::{BandGain, Mixing, Mode, Model},
+    };
+    let signals = vec![
+        Signal::default(),
+        Signal {
+            carrier_hz: 1_227_600_000.0,
+            ..Signal::default()
+        },
+    ];
+    let mix = |a, b| Mixing::Bands {
+        gains: vec![
+            BandGain {
+                carrier_hz: signals[0].carrier_hz,
+                gain: a,
+            },
+            BandGain {
+                carrier_hz: signals[1].carrier_hz,
+                gain: b,
+            },
+        ],
+    };
+    let model = Model {
+        zenith_scale_m: 1.0,
+        modes: vec![
+            Mode {
+                correlation_s: 2.0,
+                code: mix(2.0, -1.0),
+                carrier: mix(0.2, 0.5),
+            },
+            Mode {
+                correlation_s: 50.0,
+                code: mix(1.0, 3.0),
+                carrier: mix(0.0, -0.3),
+            },
+        ],
+    };
+    let resolved = model.resolve(&signals)?;
+    let mut weights = [0.0; 8];
+    weights[0] = 2.0;
+    weights[1] = -1.0;
+    let v = resolved.combination_variance(weights, 1.0, 1.0);
+    assert!((v.code_m2 - 26.0).abs() < 1e-12);
+    let expected =
+        2.0 * (0.1_f64.powi(2) * -(-0.5_f64).exp_m1() + 0.3_f64.powi(2) * -(-0.02_f64).exp_m1());
+    assert!((v.carrier_difference_m2 - expected).abs() < 1e-12);
+    assert!(resolved.code_variogram(0, 1, 1.0, 1.0)[2] < 0.0);
+    assert!(resolved.code_variogram(0, 1, 1000.0, 1.0)[2] > 0.0);
+    let mut state = resolved.state();
+    let mut sum = 0.0;
+    let mut rate = 0.0;
+    let mut previous = None;
+    for i in 0..100_000 {
+        let m = state.advance(&resolved, 71, 1, i, 1.0);
+        sum += (2.0 * m.code_m[0] - m.code_m[1]).powi(2);
+        let y = 2.0 * m.carrier_m[0] - m.carrier_m[1];
+        if let Some(last) = previous {
+            let d: f64 = y - last;
+            rate += d * d;
+        }
+        previous = Some(y);
+    }
+    assert!((sum / 100_000.0 / v.code_m2 - 1.0).abs() < 0.05);
+    assert!((rate / 99_999.0 / expected - 1.0).abs() < 0.05);
+    let mut reversed = signals.clone();
+    reversed.reverse();
+    let reverse = model.resolve(&reversed)?;
+    let mut state_a = resolved.state();
+    let mut state_b = reverse.state();
+    for i in 0..10 {
+        let a = state_a.advance(&resolved, 71, 1, i, 1.0);
+        let b = state_b.advance(&reverse, 71, 1, i, 1.0);
+        assert_eq!(a.code_m[0], b.code_m[1]);
+        assert_eq!(a.carrier_m[1], b.carrier_m[0]);
+    }
     Ok(())
 }

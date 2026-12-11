@@ -7,6 +7,7 @@ pub mod control;
 pub mod coupling;
 pub mod ephemeris;
 pub mod metrics;
+pub mod multipath;
 pub mod noise;
 pub mod orbit;
 pub mod plant;

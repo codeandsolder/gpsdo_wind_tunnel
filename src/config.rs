@@ -81,9 +81,7 @@ pub struct Sky {
     pub ionosphere_shell_height_m: f64,
     pub troposphere_sigma_m: f64,
     pub atmosphere_correlation_s: f64,
-    pub multipath_sigma_m: f64,
-    pub multipath_correlation_s: f64,
-    pub carrier_multipath_ratio: f64,
+    pub multipath: crate::multipath::Model,
     pub zenith_cn0_dbhz: f64,
     pub recorded: crate::ephemeris::RecordedSky,
 }
@@ -106,9 +104,7 @@ impl Default for Sky {
             ionosphere_shell_height_m: 350_000.0,
             troposphere_sigma_m: 0.1,
             atmosphere_correlation_s: 900.0,
-            multipath_sigma_m: 0.4,
-            multipath_correlation_s: 60.0,
-            carrier_multipath_ratio: 0.02,
+            multipath: crate::multipath::Model::default(),
             zenith_cn0_dbhz: 46.0,
             recorded: crate::ephemeris::RecordedSky::default(),
         }
@@ -191,8 +187,6 @@ pub struct Receiver {
     /// One signal uses single-frequency timing. Two or more select a
     /// first-order ionosphere-free combination of simultaneously locked bands.
     pub signals: Vec<Signal>,
-    /// Cross-band correlation of multipath on a single satellite (0..=1).
-    pub multipath_correlation: f64,
     pub acquisition_cn0_dbhz: f64,
     pub tracking_cn0_dbhz: f64,
     pub acquisition_s: f64,
@@ -238,7 +232,6 @@ impl Default for Receiver {
                 },
             ],
             signals: vec![Signal::default()],
-            multipath_correlation: 1.0,
             acquisition_cn0_dbhz: 30.0,
             tracking_cn0_dbhz: 26.0,
             acquisition_s: 5.0,
@@ -442,7 +435,6 @@ impl Scenario {
             s.common_clock_correlation_s,
             s.atmosphere_correlation_s,
             s.ionosphere_shell_height_m,
-            s.multipath_correlation_s,
             r.acquisition_search_hz,
             r.tracking_residual_limit_hz,
             r.tracking_slew_limit_hz_per_s,
@@ -469,8 +461,6 @@ impl Scenario {
             s.common_clock_sigma_s,
             s.ionosphere_sigma_m,
             s.troposphere_sigma_m,
-            s.multipath_sigma_m,
-            s.carrier_multipath_ratio,
             r.acquisition_s,
             r.nav_decode_latency_s,
             r.timestamp_resolution_s,
@@ -513,7 +503,6 @@ impl Scenario {
             || r.acquisition_cn0_dbhz < r.tracking_cn0_dbhz
             || r.latency_epochs > 10000
             || r.stages.len() > 128
-            || !(0.0..=1.0).contains(&r.multipath_correlation)
             || r.signals.is_empty()
             || r.signals.len() > crate::signal::MAX_SIGNALS
             || r.signals.iter().any(|b| {
@@ -552,6 +541,7 @@ impl Scenario {
         {
             return Err("configuration outside supported numerical domain".into());
         }
+        s.multipath.resolve(&r.signals)?;
         Ok(())
     }
 }
