@@ -53,6 +53,9 @@ impl Curve {
                 let Some(b) = points.get(i) else {
                     return a.fractional_frequency;
                 };
+                if code == b.code as f64 {
+                    return b.fractional_frequency;
+                }
                 let f = (code - a.code as f64) / (b.code - a.code) as f64;
                 a.fractional_frequency + f * (b.fractional_frequency - a.fractional_frequency)
             }
