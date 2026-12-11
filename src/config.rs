@@ -548,7 +548,7 @@ impl Scenario {
         {
             return Err("configuration outside supported numerical domain".into());
         }
-        o.actuator_modulation.validate(o, self.duration_s)?;
+        crate::actuator::Actuator::validate(o, self.duration_s)?;
         for signal in &r.signals {
             signal.elevation_gain.validate()?;
         }

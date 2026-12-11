@@ -180,3 +180,27 @@ fn isolated_probe_resolves_expected_half_code_tone_and_ideal_path_is_quiet() -> 
     assert!(ideal.report.small_angle_ssb_power_dbc.is_none());
     Ok(())
 }
+
+#[test]
+fn isolated_probe_supports_dac_rates_that_exceed_day_long_simulation_budget() -> Result<(), String>
+{
+    use gpsdo_wind_tunnel::actuator_probe::{Options, characterize};
+    let mut cfg = Scenario::default();
+    cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
+        update_period_s: 0.0001,
+    };
+    assert!(cfg.validate().is_err(), "day-long run exceeds event budget");
+    let report = characterize(
+        &cfg,
+        Options {
+            command: 0.5 * cfg.oscillator.actuator_step,
+            sample_period_s: 0.00001,
+            duration_s: 0.1,
+            warmup_s: 0.0,
+            segment_samples: 8192,
+        },
+    )?;
+    assert_eq!(report.report.analyzed_samples, 10000);
+    assert!(report.report.code_activity_per_s > 9000.0);
+    Ok(())
+}

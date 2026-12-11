@@ -74,7 +74,6 @@ fn db(power: f64) -> Option<f64> {
 /// # Errors
 /// Invalid experiment dimensions, command, actuator parameters or spectrum.
 pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> {
-    cfg.validate()?;
     let o = &cfg.oscillator;
     if !opt.sample_period_s.is_finite()
         || opt.sample_period_s <= 0.0
@@ -98,7 +97,7 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
             "probe requires enough post-warmup samples for a power-of-two Welch segment".into(),
         );
     }
-    o.actuator_modulation.validate(o, opt.duration_s)?;
+    Actuator::validate(o, opt.duration_s)?;
     let ideal_cfg = crate::config::Oscillator {
         actuator_step: 0.0,
         actuator_modulation: Modulation::Nearest,

@@ -58,7 +58,7 @@ pub struct Output {
     pub endpoint: f64,
     /// Sum of absolute digital code changes, in LSBs, within this interval.
     pub code_activity: f64,
-    /// Absolute switching phase accumulated within this interval (signed by coefficient).
+    /// Switching phase accumulated within this interval (signed by coefficient).
     pub switching_phase_s: f64,
 }
 
@@ -76,6 +76,30 @@ pub struct Actuator {
     tick: u64,
 }
 impl Actuator {
+    /// Validate the independent tuning path over the requested duration.
+    ///
+    /// # Errors
+    /// Nonphysical or nonfinite parameters, invalid code grid or update cadence.
+    pub fn validate(o: &Oscillator, duration_s: f64) -> Result<(), String> {
+        if !duration_s.is_finite()
+            || duration_s <= 0.0
+            || !o.actuator_range.is_finite()
+            || o.actuator_range <= 0.0
+            || !o.actuator_tau_s.is_finite()
+            || o.actuator_tau_s <= 0.0
+            || !o.actuator_step.is_finite()
+            || o.actuator_step < 0.0
+            || !o.actuator_gain.is_finite()
+            || o.actuator_gain < 0.0
+            || !o.actuator_switch_phase_s_per_lsb.is_finite()
+            || !o.nominal_hz.is_finite()
+            || o.nominal_hz <= 0.0
+        {
+            return Err("invalid tuning path parameters".into());
+        }
+        o.actuator_modulation.validate(o, duration_s)
+    }
+
     /// Construct physical tuning path; scenario validation precedes simulation.
     #[must_use]
     pub fn new(o: &Oscillator, seed: u64) -> Self {
@@ -146,6 +170,7 @@ impl Actuator {
     }
 
     /// Advance over [start, start+dt) with a constant requested command.
+    /// Call on successive contiguous intervals beginning at time zero.
     /// DAC ticks are absolute multiples of their physical update period;
     /// arbitrary alignment with the plant grid is supported. Tick at the
     /// right endpoint belongs to the following interval. All subinterval
