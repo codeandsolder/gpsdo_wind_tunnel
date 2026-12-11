@@ -60,7 +60,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -88,6 +88,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cfg.rx.source = gpsdo_wind_tunnel::replay::ReferenceSource::Replay { trace };
             cfg.validate()?;
             write_json(Path::new(out), &cfg)?;
+        }
+        [cmd, first, second, period, lags, out, files @ ..] if cmd == "calibrate-rinex" => {
+            use std::io::{BufRead, BufReader};
+            let cfg = gpsdo_wind_tunnel::calibration::CalibrationConfig {
+                signals: [first.clone(), second.clone()],
+                period_s: period.parse()?,
+                lags: lags
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<Vec<usize>, _>>()?,
+            };
+            if files.is_empty() {
+                return Err("provide RINEX observation files or - for stdin".into());
+            }
+            let mut readers: Vec<Box<dyn BufRead>> = Vec::new();
+            for file in files {
+                if file == "-" {
+                    readers.push(Box::new(BufReader::new(std::io::stdin())));
+                } else {
+                    readers.push(Box::new(BufReader::new(std::fs::File::open(file)?)));
+                }
+            }
+            let report = gpsdo_wind_tunnel::calibration::analyze(readers, cfg)?;
+            write_json(Path::new(out), &report)?;
+            println!(
+                "{} matched observations in {} carrier arcs",
+                report.matched_observations, report.carrier_arcs
+            );
         }
         [cmd, truth, out, args @ ..] if cmd == "import-products" => import_files(truth, out, args)?,
         [cmd, truth, out] if cmd == "import-sp3" => {

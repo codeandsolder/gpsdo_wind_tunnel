@@ -878,9 +878,11 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     };
     let mut cfg = no_noise();
     cfg.sky.ionosphere_sigma_m = 10.0;
-    cfg.sky.zenith_cn0_dbhz = 100.0;
+    cfg.sky.zenith_cn0_dbhz = 140.0;
+    // Ideal tracking isolates first-order cancellation from thermal noise.
     cfg.rx.measurement_mode = ObservationMode::CarrierSmoothedCode;
-    cfg.rx.signals[0].pll_bandwidth_hz = 2.0;
+    cfg.rx.signals[0].dll_bandwidth_hz = 10.0;
+    cfg.rx.signals[0].pll_bandwidth_hz = 10.0;
     let primary = cfg.rx.signals[0].clone();
     cfg.rx.signals.push(Signal {
         carrier_hz: 1_227_600_000.0,
@@ -915,7 +917,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
         if let Some(fix) = fix {
             valid += 1;
             assert!(
-                (fix.phase_s - phase).abs() < 5e-12,
+                (fix.phase_s - phase).abs() < 2e-12,
                 "phase {}",
                 fix.phase_s - phase
             );
@@ -934,6 +936,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     assert!(valid > 190);
     assert!(masks.contains(&0b011) && masks.contains(&0b111));
     cfg.rx.signals.truncate(2);
+    cfg.sky.zenith_cn0_dbhz = 100.0;
     cfg.rx.signals[1].cn0_offset_db = -100.0;
     let mut rx = GnssReceiver::new(&cfg);
     for i in 1..10 {
@@ -951,6 +954,115 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
             .is_none()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differences()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        calibration::{CalibrationConfig, analyze, multipath_combinations},
+        orbit::C,
+        signal::ionosphere_scale,
+    };
+    use std::{fmt::Write as _, io::Cursor};
+    let f = [1_575_420_000.0, 1_227_600_000.0];
+    let a = f.map(ionosphere_scale);
+    let observable = |t: f64| {
+        let geometry = 20_000_000.0 + 123.456 * t + t * t;
+        let iono = 10.0 + 0.3 * t;
+        let code = [
+            geometry + a[0] * iono + 1.5 + 0.1 * t,
+            geometry + a[1] * iono - 0.7 - 0.2 * t,
+        ];
+        let phase = [
+            geometry - a[0] * iono + 100.0,
+            geometry - a[1] * iono - 50.0,
+        ];
+        (code, phase)
+    };
+    let (p, l) = observable(0.0);
+    let first = multipath_combinations(p, l, f);
+    let (p, l) = observable(10.0);
+    let last = multipath_combinations(p, l, f);
+    assert!((last[0] - first[0] - 1.0).abs() < 1e-7);
+    assert!((last[1] - first[1] + 2.0).abs() < 1e-7);
+    let mut rinex = String::new();
+    for (data, label) in [
+        (
+            "     3.04           OBSERVATION DATA    G: GPS",
+            "RINEX VERSION / TYPE",
+        ),
+        ("G    6 C1C L1C S1C C2W L2W S2W", "SYS / # / OBS TYPES"),
+        (
+            "  2026    11    28     0     0    0.0000000     GPS",
+            "TIME OF FIRST OBS",
+        ),
+        ("DBHZ", "SIGNAL STRENGTH UNIT"),
+        ("", "END OF HEADER"),
+    ] {
+        writeln!(rinex, "{data:<60}{label}").map_err(|e| e.to_string())?;
+    }
+    for t in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10] {
+        let (p, l) = observable(f64::from(t));
+        let lli = if t == 3 {
+            1
+        } else if t == 8 {
+            2
+        } else {
+            0
+        };
+        writeln!(rinex, "> 2026 11 28 00 00 {t:02}.0000000  0  1").map_err(|e| e.to_string())?;
+        writeln!(
+            rinex,
+            "G01{:14.3}  {:14.3}{lli}7{:14.3}  {:14.3}  {:14.3}07{:14.3}  ",
+            p[0],
+            l[0] * f[0] / C,
+            47.0,
+            p[1],
+            l[1] * f[1] / C,
+            42.0
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let report = analyze(
+        [Cursor::new(rinex)],
+        CalibrationConfig {
+            signals: ["1C".into(), "2W".into()],
+            period_s: 1.0,
+            lags: vec![1, 2, 3],
+        },
+    )?;
+    assert_eq!(report.epochs, 10);
+    assert_eq!(report.matched_observations, 9);
+    assert_eq!(report.carrier_arcs, 4);
+    assert_eq!(report.flagged_lock_losses, 1);
+    assert_eq!(report.rejected_half_cycle, 1);
+    assert_eq!(report.lags[0].aggregate.count, 5);
+    assert_eq!(report.lags[1].aggregate.count, 2);
+    assert_eq!(report.lags[2].aggregate.count, 0);
+    let mean = report.lags[0]
+        .aggregate
+        .mean
+        .ok_or("missing calibration differences")?;
+    assert!((mean[0] - 0.1 / 2.0_f64.sqrt()).abs() < 0.002);
+    assert!((mean[1] + 0.2 / 2.0_f64.sqrt()).abs() < 0.002);
+    assert!(
+        (report
+            .cn0_second_minus_first_mean_db
+            .ok_or("missing C/N0")?
+            + 5.0)
+            .abs()
+            < 1e-12
+    );
+    assert_eq!(
+        report.lags[0]
+            .by_min_cn0_dbhz
+            .get(&40)
+            .ok_or("missing C/N0 bin")?
+            .count,
+        5
+    );
     Ok(())
 }
 
