@@ -133,7 +133,8 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
     let flicker = o
         .flicker_tau_s
         .iter()
-        .map(|&tau| integrated_ou_psd(o.flicker_fm_per_pole, tau, period, f))
+        .enumerate()
+        .map(|(i, &tau)| integrated_ou_psd(o.flicker_amplitude(i), tau, period, f))
         .sum::<f64>();
     let rf_delay = cfg
         .rx

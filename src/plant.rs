@@ -140,7 +140,7 @@ impl ClockPlant for Plant<'_> {
             .map(|(i, (pole, &tau))| {
                 let key = i as u64;
                 pole.advance(
-                    o.flicker_fm_per_pole,
+                    o.flicker_amplitude(i),
                     tau,
                     dt,
                     [z(108, key), z(103, key), z(109, key)],

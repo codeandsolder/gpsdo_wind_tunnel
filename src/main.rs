@@ -62,7 +62,7 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 fn usage() -> &'static str {
-    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR | station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR | station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE... | apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json... | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
+    "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | fit-oscillator BASE.json OPTIONS.json PHASE.csv OUTPUT_DIR | actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR | station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR | station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE... | apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json... | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -77,6 +77,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let trace: gpsdo_wind_tunnel::replay::ReplayTrace = read(trace)?;
             let cfg = trace.into_scenario()?;
             write_json(Path::new(out), &cfg)?;
+        }
+        [cmd, base, options, phase, out] if cmd == "fit-oscillator" => {
+            use gpsdo_wind_tunnel::noise_fit::{Options, apply, identify, read_phase};
+            let cfg: Scenario = read(base)?;
+            let options: Options = read(options)?;
+            let samples = read_phase(
+                std::io::BufReader::new(std::fs::File::open(phase)?),
+                &options,
+            )?;
+            let report = identify(&samples, options)?;
+            let out = Path::new(out);
+            std::fs::create_dir_all(out)?;
+            write_json(&out.join("report.json"), &report)?;
+            let cfg = apply(cfg, &report)?;
+            write_json(&out.join("scenario.json"), &cfg)?;
         }
         [cmd, path, poles, out] if cmd == "fit-variogram" => {
             #[derive(serde::Deserialize)]

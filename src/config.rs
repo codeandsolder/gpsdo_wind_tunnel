@@ -267,6 +267,8 @@ pub struct Oscillator {
     /// Standard deviation of each log-spaced OU flicker approximation pole.
     pub flicker_fm_per_pole: f64,
     pub flicker_tau_s: Vec<f64>,
+    /// Per-pole amplitude relative to the common flicker scale; empty means all unity.
+    pub flicker_relative_amplitudes: Vec<f64>,
     pub aging_per_s: f64,
     pub turnover_c: f64,
     pub linear_tempco_per_k: f64,
@@ -290,6 +292,17 @@ pub struct Oscillator {
     pub actuator_tau_s: f64,
     pub actuator_noise: f64,
 }
+impl Oscillator {
+    #[must_use]
+    pub fn flicker_amplitude(&self, index: usize) -> f64 {
+        self.flicker_fm_per_pole
+            * self
+                .flicker_relative_amplitudes
+                .get(index)
+                .copied()
+                .unwrap_or(1.0)
+    }
+}
 impl Default for Oscillator {
     fn default() -> Self {
         Self {
@@ -300,6 +313,7 @@ impl Default for Oscillator {
             rw_fm: 2e-13,
             flicker_fm_per_pole: 3e-12,
             flicker_tau_s: vec![1.0, 10.0, 100.0, 1000.0, 10000.0],
+            flicker_relative_amplitudes: Vec::new(),
             aging_per_s: 1e-15,
             turnover_c: 55.0,
             linear_tempco_per_k: 1e-10,
@@ -541,6 +555,11 @@ impl Scenario {
             || crate::signal::weights(&r.signals, crate::signal::full_mask(r.signals.len()))
                 .is_none()
             || t.heater_max_w < t.heater_min_w
+            || (!o.flicker_relative_amplitudes.is_empty()
+                && o.flicker_relative_amplitudes.len() != o.flicker_tau_s.len())
+            || o.flicker_relative_amplitudes
+                .iter()
+                .any(|&a| a < 0.0 || !(a * o.flicker_fm_per_pole).is_finite())
             || o.flicker_tau_s.len() > 128
             || o.flicker_tau_s.iter().any(|&x| x <= 0.0)
             || r.stages.iter().any(|x| {

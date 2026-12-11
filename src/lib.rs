@@ -15,6 +15,7 @@ pub mod ephemeris;
 pub mod metrics;
 pub mod multipath;
 pub mod noise;
+pub mod noise_fit;
 pub mod orbit;
 pub mod plant;
 pub mod replay;
