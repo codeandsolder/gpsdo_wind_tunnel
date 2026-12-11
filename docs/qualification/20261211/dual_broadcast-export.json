@@ -1,0 +1,14 @@
+{
+  "mode": "dual_broadcast",
+  "calibration_seconds": 21600,
+  "heldout_seconds": 64800,
+  "phase_sigma_s": 2.89936822388671e-10,
+  "rate_sigma": 0.0,
+  "phase_epochs": 64530,
+  "rate_epochs": 0,
+  "heldout_phase_mean_s": -7.244253964899069e-10,
+  "heldout_phase_rms_s": 7.652141062154641e-10,
+  "source_digests": [
+    "highrate-dual_broadcast.npz sha256=6d65f0a0c8ea947fd1686ac9ef943a8daf55886f09374efdea0b7fe30affc299"
+  ]
+}

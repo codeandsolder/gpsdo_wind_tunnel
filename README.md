@@ -20,8 +20,8 @@ All configuration fields use SI units unless the name indicates otherwise. Parti
 ## Modeling boundary
 
 - GPS SP3-c/d orbit and independent RINEX CLK truth/model import, causal RINEX 3 GPS LNAV model, or synthetic Kepler orbits, ECEF geometry, receive/transmit time, separate ephemeris and satellite clock residuals, common reference errors, correlated ionosphere/troposphere and multipath.
-- Configurable RF cascade with Friis noise figure, implementation loss, delay and temperature drift. Per-channel C/N0, acquisition/lock, DLL/PLL reduced-order response and noise, cycle slips, code and carrier residuals, carrier-derived Doppler and Hatch smoothing.
-- Surveyed position or joint position-clock weighted least squares, timestamp jitter, quantization and latency.
+- Configurable RF cascade with Friis noise figure, implementation loss, delay and temperature drift. Independent frequency-specific C/N0, acquisition/lock, DLL/PLL response and noise, cycle slips, code and carrier residuals, carrier-derived Doppler and Hatch smoothing; dynamically selected ionosphere-free combinations.
+- Surveyed position or joint position-clock generalized least squares with correlated atmospheric errors, timestamp jitter, quantization and latency.
 - White/flicker/random-walk FM with exact stochastic interval integration, aging, temperature polynomial, supply pushing, quantized bounded actuator with first-order dynamics, two-node thermal plant and oven PI.
 - Shared measured or stochastic disturbance ports with direct gain and first-order transfer poles; separate core phase, receiver delay and output delay.
 - PI, two-state Kalman and free-running alternatives, no true phase or frequency leakage into the control law.
@@ -34,6 +34,23 @@ See [model equations and limitations](docs/model.md). The defaults are illustrat
 ## Measured inputs and coupling
 
 Use `import-products TRUTH.sp3 SCENARIO.json --truth-clock TRUTH.clk --broadcast NAV.rnx --site-ecef X Y Z` for causal GPS LNAV model replay against precise truth, or `--model-orbit MODEL.sp3 --model-clock MODEL.clk` for retrospective precise-product comparisons. Clock and orbit files can have independent sample rates. Precise products must use GPS time and matching reference frames. The convenience `import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json` uses embedded SP3 clocks. See `examples/coupled.json` for one measured disturbance driving several transfer functions, and `examples/interactions.json` for paired factorial studies.
+
+## Multi-frequency receiver and observation calibration
+
+`rx.signals` lists independent signal chains by carrier frequency; the default is L1. Two or more configured frequencies use an ionosphere-free combination of simultaneously tracked bands (at least two); no single-frequency fallback. `sky.multipath` describes signed code/carrier loadings on independent OU modes. It can describe bands absent from a receiver design, permitting paired comparisons with identical environmental disturbances. See `examples/multiband.json` and `examples/signal-grid.json`.
+
+```sh
+cargo run --release --locked -- study examples/multiband.json examples/signal-grid.json results/signal-grid
+uv run tools/decode_rinex.py /path/to/observations/*.crx.gz | cargo run --release --locked -- calibrate-rinex 1C 2W 1 1,2,5,10,30,60,120,300 calibration.json -
+cargo run --release --locked -- fit-variogram calibration.json auto fit.json
+uv run tools/export_wroc_reference.py /path/to/wroc-archive reference.json --mode dual_rts
+cargo run --release --locked -- import-replay reference.json scenario.json
+cargo run --release --locked -- run scenario.json results/replay
+```
+
+The observation calibration reports geometry-free code/carrier variograms and cross-band covariance, not separately identified multipath and thermal processes. The empirical receiver source replays exact-grid reference-product errors and available interval carrier-rate errors without filling gaps. Its reference is explicitly a comparison product, not UTC truth. The importer disables additional receiver delay/jitter; these may subsequently be configured.
+
+Configuration change: former flat signal tracking parameters belong inside `rx.signals`; former scalar multipath and fixed cross-band correlation parameters are replaced by `sky.multipath`. Historical qualification inputs belong to their recorded revisions.
 
 ## Validation
 

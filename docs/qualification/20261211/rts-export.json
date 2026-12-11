@@ -1,0 +1,14 @@
+{
+  "mode": "rts",
+  "calibration_seconds": 21600,
+  "heldout_seconds": 64800,
+  "phase_sigma_s": 4.1717933797999807e-10,
+  "rate_sigma": 0.0,
+  "phase_epochs": 64501,
+  "rate_epochs": 0,
+  "heldout_phase_mean_s": -9.527235794049085e-10,
+  "heldout_phase_rms_s": 1.4324800862447487e-09,
+  "source_digests": [
+    "highrate-broadcast.npz sha256=d1223ac57edcecaff51e5264179d788fc846b70b996e6a4b3722feeb982e2001"
+  ]
+}

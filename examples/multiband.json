@@ -1,0 +1,24 @@
+{
+  "duration_s": 14400,
+  "warmup_s": 3600,
+  "site": {
+    "latitude_deg": 51.1,
+    "longitude_deg": 17.03
+  },
+  "rx": {
+    "signals": [
+      {
+        "carrier_hz": 1575420000.0
+      },
+      {
+        "carrier_hz": 1227600000.0,
+        "cn0_offset_db": -1.6
+      },
+      {
+        "carrier_hz": 1176450000.0,
+        "cn0_offset_db": 2.86,
+        "code_rms_bandwidth_hz": 3000000.0
+      }
+    ]
+  }
+}

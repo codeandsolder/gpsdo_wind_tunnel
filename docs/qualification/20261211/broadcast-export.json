@@ -1,0 +1,15 @@
+{
+  "mode": "broadcast",
+  "calibration_seconds": 21600,
+  "heldout_seconds": 64800,
+  "phase_sigma_s": 4.053425803010568e-10,
+  "rate_sigma": 2.7916508925544688e-12,
+  "phase_epochs": 64501,
+  "rate_epochs": 64499,
+  "heldout_phase_mean_s": 5.127866397772089e-09,
+  "heldout_phase_rms_s": 5.805257910508588e-09,
+  "source_digests": [
+    "highrate-broadcast.npz sha256=d1223ac57edcecaff51e5264179d788fc846b70b996e6a4b3722feeb982e2001",
+    "highrate-carrier-matched.npz sha256=e1341e074237c7cf0505c52884c8d5ac3283d56de13c0f2ba661988c58410ffe"
+  ]
+}

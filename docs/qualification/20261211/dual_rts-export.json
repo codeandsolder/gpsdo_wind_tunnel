@@ -1,0 +1,15 @@
+{
+  "mode": "dual_rts",
+  "calibration_seconds": 21600,
+  "heldout_seconds": 64800,
+  "phase_sigma_s": 3.198134296616127e-10,
+  "rate_sigma": 7.11899738620937e-13,
+  "phase_epochs": 64530,
+  "rate_epochs": 64528,
+  "heldout_phase_mean_s": -7.950026704555168e-10,
+  "heldout_phase_rms_s": 8.572600253389165e-10,
+  "source_digests": [
+    "highrate-dual_broadcast.npz sha256=6d65f0a0c8ea947fd1686ac9ef943a8daf55886f09374efdea0b7fe30affc299",
+    "highrate-carrier-matched.npz sha256=e1341e074237c7cf0505c52884c8d5ac3283d56de13c0f2ba661988c58410ffe"
+  ]
+}
