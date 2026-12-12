@@ -153,7 +153,7 @@ pub fn visit(
     run_validated(ValidatedScenario::new(cfg)?, &mut emit)
 }
 
-fn run_validated(
+pub(crate) fn run_validated(
     validated: ValidatedScenario<'_>,
     emit: &mut (impl FnMut(Sample) -> Result<(), String> + ?Sized),
 ) -> Result<(), String> {

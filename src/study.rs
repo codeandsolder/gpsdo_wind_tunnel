@@ -1,7 +1,7 @@
 //! Paired intervention experiments with common random numbers.
 //! Results are signed changes in physical metrics, not additive noise shares.
-use crate::config::Scenario;
-use crate::metrics::{Metrics, default_taus, simulate_metrics};
+use crate::config::{Scenario, ValidatedScenario};
+use crate::metrics::{Metrics, default_taus, simulate_metrics_validated};
 use crate::numeric::{Moments, count_f64};
 
 use num_traits::ToPrimitive;
@@ -469,7 +469,9 @@ fn additive_expected(a: f64, b: f64, baseline: f64) -> f64 {
 }
 
 fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>, String> {
-    // Parallel independent seeds without relying on process-global RNG state.
+    // Immutable scenario data and validation are shared by all seeds;
+    // each worker owns only the mutable simulation state.
+    let validated = ValidatedScenario::new(cfg)?;
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(seeds.len())
@@ -480,13 +482,9 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
             .chunks(chunk)
             .map(|group| {
                 scope.spawn(move || {
-                    let mut cfg = cfg.clone();
                     group
                         .iter()
-                        .map(|&seed| {
-                            cfg.seed = seed;
-                            simulate_metrics(&cfg, taus)
-                        })
+                        .map(|&seed| simulate_metrics_validated(validated.with_seed(seed), taus))
                         .collect::<Result<Vec<_>, String>>()
                 })
             })
@@ -501,6 +499,59 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
         Ok(out)
     })
 }
+fn evaluate_pairs(
+    cfg: &Scenario,
+    study: &Study,
+    taus: &[f64],
+    layout: &MetricLayout,
+    trials: &[Trial],
+    trial_values: &[Vec<Vec<f64>>],
+    baseline_values: &[Vec<f64>],
+) -> Result<(Vec<Interaction>, Vec<SkippedInteraction>), String> {
+    let mut interactions = Vec::new();
+    let mut skipped_interactions = Vec::new();
+    for i in 0..trials.len() {
+        for j in i + 1..trials.len() {
+            if trials[i].changes.iter().any(|a| {
+                trials[j]
+                    .changes
+                    .iter()
+                    .any(|b| overlaps(a.path(), b.path()))
+            }) {
+                skipped_interactions.push(SkippedInteraction {
+                    first: trials[i].name.clone(),
+                    second: trials[j].name.clone(),
+                    reason: "overlapping configuration changes".into(),
+                });
+                continue;
+            }
+            let mut changes = trials[i].changes.clone();
+            changes.extend(trials[j].changes.clone());
+            let variant = apply(cfg, &changes)?;
+            let joint = ensemble(&variant, &study.seeds, taus)?;
+            let expected: Vec<Vec<f64>> = trial_values[i]
+                .iter()
+                .zip(&trial_values[j])
+                .zip(baseline_values)
+                .map(|((a, b), z)| {
+                    a.iter()
+                        .zip(b)
+                        .zip(z)
+                        .map(|((&a, &b), &z)| additive_expected(a, b, z))
+                        .collect()
+                })
+                .collect();
+            let actual = layout.matrix(&joint)?;
+            interactions.push(Interaction {
+                first: trials[i].name.clone(),
+                second: trials[j].name.clone(),
+                effects: layout.compare(&expected, &actual)?,
+            });
+        }
+    }
+    Ok((interactions, skipped_interactions))
+}
+
 /// Evaluate paired interventions over the requested seeds and design grid.
 ///
 /// # Errors
@@ -587,49 +638,19 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
             metrics,
         });
     }
-    let mut interactions = Vec::new();
-    let mut skipped_interactions = Vec::new();
-    if study.pair_interactions {
-        for i in 0..trials.len() {
-            for j in i + 1..trials.len() {
-                if trials[i].changes.iter().any(|a| {
-                    trials[j]
-                        .changes
-                        .iter()
-                        .any(|b| overlaps(a.path(), b.path()))
-                }) {
-                    skipped_interactions.push(SkippedInteraction {
-                        first: trials[i].name.clone(),
-                        second: trials[j].name.clone(),
-                        reason: "overlapping configuration changes".into(),
-                    });
-                    continue;
-                }
-                let mut changes = trials[i].changes.clone();
-                changes.extend(trials[j].changes.clone());
-                let variant = apply(cfg, &changes)?;
-                let joint = ensemble(&variant, &study.seeds, &taus)?;
-                let expected: Vec<Vec<f64>> = trial_values[i]
-                    .iter()
-                    .zip(&trial_values[j])
-                    .zip(&baseline_values)
-                    .map(|((a, b), z)| {
-                        a.iter()
-                            .zip(b)
-                            .zip(z)
-                            .map(|((&a, &b), &z)| additive_expected(a, b, z))
-                            .collect()
-                    })
-                    .collect();
-                let actual = layout.matrix(&joint)?;
-                interactions.push(Interaction {
-                    first: trials[i].name.clone(),
-                    second: trials[j].name.clone(),
-                    effects: layout.compare(&expected, &actual)?,
-                });
-            }
-        }
-    }
+    let (interactions, skipped_interactions) = if study.pair_interactions {
+        evaluate_pairs(
+            cfg,
+            study,
+            &taus,
+            &layout,
+            &trials,
+            &trial_values,
+            &baseline_values,
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let pareto = pareto(pareto_points);
     Ok(StudyResult {
         seeds: study.seeds.clone(),

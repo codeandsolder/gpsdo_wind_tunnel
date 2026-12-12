@@ -374,13 +374,21 @@ pub fn summarize(
 /// # Errors
 /// Invalid scenario, simulation failure or invalid averaging intervals.
 pub fn simulate_metrics(cfg: &crate::config::Scenario, taus: &[f64]) -> Result<Metrics, String> {
+    simulate_metrics_validated(crate::config::ValidatedScenario::new(cfg)?, taus)
+}
+
+pub(crate) fn simulate_metrics_validated(
+    validated: crate::config::ValidatedScenario<'_>,
+    taus: &[f64],
+) -> Result<Metrics, String> {
+    let cfg = validated.get();
     let mut accumulator = Accumulator::new(
         cfg.step_s,
         cfg.warmup_s,
         crate::actuator::Actuator::command_bounds(&cfg.oscillator)?,
         cfg.thermal.setpoint_c,
     )?;
-    crate::sim::visit(cfg, |row| accumulator.add(&row))?;
+    crate::sim::run_validated(validated, &mut |row| accumulator.add(&row))?;
     accumulator.finish(taus)
 }
 

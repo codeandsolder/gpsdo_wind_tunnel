@@ -480,14 +480,17 @@ impl FixLatency {
 /// timestamp jitter. Replay inputs are already corrected for their original
 /// receiver, so these parameters represent *additional* simulated effects.
 pub(crate) struct ReceiverFrontEnd {
+    seed: u64,
     states: Vec<(Ou, OuStep)>,
     variance: (f64, f64),
 }
 impl ReceiverFrontEnd {
-    pub(crate) fn new(cfg: &Scenario) -> Self {
+    pub(crate) fn new(validated: ValidatedScenario<'_>) -> Self {
+        let cfg = validated.get();
         let rx = &cfg.rx;
         let dt = cfg.step_s * f64::from(cfg.receiver_period_steps);
         Self {
+            seed: validated.seed(),
             states: rx
                 .stages
                 .iter()
@@ -508,18 +511,18 @@ impl ReceiverFrontEnd {
                 epoch.temperature_c - cfg.thermal.ambient_c,
                 stage.delay_s,
             ) + state.advance(stage.delay_noise_s, *step, || {
-                normal(cfg.seed, 4, i as u64, epoch.sample)
+                normal(self.seed, 4, i as u64, epoch.sample)
             });
         }
         delay
     }
-    pub(crate) fn timestamp(cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
+    pub(crate) fn timestamp(&self, cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
         quantize(
             cfg.rx.timestamp_jitter_s.mul_add(
                 if cfg.rx.timestamp_jitter_s == 0.0 {
                     0.0
                 } else {
-                    normal(cfg.seed, 18, 0, epoch.sample)
+                    normal(self.seed, 18, 0, epoch.sample)
                 },
                 phase,
             ),
@@ -547,6 +550,7 @@ impl ReceiverFrontEnd {
 
 pub struct GnssReceiver<'a> {
     cfg: &'a Scenario,
+    seed: u64,
     channels: Vec<Channel>,
     constellation: orbit::Constellation,
     combinations: Vec<Option<Combination>>,
@@ -566,6 +570,7 @@ pub struct GnssReceiver<'a> {
 
 struct ChannelContext<'a> {
     cfg: &'a Scenario,
+    seed: u64,
     constellation: &'a orbit::Constellation,
     site: Vec3,
     assumed_site: Vec3,
@@ -695,7 +700,7 @@ impl ChannelContext<'_> {
         } = self.epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
-        let seed = self.cfg.seed;
+        let seed = self.seed;
         let Self {
             tropo,
             common,
@@ -785,7 +790,7 @@ impl ChannelContext<'_> {
             ..
         } = *geometry;
         let epoch = self.epoch;
-        let seed = self.cfg.seed;
+        let seed = self.seed;
         let r = &self.cfg.rx;
         let iono = self.iono;
         let mut bands: [Option<BandMeasurement>; MAX_SIGNALS] = [None; MAX_SIGNALS];
@@ -936,6 +941,7 @@ impl<'a> GnssReceiver<'a> {
         let sampling = multipath.sampling(dynamics.period_s)?;
         Ok(Self {
             cfg,
+            seed: validated.seed(),
             channels: (0..count)
                 .map(|_| Channel::new(cfg.rx.signals.len(), &sampling))
                 .collect(),
@@ -960,7 +966,7 @@ impl<'a> GnssReceiver<'a> {
             iono: Ou::default(),
             tropo: Ou::default(),
             common_clock: Ou::default(),
-            front_end: ReceiverFrontEnd::new(cfg),
+            front_end: ReceiverFrontEnd::new(validated),
             observations: Vec::with_capacity(count),
             latency: FixLatency::new(cfg.rx.latency_epochs),
             epochs: EpochSequence::new(cfg.step_s * f64::from(cfg.receiver_period_steps)),
@@ -978,7 +984,7 @@ impl<'a> GnssReceiver<'a> {
         } = epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
-        let seed = self.cfg.seed;
+        let seed = self.seed;
         let z = |source, channel| normal(seed, source, channel, sample);
         let iono = self
             .iono
@@ -998,6 +1004,7 @@ impl<'a> GnssReceiver<'a> {
         self.observations.clear();
         let context = ChannelContext {
             cfg: self.cfg,
+            seed: self.seed,
             constellation: &self.constellation,
             site: self.site,
             assumed_site: self.assumed_site,
@@ -1053,7 +1060,7 @@ impl<'a> GnssReceiver<'a> {
             * self.dynamics.common_clock.difference_variance_factor()
             / dt.powi(2)
             + rate_var;
-        let phase = ReceiverFrontEnd::timestamp(self.cfg, epoch, solution[0] / C);
+        let phase = self.front_end.timestamp(self.cfg, epoch, solution[0] / C);
         let fix = Fix {
             time_s,
             phase_s: phase,
