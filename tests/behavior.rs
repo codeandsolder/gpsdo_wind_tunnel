@@ -1244,8 +1244,8 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
             0.1_f64.powi(2) * -(-0.5_f64).exp_m1(),
         );
     assert!((v.carrier_difference_m2 - expected).abs() < 1e-12);
-    assert!(resolved.code_variogram(0, 1, 1.0, 1.0)[2] < 0.0);
-    assert!(resolved.code_variogram(0, 1, 1000.0, 1.0)[2] > 0.0);
+    assert!(resolved.code_variogram(0, 1, 1.0, 1.0)?[2] < 0.0);
+    assert!(resolved.code_variogram(0, 1, 1000.0, 1.0)?[2] > 0.0);
     let mut state = resolved.state();
     let mut sum = 0.0;
     let mut rate = 0.0;

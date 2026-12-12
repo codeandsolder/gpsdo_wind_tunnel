@@ -21,7 +21,12 @@ pub fn dot(a: Vec3, b: Vec3) -> f64 {
 }
 #[must_use = "the returned scalar is the vector magnitude"]
 pub fn norm(a: Vec3) -> f64 {
-    dot(a, a).sqrt()
+    let square = dot(a, a);
+    if square.is_normal() {
+        square.sqrt()
+    } else {
+        a[0].hypot(a[1]).hypot(a[2])
+    }
 }
 #[must_use = "the returned vector is scaled without mutating the input"]
 pub fn scale(a: Vec3, s: f64) -> Vec3 {

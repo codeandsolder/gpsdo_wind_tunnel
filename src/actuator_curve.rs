@@ -67,10 +67,7 @@ impl Curve {
                     return b.fractional_frequency;
                 }
                 let f = (code - code_f64(a.code)) / code_f64(b.code - a.code);
-                f.mul_add(
-                    b.fractional_frequency - a.fractional_frequency,
-                    a.fractional_frequency,
-                )
+                crate::numeric::lerp(a.fractional_frequency, b.fractional_frequency, f)
             }
         }
     }
@@ -88,8 +85,11 @@ impl Curve {
                     return limit;
                 };
                 let a = points[i - 1];
-                let f = (target - a.fractional_frequency)
-                    / (b.fractional_frequency - a.fractional_frequency);
+                let f = crate::numeric::fraction(
+                    a.fractional_frequency,
+                    b.fractional_frequency,
+                    target,
+                );
                 f.mul_add(code_f64(b.code - a.code), code_f64(a.code))
                     .clamp(-limit, limit)
             }

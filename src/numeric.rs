@@ -115,3 +115,28 @@ impl Moments {
         (self.n >= 2).then(|| self.scale * (self.m2_scaled / count_f64(self.n - 1)).max(0.0).sqrt())
     }
 }
+
+/// Convex interpolation with exact endpoints, without overflowing the
+/// difference of opposite-sign finite endpoints.
+pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    let d = b - a;
+    if d.is_finite() {
+        if t <= 0.5 {
+            d.mul_add(t, a)
+        } else {
+            (-d).mul_add(1.0 - t, b)
+        }
+    } else {
+        a.mul_add(1.0 - t, b * t)
+    }
+}
+
+/// Coordinate of an interior point on an ordered finite interval.
+pub(crate) fn fraction(a: f64, b: f64, x: f64) -> f64 {
+    let d = b - a;
+    if d.is_finite() {
+        (x - a) / d
+    } else {
+        0.5_f64.mul_add(x, -0.5 * a) / 0.5_f64.mul_add(b, -0.5 * a)
+    }
+}

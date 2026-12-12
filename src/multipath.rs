@@ -91,6 +91,7 @@ pub struct ResolvedMode {
 #[derive(Debug, Clone)]
 pub struct Resolved {
     modes: Vec<ResolvedMode>,
+    bands: usize,
 }
 impl Model {
     /// Resolve sparse frequency-keyed loadings into the current signal order.
@@ -125,7 +126,10 @@ impl Model {
                 carrier,
             });
         }
-        Ok(Resolved { modes })
+        Ok(Resolved {
+            modes,
+            bands: signals.len(),
+        })
     }
 }
 #[derive(Debug, Clone)]
@@ -178,8 +182,24 @@ impl Resolved {
     }
     /// Slant variogram of the untracked code process at a fixed elevation.
     /// This is useful for calibration and does not include DLL/PLL noise.
-    #[must_use = "the returned variogram determines the residual covariance"]
-    pub fn code_variogram(&self, first: usize, second: usize, lag_s: f64, sin_el: f64) -> [f64; 3] {
+    /// # Errors
+    /// Invalid band index, lag, visible elevation, or unrepresentable covariance.
+    pub fn code_variogram(
+        &self,
+        first: usize,
+        second: usize,
+        lag_s: f64,
+        sin_el: f64,
+    ) -> Result<[f64; 3], String> {
+        if first >= self.bands
+            || second >= self.bands
+            || !lag_s.is_finite()
+            || lag_s < 0.0
+            || !(0.0..=1.0).contains(&sin_el)
+            || sin_el == 0.0
+        {
+            return Err("invalid multipath variogram coordinates".into());
+        }
         let mut out = [0.0; 3];
         for m in &self.modes {
             let a = m.code[first] / sin_el;
@@ -189,7 +209,11 @@ impl Resolved {
             out[1] = (v * b).mul_add(b, out[1]);
             out[2] = (v * a).mul_add(b, out[2]);
         }
-        out
+        if out.into_iter().all(f64::is_finite) {
+            Ok(out)
+        } else {
+            Err("nonfinite multipath variogram".into())
+        }
     }
 }
 impl State {

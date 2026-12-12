@@ -495,7 +495,7 @@ impl ChannelContext<'_> {
         let true_vector = sub(actual, self.site);
         let true_distance = norm(true_vector);
         let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up).clamp(-1.0, 1.0);
-        if outage || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
+        if outage || sin_el <= 0.0 || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
             ch.lose_lock();
             return None;
         }
