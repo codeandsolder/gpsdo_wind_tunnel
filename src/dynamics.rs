@@ -2,31 +2,60 @@
 use crate::noise::Interval;
 use crate::numeric::lerp;
 
-/// State of dy/dt = (target - y)/tau and its interval average under ZOH.
-/// At zero duration the initial state is both endpoint and mean.
-pub fn first_order(start: f64, target: f64, dt: f64, tau: f64) -> Interval {
-    if dt == 0.0 {
-        return Interval {
-            endpoint: start,
-            mean: start,
-        };
+/// Exact coefficients of a constant-input first-order system over one interval.
+#[derive(Debug, Clone, Copy)]
+pub struct FirstOrderStep {
+    pub response: f64,
+    pub decay: f64,
+    pub mean_response: f64,
+    pub mean_gain: f64,
+}
+
+impl FirstOrderStep {
+    pub fn new(dt: f64, tau: f64) -> Self {
+        let ratio = dt / tau;
+        let mut step = Self::from_ratio(ratio);
+        if ratio.is_infinite() {
+            step.mean_gain = tau / dt;
+        }
+        step
     }
-    let r = dt / tau;
-    let decay = -(-r).exp_m1();
-    let mean_response = step_mean(r, decay);
-    // Retain the small surviving initial-state contribution even when the
-    // step response rounds to exactly one.
-    let endpoint = if decay <= 0.5 {
-        lerp(start, target, decay)
+
+    pub fn from_ratio(r: f64) -> Self {
+        let response = -(-r).exp_m1();
+        Self {
+            response,
+            decay: (-r).exp(),
+            mean_response: step_mean(r, response),
+            mean_gain: if r == 0.0 { 1.0 } else { response / r },
+        }
+    }
+
+    pub fn endpoint(self, start: f64, target: f64) -> f64 {
+        blend(start, target, self.response, self.decay)
+    }
+
+    /// Endpoint and interval mean under ZOH. Retain the small surviving
+    /// initial-state contribution even when the response rounds to one.
+    pub fn advance(self, start: f64, target: f64) -> Interval {
+        Interval {
+            endpoint: self.endpoint(start, target),
+            mean: blend(start, target, self.mean_response, self.mean_gain),
+        }
+    }
+}
+
+fn blend(start: f64, target: f64, response: f64, remaining: f64) -> f64 {
+    if response <= 0.5 {
+        lerp(start, target, response)
     } else {
-        lerp(target, start, (-r).exp())
-    };
-    let mean = if mean_response <= 0.5 {
-        lerp(start, target, mean_response)
-    } else {
-        lerp(target, start, decay / r)
-    };
-    Interval { endpoint, mean }
+        lerp(target, start, remaining)
+    }
+}
+
+/// State of dy/dt = (target - y)/tau and its interval average under ZOH.
+pub fn first_order(start: f64, target: f64, dt: f64, tau: f64) -> Interval {
+    FirstOrderStep::new(dt, tau).advance(start, target)
 }
 
 fn step_mean(r: f64, response: f64) -> f64 {
@@ -82,41 +111,53 @@ fn cascade_fractions(ro: f64, rc: f64, response: f64) -> [f64; 2] {
     [oven, target]
 }
 
-/// Coefficients of initial oven and constant target at the second-pole endpoint.
-pub fn cascade_transfer(dt: f64, tau: [f64; 2]) -> [f64; 2] {
-    let ro = dt / tau[0];
-    let rc = dt / tau[1];
-    let response = -(-rc).exp_m1();
-    if response == 0.0 {
-        return [0.0; 2];
+/// Exact fixed-interval transition of two cascaded real first-order poles.
+#[derive(Debug, Clone, Copy)]
+pub struct CascadeStep {
+    pub oven: FirstOrderStep,
+    pub crystal: FirstOrderStep,
+    fractions: [f64; 2],
+}
+
+impl CascadeStep {
+    pub fn new(dt: f64, tau: [f64; 2]) -> Self {
+        let ro = dt / tau[0];
+        let rc = dt / tau[1];
+        let oven = FirstOrderStep::from_ratio(ro);
+        let crystal = FirstOrderStep::from_ratio(rc);
+        let fractions = if crystal.response == 0.0 {
+            [0.0; 2]
+        } else {
+            cascade_fractions(ro, rc, crystal.response)
+        };
+        Self {
+            oven,
+            crystal,
+            fractions,
+        }
     }
-    cascade_fractions(ro, rc, response).map(|fraction| fraction * response)
+
+    /// Coefficients of initial oven and constant target at crystal endpoint.
+    pub fn transfer(self) -> [f64; 2] {
+        self.fractions
+            .map(|fraction| fraction * self.crystal.response)
+    }
+
+    pub fn advance(self, start: [f64; 2], target: f64) -> [f64; 2] {
+        let [o, c] = start;
+        let oven = self.oven.endpoint(o, target);
+        if self.crystal.response == 0.0 {
+            return [oven, c];
+        }
+        let [from_oven, from_target] = self.fractions;
+        let effective = blend(o, target, from_target, from_oven);
+        [oven, self.crystal.endpoint(c, effective)]
+    }
 }
 
 /// Exact endpoint of two cascaded real first-order poles with constant input.
 pub fn cascade(start: [f64; 2], target: f64, dt: f64, tau: [f64; 2]) -> [f64; 2] {
-    let [o, c] = start;
-    let [to, tc] = tau;
-    let rc = dt / tc;
-    let response = -(-rc).exp_m1();
-    let oven = first_order(o, target, dt, to).endpoint;
-    if response == 0.0 {
-        return [oven, c];
-    }
-    // The second pole is a convex combination of the initial crystal,
-    // initial oven and final target. Avoid subtracting large temperatures.
-    let [from_oven, from_target] = cascade_fractions(dt / to, rc, response);
-    let effective = if from_target <= 0.5 {
-        lerp(o, target, from_target)
-    } else {
-        lerp(target, o, from_oven)
-    };
-    let crystal = if response <= 0.5 {
-        lerp(c, effective, response)
-    } else {
-        lerp(effective, c, (-rc).exp())
-    };
-    [oven, crystal]
+    CascadeStep::new(dt, tau).advance(start, target)
 }
 
 #[cfg(test)]
@@ -140,7 +181,7 @@ mod tests {
             let expected = target * (dt / taus[0]) * (dt / taus[1]) * 0.5;
             let actual = cascade([0.0, 0.0], target, dt, taus);
             assert!((actual[1] / expected - 1.0).abs() < 1e-11);
-            let weights = super::cascade_transfer(dt, taus);
+            let weights = super::CascadeStep::new(dt, taus).transfer();
             assert!((weights[1] * target / expected - 1.0).abs() < 1e-11);
         }
         let tiny = cascade([0.0, 0.0], 1e300, 1e-200, [1.0, 1.0]);

@@ -1498,3 +1498,55 @@ fn integer_intervention_rejects_rounded_source() -> Result<(), String> {
     assert_eq!(apply(&c, &changes)?.seed, c.seed);
     Ok(())
 }
+
+#[test]
+fn analytical_noise_budget_preserves_tiny_nonzero_allan_deviation() -> Result<(), String> {
+    let mut cfg = no_noise();
+    cfg.controller.mode = ControlMode::FreeRunning;
+    cfg.oscillator.white_fm_1s = 1e-200;
+    let budget = gpsdo_wind_tunnel::budget::analyze(&cfg, &[10.0], 4096)?;
+    assert!((budget.allan[0].total_adev / 1e-200 - 1.0 / 10.0_f64.sqrt()).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn very_slow_thermal_and_tracking_poles_have_correct_low_frequency_response() -> Result<(), String>
+{
+    let mut cfg = no_noise();
+    cfg.duration_s = 1e18;
+    cfg.step_s = 1e12;
+    cfg.warmup_s = 0.0;
+    cfg.controller.mode = ControlMode::FreeRunning;
+    cfg.thermal.kp_w_per_k = 0.0;
+    cfg.thermal.ki_w_per_k_s = 0.0;
+    cfg.thermal.oven_tau_s = 1e28;
+    cfg.thermal.crystal_tau_s = 1e28;
+    cfg.rx.signals[0].dll_bandwidth_hz = 1e-28;
+    let response = analyze(&cfg, 16)?;
+    let point = response
+        .points
+        .first()
+        .ok_or("missing low-frequency response")?;
+    let angular = std::f64::consts::TAU * point.frequency_hz;
+    let expected = 1.0 / (angular * cfg.thermal.oven_tau_s).hypot(1.0).powi(2);
+    assert!(
+        (point
+            .ambient_to_crystal_gain
+            .ok_or("missing thermal response")?
+            / expected
+            - 1.0)
+            .abs()
+            < 1e-5
+    );
+    let expected = 1.0 / (angular / (4.0 * cfg.rx.signals[0].dll_bandwidth_hz)).hypot(1.0);
+    assert!(
+        (point
+            .receiver_common_tracking_gain
+            .ok_or("missing tracking response")?
+            / expected
+            - 1.0)
+            .abs()
+            < 1e-5
+    );
+    Ok(())
+}

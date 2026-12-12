@@ -1,6 +1,7 @@
 //! Reduced-order thermal and oscillator dynamics. Internal integration does not
 //! depend on the receiver cadence.
 use crate::config::{Scenario, ValidatedScenario};
+use crate::dynamics::CascadeStep;
 use crate::noise::{
     IntegratedOu, IntegratedOuStep, Ou, OuStep, normal, quantize, random_walk_interval,
 };
@@ -68,6 +69,7 @@ pub struct Plant<'a> {
     state: PlantSample,
     ambient: Ou,
     ambient_step: OuStep,
+    thermal_step: CascadeStep,
     supply: IntegratedOu,
     supply_step: IntegratedOuStep,
     flicker: Vec<(IntegratedOu, IntegratedOuStep, f64)>,
@@ -100,6 +102,7 @@ impl<'a> Plant<'a> {
             },
             ambient: Ou::default(),
             ambient_step: OuStep::new(cfg.step_s, t.ambient_noise_correlation_s),
+            thermal_step: CascadeStep::new(cfg.step_s, [t.oven_tau_s, t.crystal_tau_s]),
             supply: IntegratedOu::default(),
             supply_step: IntegratedOuStep::new(cfg.step_s, o.supply_correlation_s),
             flicker: o
@@ -139,10 +142,14 @@ impl Plant<'_> {
     ) -> ThermalStep {
         let t = &self.cfg.thermal;
         let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
-        let ambient = t.ambient_daily_amplitude_k.mul_add(
-            (TAU * time_s / t.ambient_period_s).sin(),
-            t.ambient_c + effects.ambient_k,
-        ) + self
+        let ambient = if t.ambient_daily_amplitude_k == 0.0 {
+            t.ambient_c + effects.ambient_k
+        } else {
+            t.ambient_daily_amplitude_k.mul_add(
+                (TAU * (time_s.rem_euclid(t.ambient_period_s) / t.ambient_period_s)).sin(),
+                t.ambient_c + effects.ambient_k,
+            )
+        } + self
             .ambient
             .advance(t.ambient_noise_k, self.ambient_step, || z(100, 0));
         let sensed = quantize(
@@ -177,12 +184,7 @@ impl Plant<'_> {
         let target = t.heater_k_per_w.mul_add(heater + effects.heater_w, ambient);
         let oven0 = self.state.oven_c;
         let crystal0 = self.state.crystal_c;
-        let [oven, crystal] = crate::dynamics::cascade(
-            [oven0, crystal0],
-            target,
-            dt,
-            [t.oven_tau_s, t.crystal_tau_s],
-        );
+        let [oven, crystal] = self.thermal_step.advance([oven0, crystal0], target);
         ThermalStep {
             ambient,
             heater,

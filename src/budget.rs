@@ -1,12 +1,12 @@
 //! Conditional small-signal stochastic noise budget at receiver epochs.
 //! Independent sources add in power; shared ambient paths add coherently.
 use crate::config::{ControlMode, Scenario};
-use crate::noise::IntegratedOuStep;
-use crate::numeric::count_f64;
-use crate::response::{clock_transfers, thermal_transfers};
+use crate::noise::{IntegratedOuStep, OuStep};
+use crate::numeric::{SquareSum, count_f64, positive_product};
+use crate::response::{Frequency, LinearModel};
 use rustfft::num_complex::Complex64 as Complex;
 use serde::Serialize;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 const SOURCES: [&str; 10] = [
     "white_fm",
@@ -50,41 +50,81 @@ pub struct NoiseBudget {
     pub allan: Vec<AllanBudget>,
 }
 
-fn sampled_ou_psd(sigma: f64, tau: f64, dt: f64, f: f64) -> f64 {
-    if sigma == 0.0 {
-        return 0.0;
-    }
-    let r = dt / tau;
-    let a = (-r).exp();
-    let d = -(-r).exp_m1();
-    let denominator = (4.0 * a).mul_add((PI * f * dt).sin().powi(2), d * d);
-    2.0 * dt * sigma.powi(2) * (-(-2.0 * r).exp_m1()) / denominator
+/// Sampled and interval-averaged OU source spectra. Keep the
+/// amplitudes separate from the transfer functions until forming power.
+struct SampledOu {
+    sigma: f64,
+    step: OuStep,
+    root_dt: f64,
 }
 
-fn integrated_ou_psd(sigma: f64, tau: f64, dt: f64, f: f64) -> f64 {
-    if sigma == 0.0 {
-        return 0.0;
+impl SampledOu {
+    fn new(sigma: f64, tau: f64, dt: f64) -> Self {
+        Self {
+            sigma,
+            step: OuStep::new(dt, tau),
+            root_dt: dt.sqrt(),
+        }
     }
-    let coeff = IntegratedOuStep::new(dt, tau);
-    let z = Complex::cis(TAU * f * dt);
-    let h = Complex::from(coeff.mean_gain * coeff.endpoint_std)
-        .fdiv(z - Complex::from(coeff.endpoint_gain))
-        + Complex::from(coeff.correlated);
-    2.0 * dt * sigma.powi(2) * coeff.bridge.mul_add(coeff.bridge, h.norm().powi(2))
+
+    fn amplitude(&self, f: Frequency, gain: f64) -> f64 {
+        if self.sigma == 0.0 || gain == 0.0 {
+            return 0.0;
+        }
+        let denominator = f.pole(self.step.response).norm();
+        positive_product(
+            [
+                std::f64::consts::SQRT_2,
+                self.root_dt,
+                self.sigma,
+                self.step.innovation,
+                gain,
+            ],
+            [denominator],
+        )
+    }
 }
 
-fn rw_psd(diffusion: f64, dt: f64, f: f64) -> f64 {
-    if diffusion == 0.0 {
-        return 0.0;
-    }
-    let angle = PI * f * dt;
-    // Generalized spectrum of interval-averaged Brownian FM. The independent
-    // bridge is essential at frequencies near Nyquist.
-    2.0 * diffusion.powi(2)
-        * dt.powi(2)
-        * 0.25f64.mul_add((angle.cos() / angle.sin()).powi(2), 1.0 / 12.0)
+struct IntegratedSource {
+    sigma: f64,
+    step: IntegratedOuStep,
+    response: f64,
+    root_dt: f64,
 }
 
+impl IntegratedSource {
+    fn new(sigma: f64, tau: f64, dt: f64) -> Self {
+        Self {
+            sigma,
+            step: IntegratedOuStep::new(dt, tau),
+            response: -(-dt / tau).exp_m1(),
+            root_dt: dt.sqrt(),
+        }
+    }
+
+    fn amplitude(&self, f: Frequency, gain: f64, conversion: f64) -> f64 {
+        if self.sigma == 0.0 || gain == 0.0 || conversion == 0.0 {
+            return 0.0;
+        }
+        let coeff = self.step;
+        // The OU pole denominator is z-1 + (1-a), not z-a with a
+        // rounded to one when its time constant is very long.
+        let h = Complex::from(coeff.mean_gain * coeff.endpoint_std).fdiv(f.pole(self.response))
+            + Complex::from(coeff.correlated);
+        let amplitude = coeff.bridge.hypot(h.norm());
+        positive_product(
+            [
+                std::f64::consts::SQRT_2,
+                self.root_dt,
+                self.sigma,
+                gain,
+                conversion.abs(),
+                amplitude,
+            ],
+            [],
+        )
+    }
+}
 fn temperature_slope(cfg: &Scenario) -> f64 {
     let t = cfg.thermal.setpoint_c - cfg.thermal.sensor_bias_k - cfg.oscillator.turnover_c;
     (3.0 * cfg.oscillator.cubic_tempco_per_k3 * t).mul_add(
@@ -94,86 +134,196 @@ fn temperature_slope(cfg: &Scenario) -> f64 {
     )
 }
 
-fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]> {
-    let o = &cfg.oscillator;
-    let t = &cfg.thermal;
-    let dt = cfg.step_s;
-    let period = dt * f64::from(cfg.receiver_period_steps);
-    let clock = clock_transfers(cfg, f)?;
-    let free = clock.free_frequency.powi(2);
-    let reference = clock.reference.powi(2);
-    let mut ambient = 0.0;
-    let mut sensor = 0.0;
-    let tempco = cfg
-        .rx
-        .stages
-        .iter()
-        .map(|s| s.delay_tempco_s_per_k)
-        .sum::<f64>();
-    // Exact alias sum for a sampled base-rate input: the receiver sees a
-    // boxcar average of interval FM, and an instantaneous RF delay sample.
-    // The two ambient paths are coherent for each alias; combine amplitudes
-    // before power, including the sign of the clock correction.
-    if (t.ambient_noise_k > 0.0 && (slope != 0.0 || tempco != 0.0))
-        || (t.sensor_noise_k > 0.0 && slope != 0.0)
-    {
-        let fs = 1.0 / dt;
-        let m = f64::from(cfg.receiver_period_steps);
-        for k in 0..cfg.receiver_period_steps {
-            let alias = fs.mul_add(
-                -0.5,
-                fs.mul_add(0.5, f + f64::from(k) / period).rem_euclid(fs),
-            );
-            let base_angle = TAU * alias * dt;
-            let base_z = Complex::cis(base_angle);
-            // Preserve the actual phase of the M-point trailing boxcar.
-            let half = base_angle * 0.5;
-            let magnitude = (half * m).sin() / (m * half.sin());
-            let average = Complex::from(magnitude) * Complex::cis(-half * (m - 1.0));
-            let midpoint = (Complex::from(1.0) + base_z) * Complex::from(0.5);
-            let thermal = thermal_transfers(cfg, alias);
-            let common = clock.free_frequency_end * average * midpoint * Complex::from(slope);
-            let ambient_path =
-                common * thermal.ambient_complex + clock.reference_bias * Complex::from(tempco);
-            ambient = ambient_path.norm().powi(2).mul_add(
-                sampled_ou_psd(t.ambient_noise_k, t.ambient_noise_correlation_s, dt, alias),
-                ambient,
-            );
-            sensor = ((common * thermal.sensor_complex).norm().powi(2) * 2.0 * dt)
-                .mul_add(t.sensor_noise_k.powi(2), sensor);
-        }
-    }
-    let flicker = o
-        .flicker_tau_s
-        .iter()
-        .enumerate()
-        .map(|(i, &tau)| integrated_ou_psd(o.flicker_amplitude(i), tau, period, f))
-        .sum::<f64>();
-    let rf_delay = cfg
-        .rx
-        .stages
-        .iter()
-        .map(|s| sampled_ou_psd(s.delay_noise_s, s.delay_correlation_s, period, f))
-        .sum::<f64>();
-    Some([
-        free * 2.0 * o.white_fm_1s.powi(2),
-        free * flicker,
-        free * rw_psd(o.rw_fm, period, f),
-        free * o.supply_tempco_per_v.powi(2)
-            * integrated_ou_psd(o.supply_noise_v, o.supply_correlation_s, period, f),
-        free * 2.0 * o.actuator_noise.powi(2),
-        ambient,
-        sensor,
-        clock.measurement.powi(2) * 2.0 * period * cfg.rx.timestamp_jitter_s.powi(2),
-        reference
-            * sampled_ou_psd(
+struct BudgetModel<'a> {
+    cfg: &'a Scenario,
+    linear: LinearModel,
+    slope: f64,
+    tempco: f64,
+    period: f64,
+    flicker: Vec<IntegratedSource>,
+    supply: IntegratedSource,
+    ambient: SampledOu,
+    ambient_at_receiver: SampledOu,
+    common_clock: SampledOu,
+    rf_delay: Vec<SampledOu>,
+}
+
+impl<'a> BudgetModel<'a> {
+    fn new(cfg: &'a Scenario, slope: f64, period: f64) -> Result<Self, String> {
+        let o = &cfg.oscillator;
+        let t = &cfg.thermal;
+        let rx = &cfg.rx;
+        Ok(Self {
+            cfg,
+            linear: LinearModel::new(cfg)?,
+            slope,
+            tempco: rx.stages.iter().map(|s| s.delay_tempco_s_per_k).sum(),
+            period,
+            flicker: o
+                .flicker_tau_s
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &tau)| {
+                    let sigma = o.flicker_amplitude(i);
+                    (sigma > 0.0).then(|| IntegratedSource::new(sigma, tau, period))
+                })
+                .collect(),
+            supply: IntegratedSource::new(o.supply_noise_v, o.supply_correlation_s, period),
+            ambient: SampledOu::new(t.ambient_noise_k, t.ambient_noise_correlation_s, cfg.step_s),
+            ambient_at_receiver: SampledOu::new(
+                t.ambient_noise_k,
+                t.ambient_noise_correlation_s,
+                period,
+            ),
+            common_clock: SampledOu::new(
                 cfg.sky.common_clock_sigma_s,
                 cfg.sky.common_clock_correlation_s,
                 period,
-                f,
             ),
-        reference * rf_delay,
-    ])
+            rf_delay: rx
+                .stages
+                .iter()
+                .filter(|s| s.delay_noise_s > 0.0)
+                .map(|s| SampledOu::new(s.delay_noise_s, s.delay_correlation_s, period))
+                .collect(),
+        })
+    }
+
+    fn thermal_amplitude(
+        &self,
+        frequency: Frequency,
+        clock: crate::response::ClockTransfers,
+    ) -> [f64; 2] {
+        let t = &self.cfg.thermal;
+        let dt = self.cfg.step_s;
+        let ambient_enabled = t.ambient_noise_k > 0.0 && (self.slope != 0.0 || self.tempco != 0.0);
+        let sensor_enabled = t.sensor_noise_k > 0.0 && self.slope != 0.0;
+        if !ambient_enabled && !sensor_enabled {
+            return [0.0; 2];
+        }
+        let rf_path = clock.reference_bias * Complex::from(self.tempco);
+        if self.slope == 0.0 {
+            // Sampling an OU process directly at receiver cadence is exact;
+            // no alias sum is necessary without a thermal path.
+            return [
+                self.ambient_at_receiver
+                    .amplitude(frequency, rf_path.norm()),
+                0.0,
+            ];
+        }
+        let m = self.cfg.receiver_period_steps;
+        let mut ambient = SquareSum::default();
+        let mut sensor = SquareSum::default();
+        for k in 0..m {
+            let (f, average) = trailing_average(frequency, k, m);
+            let midpoint = Complex::new(f.half_cos.powi(2), f.half_cos * f.half_sin);
+            let common = clock.free_frequency_end * average * midpoint * Complex::from(self.slope);
+            let thermal = self.linear.thermal_at(f);
+            if ambient_enabled {
+                let path = common * thermal.ambient_complex + rf_path;
+                ambient.add(self.ambient.amplitude(f, path.norm()));
+            }
+            if sensor_enabled {
+                sensor.add(white_amplitude(
+                    t.sensor_noise_k,
+                    dt,
+                    (common * thermal.sensor_complex).norm(),
+                ));
+            }
+        }
+        [ambient.norm(), sensor.norm()]
+    }
+
+    fn source_amplitudes(&self, frequency_hz: f64) -> Option<[f64; SOURCES.len()]> {
+        let o = &self.cfg.oscillator;
+        let cycles = frequency_hz * self.period;
+        let f = Frequency::new(cycles);
+        let clock = self.linear.clock_at(f)?;
+        let free = clock.free_frequency;
+        let reference = clock.reference;
+        let [ambient, sensor] = self.thermal_amplitude(f, clock);
+        let flicker = square_norm(self.flicker.iter().map(|mode| mode.amplitude(f, free, 1.0)));
+        let rf_delay = square_norm(
+            self.rf_delay
+                .iter()
+                .map(|mode| mode.amplitude(f, reference)),
+        );
+        // Brownian FM bridge and endpoint innovations are independent.
+        let sin = f.half_sin;
+        let cos = f.half_cos;
+        let rw = positive_product(
+            [
+                std::f64::consts::SQRT_2,
+                o.rw_fm,
+                self.period,
+                free,
+                (cos * 0.5).hypot(sin / 12.0_f64.sqrt()),
+            ],
+            [sin.abs()],
+        );
+        Some([
+            white_amplitude(o.white_fm_1s, 1.0, free),
+            flicker,
+            rw,
+            self.supply.amplitude(f, free, o.supply_tempco_per_v),
+            white_amplitude(o.actuator_noise, 1.0, free),
+            ambient,
+            sensor,
+            white_amplitude(
+                self.cfg.rx.timestamp_jitter_s,
+                self.period,
+                clock.measurement,
+            ),
+            self.common_clock.amplitude(f, reference),
+            rf_delay,
+        ])
+    }
+}
+
+fn white_amplitude(sigma: f64, dt: f64, gain: f64) -> f64 {
+    positive_product([std::f64::consts::SQRT_2, dt.sqrt(), sigma, gain], [])
+}
+
+fn square_norm(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut norm = SquareSum::default();
+    for value in values {
+        norm.add(value);
+    }
+    norm.norm()
+}
+
+/// M-point trailing boxcar at one alias of the receiver frequency.
+/// Work in dimensionless cycles so adding half the sample rate cannot
+/// round a tiny nonzero base frequency to DC. The numerator is evaluated
+/// using the receiver-frequency remainder, not a nearly integral alias.
+fn trailing_average(frequency: Frequency, k: u32, m: u32) -> (Frequency, Complex) {
+    let cycles = frequency.cycles;
+    let count = f64::from(m);
+    let unfolded = cycles + f64::from(k);
+    let wrapped = unfolded > 0.5 * count;
+    let index = if wrapped {
+        i64::from(k) - i64::from(m)
+    } else {
+        i64::from(k)
+    };
+    let base = if wrapped {
+        (cycles - f64::from(m - k)) / count
+    } else {
+        unfolded / count
+    };
+    let f = Frequency::new(base);
+    let half = PI * base;
+    let numerator = frequency.half_sin;
+    let magnitude = if f.half_sin == 0.0 {
+        1.0
+    } else {
+        let sign = if index % 2 == 0 { 1.0 } else { -1.0 };
+        sign * numerator / (count * f.half_sin)
+    };
+    (
+        f,
+        Complex::from(magnitude) * Complex::cis(-half * (count - 1.0)),
+    )
 }
 
 /// Generate a sampled phase-noise budget and Allan deviation from linearized
@@ -227,39 +377,9 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
     if !slope.is_finite() || !nyquist.is_finite() || !df.is_finite() || df <= 0.0 {
         return Err("unrepresentable noise budget frequency grid or temperature slope".into());
     }
-    let mut variance = vec![[0.0; SOURCES.len()]; taus_s.len()];
-    for k in 0..bins {
-        let f = (count_f64(k) + 0.5) * df;
-        let psd = source_psd(cfg, f, slope).ok_or("missing linear transfer")?;
-        if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
-            return Err("nonfinite linear noise spectrum".into());
-        }
-        for (&tau, row) in taus_s.iter().zip(&mut variance) {
-            let weighting = 8.0 * (PI * f * tau).sin().powi(4) / tau.powi(2) * df;
-            for (sum, power) in row.iter_mut().zip(psd) {
-                *sum = f64::mul_add(power, weighting, *sum);
-            }
-        }
-    }
-    let points = spectrum_points(cfg, slope, nyquist)?;
-    let allan = taus_s
-        .iter()
-        .zip(variance)
-        .map(|(&tau, v)| {
-            let total: f64 = v.iter().sum();
-            if !total.is_finite() || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
-                return Err("nonfinite integrated Allan variance".to_owned());
-            }
-            Ok(AllanBudget {
-                tau_s: tau,
-                total_adev: total.sqrt(),
-                component_adev: v.map(f64::sqrt).to_vec(),
-                component_variance_fraction: v
-                    .map(|p| if total > 0.0 { p / total } else { 0.0 })
-                    .to_vec(),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let model = BudgetModel::new(cfg, slope, period)?;
+    let allan = integrate_allan(&model, taus_s, bins, df)?;
+    let points = spectrum_points(&model, nyquist)?;
     Ok(NoiseBudget{receiver_period_s:period,integration_bins:bins,thermal_alias_count:cfg.receiver_period_steps,
         temperature_slope_per_k:slope,sources:SOURCES.map(str::to_owned).to_vec(),points,allan,
         assumptions:vec![
@@ -271,14 +391,80 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
         ]})
 }
 
-fn spectrum_points(cfg: &Scenario, slope: f64, nyquist: f64) -> Result<Vec<BudgetPoint>, String> {
+fn integrate_allan(
+    model: &BudgetModel<'_>,
+    taus_s: &[f64],
+    bins: usize,
+    df: f64,
+) -> Result<Vec<AllanBudget>, String> {
+    let mut variance = vec![[SquareSum::default(); SOURCES.len()]; taus_s.len()];
+    let root_df = df.sqrt();
+    for k in 0..bins {
+        let f = (count_f64(k) + 0.5) * df;
+        let amplitudes = model
+            .source_amplitudes(f)
+            .ok_or("missing linear transfer")?;
+        if amplitudes.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("nonfinite linear noise spectrum".into());
+        }
+        for (&tau, row) in taus_s.iter().zip(&mut variance) {
+            let window = (PI * (f * tau)).sin();
+            let window = window.abs();
+            for (sum, amplitude) in row.iter_mut().zip(amplitudes) {
+                let value =
+                    positive_product([amplitude, 8.0_f64.sqrt(), window, window, root_df], [tau]);
+                if !value.is_finite() {
+                    return Err("unrepresentable integrated Allan contribution".into());
+                }
+                sum.add(value);
+            }
+        }
+    }
+    taus_s
+        .iter()
+        .zip(variance)
+        .map(|(&tau, v)| {
+            let components = v.map(SquareSum::norm);
+            let mut norm = SquareSum::default();
+            for component in components {
+                norm.add(component);
+            }
+            let total = norm.norm();
+            if !total.is_finite() || components.iter().any(|x| !x.is_finite()) {
+                return Err("nonfinite integrated Allan deviation".to_owned());
+            }
+            Ok(AllanBudget {
+                tau_s: tau,
+                total_adev: total,
+                component_adev: components.to_vec(),
+                component_variance_fraction: components
+                    .map(|a| {
+                        if total > 0.0 {
+                            (a / total).powi(2)
+                        } else {
+                            0.0
+                        }
+                    })
+                    .to_vec(),
+            })
+        })
+        .collect()
+}
+
+fn spectrum_points(model: &BudgetModel<'_>, nyquist: f64) -> Result<Vec<BudgetPoint>, String> {
     let mut points = Vec::with_capacity(512);
-    let low = (1.0 / cfg.duration_s / 100.0).min(nyquist * 1e-5);
+    let low = (1.0 / model.cfg.duration_s / 100.0).min(nyquist * 1e-5);
+    if !low.is_finite() || low <= 0.0 {
+        return Err("unrepresentable output noise frequency grid".into());
+    }
     for k in 0..512 {
         let f = (low.ln() + (nyquist.ln() - low.ln()) * f64::from(k) / 511.0)
             .exp()
             .min(nyquist);
-        let psd = source_psd(cfg, f, slope).ok_or("missing linear transfer")?;
+        let amplitudes = model
+            .source_amplitudes(f)
+            .ok_or("missing linear transfer")?;
+        let psd = amplitudes.map(|a| a * a);
         if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("nonfinite output noise spectrum".into());
         }
@@ -293,4 +479,55 @@ fn spectrum_points(cfg: &Scenario, slope: f64, nyquist: f64) -> Result<Vec<Budge
         });
     }
     Ok(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Complex, Frequency, trailing_average};
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn directly_sampled_ou_spectrum_matches_sum_of_alias_powers() {
+        for tau in [0.01, 1.0, 1000.0] {
+            for m in [1, 2, 5, 16, 31] {
+                let base = super::SampledOu::new(1.7, tau, 1.0);
+                let sampled = super::SampledOu::new(1.7, tau, f64::from(m));
+                for cycles in [1e-8, 0.01, 0.49] {
+                    let f = Frequency::new(cycles);
+                    let alias_sum = super::square_norm((0..m).map(|k| {
+                        let (alias, _) = trailing_average(f, k, m);
+                        base.amplitude(alias, 1.0)
+                    }));
+                    let direct = sampled.amplitude(f, 1.0);
+                    assert!((alias_sum / direct - 1.0).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn alias_boxcar_matches_direct_finite_sum_at_each_alias() {
+        for m in [1, 2, 3, 5, 16, 31] {
+            for cycles in [1e-20, 1e-8, 0.123, 0.49, 0.5] {
+                let mut total_power = 0.0;
+                let frequency = Frequency::new(cycles);
+                for k in 0..m {
+                    let (base, response) = trailing_average(frequency, k, m);
+                    let base = base.cycles;
+                    let reference = (0..m)
+                        .map(|n| Complex::cis(-TAU * base * f64::from(n)))
+                        .sum::<Complex>()
+                        / f64::from(m);
+                    assert!((response - reference).norm() < 1e-13);
+                    total_power += response.norm_sqr();
+                    if k == 0 && cycles < 1e-10 {
+                        assert!(base > 0.0);
+                    }
+                }
+                // Independent aliases of white input have exactly conserved
+                // total boxcar PSD weight under this normalization.
+                assert!((total_power - 1.0).abs() < 1e-13);
+            }
+        }
+    }
 }

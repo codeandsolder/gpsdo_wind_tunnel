@@ -140,3 +140,65 @@ pub fn fraction(a: f64, b: f64, x: f64) -> f64 {
         0.5_f64.mul_add(x, -0.5 * a) / 0.5_f64.mul_add(b, -0.5 * a)
     }
 }
+
+/// Product of nonnegative numerator factors divided by positive denominators.
+/// Rare extreme intermediate overflow/underflow uses logarithmic scaling.
+pub fn positive_product<const N: usize, const D: usize>(
+    numerators: [f64; N],
+    denominators: [f64; D],
+) -> f64 {
+    if numerators.contains(&0.0) {
+        return 0.0;
+    }
+    let mut value = 1.0;
+    for factor in numerators {
+        value *= factor;
+        if !value.is_normal() {
+            return log_product(numerators, denominators);
+        }
+    }
+    for factor in denominators {
+        value /= factor;
+        if !value.is_normal() {
+            return log_product(numerators, denominators);
+        }
+    }
+    value
+}
+
+fn log_product(
+    numerators: impl IntoIterator<Item = f64>,
+    denominators: impl IntoIterator<Item = f64>,
+) -> f64 {
+    (numerators.into_iter().map(f64::ln).sum::<f64>()
+        - denominators.into_iter().map(f64::ln).sum::<f64>())
+    .exp()
+}
+
+/// Scaled sum of squares; unlike a variance sum, the norm stays
+/// representable even when its square does not.
+#[derive(Clone, Copy, Default)]
+pub struct SquareSum {
+    scale: f64,
+    normalized: f64,
+}
+
+impl SquareSum {
+    pub fn add(&mut self, value: f64) {
+        let value = value.abs();
+        if value == 0.0 {
+            return;
+        }
+        if value > self.scale {
+            self.normalized = self.normalized.mul_add((self.scale / value).powi(2), 1.0);
+            self.scale = value;
+        } else {
+            let ratio = value / self.scale;
+            self.normalized = ratio.mul_add(ratio, self.normalized);
+        }
+    }
+
+    pub fn norm(self) -> f64 {
+        self.scale * self.normalized.sqrt()
+    }
+}
