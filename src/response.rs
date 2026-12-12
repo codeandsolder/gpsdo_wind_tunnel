@@ -120,6 +120,9 @@ fn summary(points: &[(f64, Complex)]) -> LoopSummary {
 /// cos(angle)-1 directly loses it near DC and near very slow sampled poles.
 #[derive(Clone, Copy)]
 pub(crate) struct Frequency {
+    pub(crate) cycles: f64,
+    pub(crate) half_sin: f64,
+    pub(crate) half_cos: f64,
     pub(crate) z: Complex,
     pub(crate) delta: Complex,
 }
@@ -129,6 +132,9 @@ impl Frequency {
         let (sin, cos) = (std::f64::consts::PI * cycles).sin_cos();
         let delta = Complex::new(-2.0 * sin * sin, 2.0 * sin * cos);
         Self {
+            cycles,
+            half_sin: sin,
+            half_cos: cos,
             z: Complex::from(1.0) + delta,
             delta,
         }
@@ -140,7 +146,11 @@ impl Frequency {
 }
 
 fn pi(kp: f64, ki_dt: f64, f: Frequency) -> Complex {
-    Complex::from(kp) + (Complex::from(ki_dt) * f.z).fdiv(f.delta)
+    if ki_dt == 0.0 {
+        Complex::from(kp)
+    } else {
+        Complex::from(kp) + (Complex::from(ki_dt) * f.z).fdiv(f.delta)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -245,8 +255,7 @@ impl ClockModel {
         })
     }
 
-    fn transfer(&self, cycles: f64) -> Option<ClockTransfers> {
-        let f = Frequency::new(cycles);
+    fn transfer(&self, f: Frequency) -> Option<ClockTransfers> {
         let one = Complex::from(1.0);
         let plant_free = Complex::from(self.period).fdiv(f.delta);
         let tracking = self.tracking.transfer(f);
@@ -259,7 +268,7 @@ impl ClockModel {
                     + Complex::from(step.mean_gain * step.response).fdiv(f.pole(step.response));
                 let plant = plant_free * Complex::from(self.actuator_gain) * mean_transfer;
                 let control = pi(self.kp, self.ki_dt, f);
-                let delay = Complex::cis(-TAU * cycles * self.latency);
+                let delay = Complex::cis(-TAU * f.cycles * self.latency);
                 let forward = plant * control * delay;
                 let open_loop = forward * tracking;
                 let sensitivity = (one + open_loop).finv();
@@ -361,7 +370,11 @@ impl LinearModel {
     }
 
     pub(crate) fn clock(&self, frequency_hz: f64) -> Option<ClockTransfers> {
-        self.clock.transfer(frequency_hz * self.clock.period)
+        self.clock_at(Frequency::new(frequency_hz * self.clock.period))
+    }
+
+    pub(crate) fn clock_at(&self, f: Frequency) -> Option<ClockTransfers> {
+        self.clock.transfer(f)
     }
 
     pub(crate) fn thermal(&self, frequency_hz: f64) -> ThermalTransfers {

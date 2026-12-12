@@ -219,8 +219,9 @@ impl IntegratedOuStep {
             let root_inverse = tau.sqrt() / dt.sqrt();
             let inverse = tau / dt;
             let correlated_factor = root_inverse * step.response.powi(2) / step.innovation;
-            let mean_factor =
-                2.0 * (2.0_f64.mul_add(-mean_gain, 1.0) + step.innovation.powi(2) * 0.5 * inverse);
+            let mean_factor = 2.0
+                * (step.innovation.powi(2) * 0.5)
+                    .mul_add(inverse, 2.0_f64.mul_add(-mean_gain, 1.0));
             (
                 root_inverse * correlated_factor,
                 root_inverse

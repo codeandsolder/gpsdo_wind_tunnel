@@ -6,7 +6,7 @@ use crate::numeric::{SquareSum, count_f64, positive_product};
 use crate::response::{Frequency, LinearModel};
 use rustfft::num_complex::Complex64 as Complex;
 use serde::Serialize;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 const SOURCES: [&str; 10] = [
     "white_fm",
@@ -55,6 +55,7 @@ pub struct NoiseBudget {
 struct SampledOu {
     sigma: f64,
     step: OuStep,
+    root_dt: f64,
 }
 
 impl SampledOu {
@@ -62,15 +63,19 @@ impl SampledOu {
         Self {
             sigma,
             step: OuStep::new(dt, tau),
+            root_dt: dt.sqrt(),
         }
     }
 
-    fn amplitude(&self, dt: f64, f: Frequency, gain: f64) -> f64 {
+    fn amplitude(&self, f: Frequency, gain: f64) -> f64 {
+        if self.sigma == 0.0 || gain == 0.0 {
+            return 0.0;
+        }
         let denominator = f.pole(self.step.response).norm();
         positive_product(
             [
                 std::f64::consts::SQRT_2,
-                dt.sqrt(),
+                self.root_dt,
                 self.sigma,
                 self.step.innovation,
                 gain,
@@ -84,6 +89,7 @@ struct IntegratedSource {
     sigma: f64,
     step: IntegratedOuStep,
     response: f64,
+    root_dt: f64,
 }
 
 impl IntegratedSource {
@@ -92,10 +98,11 @@ impl IntegratedSource {
             sigma,
             step: IntegratedOuStep::new(dt, tau),
             response: -(-dt / tau).exp_m1(),
+            root_dt: dt.sqrt(),
         }
     }
 
-    fn amplitude(&self, dt: f64, f: Frequency, gain: f64, conversion: f64) -> f64 {
+    fn amplitude(&self, f: Frequency, gain: f64, conversion: f64) -> f64 {
         if self.sigma == 0.0 || gain == 0.0 || conversion == 0.0 {
             return 0.0;
         }
@@ -108,7 +115,7 @@ impl IntegratedSource {
         positive_product(
             [
                 std::f64::consts::SQRT_2,
-                dt.sqrt(),
+                self.root_dt,
                 self.sigma,
                 gain,
                 conversion.abs(),
@@ -136,6 +143,7 @@ struct BudgetModel<'a> {
     flicker: Vec<IntegratedSource>,
     supply: IntegratedSource,
     ambient: SampledOu,
+    ambient_at_receiver: SampledOu,
     common_clock: SampledOu,
     rf_delay: Vec<SampledOu>,
 }
@@ -162,6 +170,11 @@ impl<'a> BudgetModel<'a> {
                 .collect(),
             supply: IntegratedSource::new(o.supply_noise_v, o.supply_correlation_s, period),
             ambient: SampledOu::new(t.ambient_noise_k, t.ambient_noise_correlation_s, cfg.step_s),
+            ambient_at_receiver: SampledOu::new(
+                t.ambient_noise_k,
+                t.ambient_noise_correlation_s,
+                period,
+            ),
             common_clock: SampledOu::new(
                 cfg.sky.common_clock_sigma_s,
                 cfg.sky.common_clock_correlation_s,
@@ -176,7 +189,11 @@ impl<'a> BudgetModel<'a> {
         })
     }
 
-    fn thermal_amplitude(&self, cycles: f64, clock: crate::response::ClockTransfers) -> [f64; 2] {
+    fn thermal_amplitude(
+        &self,
+        frequency: Frequency,
+        clock: crate::response::ClockTransfers,
+    ) -> [f64; 2] {
         let t = &self.cfg.thermal;
         let dt = self.cfg.step_s;
         let ambient_enabled = t.ambient_noise_k > 0.0 && (self.slope != 0.0 || self.tempco != 0.0);
@@ -184,19 +201,27 @@ impl<'a> BudgetModel<'a> {
         if !ambient_enabled && !sensor_enabled {
             return [0.0; 2];
         }
+        let rf_path = clock.reference_bias * Complex::from(self.tempco);
+        if self.slope == 0.0 {
+            // Sampling an OU process directly at receiver cadence is exact;
+            // no alias sum is necessary without a thermal path.
+            return [
+                self.ambient_at_receiver
+                    .amplitude(frequency, rf_path.norm()),
+                0.0,
+            ];
+        }
         let m = self.cfg.receiver_period_steps;
         let mut ambient = SquareSum::default();
         let mut sensor = SquareSum::default();
         for k in 0..m {
-            let (base_cycles, average) = trailing_average(cycles, k, m);
-            let f = Frequency::new(base_cycles);
-            let midpoint = (Complex::from(1.0) + f.z) * Complex::from(0.5);
+            let (f, average) = trailing_average(frequency, k, m);
+            let midpoint = Complex::new(f.half_cos.powi(2), f.half_cos * f.half_sin);
             let common = clock.free_frequency_end * average * midpoint * Complex::from(self.slope);
             let thermal = self.linear.thermal_at(f);
             if ambient_enabled {
-                let path = common * thermal.ambient_complex
-                    + clock.reference_bias * Complex::from(self.tempco);
-                ambient.add(self.ambient.amplitude(dt, f, path.norm()));
+                let path = common * thermal.ambient_complex + rf_path;
+                ambient.add(self.ambient.amplitude(f, path.norm()));
             }
             if sensor_enabled {
                 sensor.add(white_amplitude(
@@ -213,22 +238,19 @@ impl<'a> BudgetModel<'a> {
         let o = &self.cfg.oscillator;
         let cycles = frequency_hz * self.period;
         let f = Frequency::new(cycles);
-        let clock = self.linear.clock(frequency_hz)?;
+        let clock = self.linear.clock_at(f)?;
         let free = clock.free_frequency;
         let reference = clock.reference;
-        let [ambient, sensor] = self.thermal_amplitude(cycles, clock);
-        let flicker = square_norm(
-            self.flicker
-                .iter()
-                .map(|mode| mode.amplitude(self.period, f, free, 1.0)),
-        );
+        let [ambient, sensor] = self.thermal_amplitude(f, clock);
+        let flicker = square_norm(self.flicker.iter().map(|mode| mode.amplitude(f, free, 1.0)));
         let rf_delay = square_norm(
             self.rf_delay
                 .iter()
-                .map(|mode| mode.amplitude(self.period, f, reference)),
+                .map(|mode| mode.amplitude(f, reference)),
         );
         // Brownian FM bridge and endpoint innovations are independent.
-        let (sin, cos) = (PI * cycles).sin_cos();
+        let sin = f.half_sin;
+        let cos = f.half_cos;
         let rw = positive_product(
             [
                 std::f64::consts::SQRT_2,
@@ -243,8 +265,7 @@ impl<'a> BudgetModel<'a> {
             white_amplitude(o.white_fm_1s, 1.0, free),
             flicker,
             rw,
-            self.supply
-                .amplitude(self.period, f, free, o.supply_tempco_per_v),
+            self.supply.amplitude(f, free, o.supply_tempco_per_v),
             white_amplitude(o.actuator_noise, 1.0, free),
             ambient,
             sensor,
@@ -253,7 +274,7 @@ impl<'a> BudgetModel<'a> {
                 self.period,
                 clock.measurement,
             ),
-            self.common_clock.amplitude(self.period, f, reference),
+            self.common_clock.amplitude(f, reference),
             rf_delay,
         ])
     }
@@ -275,7 +296,8 @@ fn square_norm(values: impl IntoIterator<Item = f64>) -> f64 {
 /// Work in dimensionless cycles so adding half the sample rate cannot
 /// round a tiny nonzero base frequency to DC. The numerator is evaluated
 /// using the receiver-frequency remainder, not a nearly integral alias.
-fn trailing_average(cycles: f64, k: u32, m: u32) -> (f64, Complex) {
+fn trailing_average(frequency: Frequency, k: u32, m: u32) -> (Frequency, Complex) {
+    let cycles = frequency.cycles;
     let count = f64::from(m);
     let unfolded = cycles + f64::from(k);
     let wrapped = unfolded > 0.5 * count;
@@ -289,16 +311,17 @@ fn trailing_average(cycles: f64, k: u32, m: u32) -> (f64, Complex) {
     } else {
         unfolded / count
     };
+    let f = Frequency::new(base);
     let half = PI * base;
-    let numerator = (PI * cycles).sin();
-    let magnitude = if half == 0.0 {
+    let numerator = frequency.half_sin;
+    let magnitude = if f.half_sin == 0.0 {
         1.0
     } else {
         let sign = if index % 2 == 0 { 1.0 } else { -1.0 };
-        sign * numerator / (count * half.sin())
+        sign * numerator / (count * f.half_sin)
     };
     (
-        base,
+        f,
         Complex::from(magnitude) * Complex::cis(-half * (count - 1.0)),
     )
 }
@@ -355,6 +378,25 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
         return Err("unrepresentable noise budget frequency grid or temperature slope".into());
     }
     let model = BudgetModel::new(cfg, slope, period)?;
+    let allan = integrate_allan(&model, taus_s, bins, df)?;
+    let points = spectrum_points(&model, nyquist)?;
+    Ok(NoiseBudget{receiver_period_s:period,integration_bins:bins,thermal_alias_count:cfg.receiver_period_steps,
+        temperature_slope_per_k:slope,sources:SOURCES.map(str::to_owned).to_vec(),points,allan,
+        assumptions:vec![
+            "Stable unsaturated PI or free-running clock; fixed locked receiver channels, stationary steady-state tracking.".into(),
+            "Exact sampled/integrated white FM, OU FM and random-walk FM spectra; free-running phase and random walk use generalized spectra for Allan differences.".into(),
+            "Oven linearized at setpoint; ambient OU drives both crystal and RF delay coherently, with multirate aliases included.".into(),
+            "Includes independent timestamp jitter, common satellite clock and RF delay OU; excludes geometry-dependent orbit/clock/atmosphere/multipath errors, tracking thermal noise, slips and outages.".into(),
+            "Excludes DAC/sensor quantization and DAC switching phase impulses, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
+        ]})
+}
+
+fn integrate_allan(
+    model: &BudgetModel<'_>,
+    taus_s: &[f64],
+    bins: usize,
+    df: f64,
+) -> Result<Vec<AllanBudget>, String> {
     let mut variance = vec![[SquareSum::default(); SOURCES.len()]; taus_s.len()];
     let root_df = df.sqrt();
     for k in 0..bins {
@@ -378,8 +420,7 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
             }
         }
     }
-    let points = spectrum_points(&model, nyquist)?;
-    let allan = taus_s
+    taus_s
         .iter()
         .zip(variance)
         .map(|(&tau, v)| {
@@ -407,16 +448,7 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
                     .to_vec(),
             })
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(NoiseBudget{receiver_period_s:period,integration_bins:bins,thermal_alias_count:cfg.receiver_period_steps,
-        temperature_slope_per_k:slope,sources:SOURCES.map(str::to_owned).to_vec(),points,allan,
-        assumptions:vec![
-            "Stable unsaturated PI or free-running clock; fixed locked receiver channels, stationary steady-state tracking.".into(),
-            "Exact sampled/integrated white FM, OU FM and random-walk FM spectra; free-running phase and random walk use generalized spectra for Allan differences.".into(),
-            "Oven linearized at setpoint; ambient OU drives both crystal and RF delay coherently, with multirate aliases included.".into(),
-            "Includes independent timestamp jitter, common satellite clock and RF delay OU; excludes geometry-dependent orbit/clock/atmosphere/multipath errors, tracking thermal noise, slips and outages.".into(),
-            "Excludes DAC/sensor quantization and DAC switching phase impulses, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
-        ]})
+        .collect()
 }
 
 fn spectrum_points(model: &BudgetModel<'_>, nyquist: f64) -> Result<Vec<BudgetPoint>, String> {
@@ -451,15 +483,37 @@ fn spectrum_points(model: &BudgetModel<'_>, nyquist: f64) -> Result<Vec<BudgetPo
 
 #[cfg(test)]
 mod tests {
-    use super::{Complex, TAU, trailing_average};
+    use super::{Complex, Frequency, trailing_average};
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn directly_sampled_ou_spectrum_matches_sum_of_alias_powers() {
+        for tau in [0.01, 1.0, 1000.0] {
+            for m in [1, 2, 5, 16, 31] {
+                let base = super::SampledOu::new(1.7, tau, 1.0);
+                let sampled = super::SampledOu::new(1.7, tau, f64::from(m));
+                for cycles in [1e-8, 0.01, 0.49] {
+                    let f = Frequency::new(cycles);
+                    let alias_sum = super::square_norm((0..m).map(|k| {
+                        let (alias, _) = trailing_average(f, k, m);
+                        base.amplitude(alias, 1.0)
+                    }));
+                    let direct = sampled.amplitude(f, 1.0);
+                    assert!((alias_sum / direct - 1.0).abs() < 1e-12);
+                }
+            }
+        }
+    }
 
     #[test]
     fn alias_boxcar_matches_direct_finite_sum_at_each_alias() {
         for m in [1, 2, 3, 5, 16, 31] {
             for cycles in [1e-20, 1e-8, 0.123, 0.49, 0.5] {
                 let mut total_power = 0.0;
+                let frequency = Frequency::new(cycles);
                 for k in 0..m {
-                    let (base, response) = trailing_average(cycles, k, m);
+                    let (base, response) = trailing_average(frequency, k, m);
+                    let base = base.cycles;
                     let reference = (0..m)
                         .map(|n| Complex::cis(-TAU * base * f64::from(n)))
                         .sum::<Complex>()
