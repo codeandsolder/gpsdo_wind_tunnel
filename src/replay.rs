@@ -4,6 +4,7 @@
 //! explicitly identified external comparison reference, not absolute clock truth.
 //! A rate record describes the interval ending at its phase epoch.
 use crate::config::Scenario;
+use crate::numeric::count_f64;
 use crate::rx::{Fix, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
@@ -103,17 +104,19 @@ impl ReplayTrace {
     /// Invalid trace metadata or a scenario outside the simulation limits.
     pub fn into_scenario(self) -> Result<Scenario, String> {
         self.validate(self.period_s)?;
-        let mut cfg = Scenario::default();
-        cfg.step_s = self.period_s.min(1.0);
-        let steps = (self.period_s / cfg.step_s).round();
-        cfg.step_s = self.period_s / steps;
-        cfg.receiver_period_steps = steps
-            .to_u32()
-            .ok_or("replay cadence exceeds receiver step range")?;
-        cfg.duration_s = self
+        let steps = (self.period_s / self.period_s.min(1.0)).round();
+        let duration_s = self
             .period_s
-            .mul_add((self.samples.len() - 1) as f64, self.start_s);
-        cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
+            .mul_add(count_f64(self.samples.len() - 1), self.start_s);
+        let mut cfg = Scenario {
+            step_s: self.period_s / steps,
+            receiver_period_steps: steps
+                .to_u32()
+                .ok_or("replay cadence exceeds receiver step range")?,
+            duration_s,
+            warmup_s: 7200.0_f64.min(duration_s / 10.0),
+            ..Scenario::default()
+        };
         cfg.controller.natural_period_s = cfg.controller.natural_period_s.max(20.0 * self.period_s);
         cfg.rx.stages.clear();
         cfg.rx.calibrated_delay_s = 0.0;
@@ -176,10 +179,10 @@ impl<'a> ReplayReceiver<'a> {
             ((epoch.time_s - time - epoch.dt).abs() < epoch.dt * 1e-7)
                 .then_some((phase - last) / epoch.dt + error)
         });
-        let (delay_phase_var, delay_rate_var) = self.front_end.variance(&self.cfg.rx, epoch.dt);
+        let (delay_phase_var, delay_rate_var) = ReceiverFrontEnd::variance(&self.cfg.rx, epoch.dt);
         Some(Fix {
             time_s: epoch.time_s,
-            phase_s: self.front_end.timestamp(self.cfg, epoch, phase + error_s),
+            phase_s: ReceiverFrontEnd::timestamp(self.cfg, epoch, phase + error_s),
             frequency,
             phase_sigma_s: self
                 .trace

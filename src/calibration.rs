@@ -4,6 +4,7 @@
 //! geometry, neutral atmosphere and first-order ionosphere. Their variograms
 //! characterize the remaining code/phase multipath and tracking noise.
 use crate::ephemeris::Epoch;
+use crate::numeric::{count_f64, floor_bin};
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
 use num_traits::ToPrimitive;
@@ -55,7 +56,7 @@ impl Covariance {
         self.n += 1;
         let delta = std::array::from_fn::<_, 2, _>(|i| x[i] - self.mean[i]);
         for (m, d) in self.mean.iter_mut().zip(delta) {
-            *m += d / self.n as f64;
+            *m += d / count_f64(self.n);
         }
         self.m2[0] = f64::mul_add(delta[0], x[0] - self.mean[0], self.m2[0]);
         self.m2[1] = f64::mul_add(delta[1], x[1] - self.mean[1], self.m2[1]);
@@ -63,7 +64,7 @@ impl Covariance {
     }
     fn summary(&self) -> CovarianceSummary {
         let covariance = if self.n > 1 {
-            Some(self.m2.map(|x| x / (self.n - 1) as f64))
+            Some(self.m2.map(|x| x / count_f64(self.n - 1)))
         } else {
             None
         };
@@ -148,6 +149,10 @@ struct Analyzer {
     half_cycle: u64,
 }
 impl Analyzer {
+    #[expect(
+        clippy::float_cmp,
+        reason = "identical nominal GPS carrier frequencies make the combination singular"
+    )]
     fn new(cfg: CalibrationConfig) -> Result<Self, String> {
         let frequency = [
             frequency(&cfg.signals[0]).ok_or("unsupported first GPS signal suffix")?,
@@ -255,8 +260,9 @@ impl Analyzer {
             lag.aggregate.add(delta);
             if let Some((a, b)) = cn0.zip(old.cn0) {
                 let min = a[0].min(a[1]).min(b[0]).min(b[1]);
-                let bin = (min / 5.0).floor() as i32 * 5;
-                lag.bins.entry(bin).or_default().add(delta);
+                if let Some(bin) = floor_bin(min, 5) {
+                    lag.bins.entry(bin).or_default().add(delta);
+                }
             }
         }
         history.push_back(Point { index, mp, cn0 });
@@ -272,7 +278,7 @@ impl Analyzer {
             .lags
             .into_iter()
             .map(|l| LagStatistics {
-                lag_s: l.lag as f64 * self.cfg.period_s,
+                lag_s: count_f64(l.lag) * self.cfg.period_s,
                 aggregate: l.aggregate.summary(),
                 by_min_cn0_dbhz: l.bins.into_iter().map(|(k, v)| (k, v.summary())).collect(),
             })
@@ -321,7 +327,7 @@ pub fn refit_lags(
     let n = points.len().min(5) - 1;
     let mut taus = vec![low * 0.01];
     for i in 0..n {
-        taus.push(low * (high / low).powf(i as f64 / (n - 1) as f64));
+        taus.push(low * (high / low).powf(count_f64(i) / count_f64(n - 1)));
     }
     crate::variogram::fit(&points, &taus).map(Some)
 }
@@ -372,8 +378,8 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
                 .iter()
                 .map(|&(t, v)| (f64::mul_add(ou, -(-t / tau).exp_m1(), white) / v - 1.0).powi(2))
                 .sum::<f64>()
-                / points.len() as f64)
-                .sqrt();
+                / count_f64(points.len()))
+            .sqrt();
             if err.is_finite() && best.as_ref().is_none_or(|b| err < b.relative_rms_error) {
                 best = Some(VariogramFit {
                     white_variance_m2: white,

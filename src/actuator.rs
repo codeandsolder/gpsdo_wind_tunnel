@@ -2,6 +2,7 @@
 use crate::actuator_curve::{Curve, Transient};
 use crate::config::Oscillator;
 use crate::noise::uniform;
+use crate::numeric::count_f64;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
@@ -194,6 +195,10 @@ impl Actuator {
         lo + f64::from(u8::from(draw < desired - lo))
     }
 
+    #[expect(
+        clippy::float_cmp,
+        reason = "integral DAC coordinates and exact half-code ties specify the rounding rule"
+    )]
     fn update_code(&mut self, command: f64) -> f64 {
         let limit = (self.range / self.step).floor();
         let code = if matches!(self.calibration, Curve::Linear) {
@@ -285,6 +290,10 @@ impl Actuator {
     /// right endpoint belongs to the following interval. All subinterval
     /// analog responses are integrated, never replaced by a mean DAC code.
     #[must_use = "the returned phase area and switching activity are required to integrate the plant"]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the cursor is assigned the exact selected interval endpoint"
+    )]
     pub fn advance(&mut self, command: f64, start_s: f64, dt: f64) -> Output {
         let mut activity = 0.0;
         let mut integral = 0.0;
@@ -297,7 +306,7 @@ impl Actuator {
             let tolerance = (8.0 * f64::EPSILON * end.abs().max(period)).min(period * 1e-5);
             let mut cursor = start_s;
             loop {
-                let next = self.tick as f64 * period;
+                let next = count_f64(self.tick) * period;
                 if next <= cursor + tolerance {
                     let change = self.update_code(command);
                     activity += change.abs();

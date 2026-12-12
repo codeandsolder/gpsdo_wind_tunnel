@@ -161,13 +161,15 @@ impl ClockPlant for Plant<'_> {
             supply.mean + effects.supply_v,
             o.cubic_tempco_per_k3.mul_add(
                 temp.powi(3),
-                o.initial_fractional_frequency
-                    + o.aging_per_s * (time_s + 0.5 * dt)
-                    + o.white_fm_1s / dt.sqrt() * z(105, 0)
-                    + rw.mean
-                    + flicker
-                    + o.linear_tempco_per_k * temp
-                    + o.quadratic_tempco_per_k2 * temp.powi(2),
+                o.quadratic_tempco_per_k2.mul_add(
+                    temp.powi(2),
+                    o.initial_fractional_frequency
+                        + o.aging_per_s * (time_s + 0.5 * dt)
+                        + o.white_fm_1s / dt.sqrt() * z(105, 0)
+                        + rw.mean
+                        + flicker
+                        + o.linear_tempco_per_k * temp,
+                ),
             ),
         ) + effects.oscillator_frequency;
         let actuation = self.actuator.advance(command, time_s, dt);

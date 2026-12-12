@@ -7,6 +7,10 @@ use crate::signal::{self, MAX_SIGNALS};
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "all RF budget quantities explicitly use decibels"
+)]
 pub struct RfBudget {
     pub gain_db: f64,
     pub noise_figure_db: f64,
@@ -101,6 +105,15 @@ struct BandMeasurement {
     cn0_dbhz: f64,
 }
 
+#[derive(Clone, Copy)]
+struct BandInput {
+    seed: u64,
+    key: u64,
+    cn0_dbhz: f64,
+    code: f64,
+    carrier: f64,
+}
+
 /// Track a single physical band independently. Satellite/model and common
 /// clock errors are supplied by the caller in nondispersive metres.
 fn track_band(
@@ -108,12 +121,15 @@ fn track_band(
     signal: &Signal,
     rx: &Receiver,
     epoch: ReceiverEpoch,
-    seed: u64,
-    key: u64,
-    cn0_dbhz: f64,
-    code: f64,
-    carrier: f64,
+    input: BandInput,
 ) -> Option<BandMeasurement> {
+    let BandInput {
+        seed,
+        key,
+        cn0_dbhz,
+        code,
+        carrier,
+    } = input;
     let dt = epoch.dt;
     if cn0_dbhz < rx.tracking_cn0_dbhz || (!band.locked && cn0_dbhz < rx.acquisition_cn0_dbhz) {
         band.lose_lock();
@@ -261,7 +277,7 @@ impl ReceiverFrontEnd {
         }
         delay
     }
-    pub(crate) fn timestamp(&self, cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
+    pub(crate) fn timestamp(cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
         quantize(
             cfg.rx
                 .timestamp_jitter_s
@@ -269,7 +285,7 @@ impl ReceiverFrontEnd {
             cfg.rx.timestamp_resolution_s,
         )
     }
-    pub(crate) fn variance(&self, rx: &Receiver, dt: f64) -> (f64, f64) {
+    pub(crate) fn variance(rx: &Receiver, dt: f64) -> (f64, f64) {
         let phase = rx.timestamp_jitter_s.mul_add(
             rx.timestamp_jitter_s,
             rx.timestamp_resolution_s.powi(2) / 12.0,
@@ -384,7 +400,11 @@ impl<'a> GnssReceiver<'a> {
                 };
                 prn
             } else {
-                i as u32
+                let Ok(id) = u32::try_from(i) else {
+                    ch.lose_lock();
+                    continue;
+                };
+                id
             };
             let key = u64::from(id) | if recorded.is_some() { 1 << 32 } else { 0 };
             let error = std::array::from_fn(|axis| {
@@ -462,17 +482,21 @@ impl<'a> GnssReceiver<'a> {
                     signal,
                     r,
                     epoch,
-                    seed,
-                    key ^ signal.carrier_hz.to_bits().rotate_left(17),
-                    cn0_dbhz + signal.cn0_offset_db + signal.elevation_gain.relative_db(sin_el),
-                    C.mul_add(
-                        signal.code_bias_s,
-                        nondispersive + dispersive + mp.code_m[b] / sin_el,
-                    ),
-                    C.mul_add(
-                        signal.carrier_bias_s,
-                        nondispersive - dispersive + mp.carrier_m[b] / sin_el,
-                    ),
+                    BandInput {
+                        seed,
+                        key: key ^ signal.carrier_hz.to_bits().rotate_left(17),
+                        cn0_dbhz: cn0_dbhz
+                            + signal.cn0_offset_db
+                            + signal.elevation_gain.relative_db(sin_el),
+                        code: C.mul_add(
+                            signal.code_bias_s,
+                            nondispersive + dispersive + mp.code_m[b] / sin_el,
+                        ),
+                        carrier: C.mul_add(
+                            signal.carrier_bias_s,
+                            nondispersive - dispersive + mp.carrier_m[b] / sin_el,
+                        ),
+                    },
                 );
                 if bands[b].is_some() {
                     mask |= 1 << b;
@@ -583,7 +607,7 @@ impl<'a> GnssReceiver<'a> {
         } else {
             None
         };
-        let (phase_var, rate_var) = self.front_end.variance(r, dt);
+        let (phase_var, rate_var) = ReceiverFrontEnd::variance(r, dt);
         let common_phase_var = s
             .common_clock_sigma_s
             .mul_add(s.common_clock_sigma_s, phase_var);
@@ -591,7 +615,7 @@ impl<'a> GnssReceiver<'a> {
             2.0 * s.common_clock_sigma_s.powi(2) * -(-dt / s.common_clock_correlation_s).exp_m1()
                 / dt.powi(2)
                 + rate_var;
-        let phase = self.front_end.timestamp(self.cfg, epoch, solution[0] / C);
+        let phase = ReceiverFrontEnd::timestamp(self.cfg, epoch, solution[0] / C);
         Some(Fix {
             time_s,
             phase_s: phase,
@@ -642,8 +666,9 @@ fn qr_row(
     }
 }
 
-/// Generalized least squares for diagonal independent noise plus two shared
-/// Gaussian zenith atmosphere modes. Marginalize those modes by solving the
+/// Solve the generalized least-squares observation model.
+///
+/// Diagonal independent noise and two shared Gaussian zenith atmosphere modes are modeled. Marginalize those modes by solving the
 /// augmented least-squares system with their Gaussian priors. For carrier
 /// increments, the caller supplies the corresponding rate-domain sigmas.
 /// A zero prior sigma disables the mode rather than creating infinite weight.

@@ -25,6 +25,10 @@ impl Gain {
     ///
     /// # Errors
     /// Invalid exponent, table endpoints, values or ordering.
+    #[expect(
+        clippy::float_cmp,
+        reason = "table schema requires exact zenith and horizon endpoints"
+    )]
     pub fn validate(&self) -> Result<(), String> {
         match self{
             Self::SinPower{exponent} if (0.0..=20.0).contains(exponent)=>Ok(()),

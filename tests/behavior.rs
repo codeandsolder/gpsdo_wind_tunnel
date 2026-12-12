@@ -10,9 +10,11 @@ use gpsdo_wind_tunnel::{
 };
 
 fn no_noise() -> Scenario {
-    let mut c = Scenario::default();
-    c.duration_s = 3600.0;
-    c.warmup_s = 1800.0;
+    let mut c = Scenario {
+        duration_s: 3600.0,
+        warmup_s: 1800.0,
+        ..Scenario::default()
+    };
     c.sky.ephemeris_sigma_m = 0.0;
     c.sky.satellite_clock_sigma_s = 0.0;
     c.sky.common_clock_sigma_s = 0.0;
@@ -115,7 +117,7 @@ fn no_gnss_holds_previous_command_and_recovers() -> Result<(), String> {
     assert!(
         rows[1010..1500]
             .iter()
-            .all(|r| r.fix_phase_s.is_none() && r.command == hold)
+            .all(|r| r.fix_phase_s.is_none() && r.command.to_bits() == hold.to_bits())
     );
     assert!(rows[1510..].iter().any(|r| r.fix_phase_s.is_some()));
     Ok(())
@@ -138,7 +140,7 @@ fn surveyed_wls_and_position_recovery() -> Result<(), String> {
             elevation_deg: 60.0,
             cn0_dbhz: 45.0,
             line_of_sight: l,
-            code_residual_m: f64::mul_add(l[2], -4.0, 7.0 - l[0] * 2.0 + l[1] * 3.0),
+            code_residual_m: f64::mul_add(l[2], -4.0, f64::mul_add(l[1], 3.0, 7.0 - l[0] * 2.0)),
             carrier_residual_m: 0.0,
             range_rate_residual_mps: None,
             code_sigma_m: 1.0,
@@ -200,9 +202,14 @@ fn allan_deviation_reference_signals() -> Result<(), String> {
     assert!(m.overlapping_adev.abs() < 1e-15);
     assert!((m.mtie_s - 0.5).abs() < 1e-15);
     let drift: Vec<_> = (0..100).map(|i| 0.5 * f64::from(i).powi(2)).collect();
-    for k in [1, 2, 5, 10] {
+    for k in [1_usize, 2, 5, 10] {
         let m = stability(&drift, 1.0, k).ok_or("missing metric")?;
-        assert!((m.overlapping_adev - k as f64 / 2.0_f64.sqrt()).abs() < 1e-12);
+        assert!(
+            (m.overlapping_adev
+                - f64::from(u32::try_from(k).map_err(|e| e.to_string())?) / 2.0_f64.sqrt())
+            .abs()
+                < 1e-12
+        );
         assert!((m.modified_adev.ok_or("missing mdev")? - m.overlapping_adev).abs() < 1e-12);
     }
     Ok(())
@@ -309,7 +316,7 @@ fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
             let t = f64::from(i) * 30.0;
             OrbitPoint {
                 time_s: t,
-                position_m: [f64::mul_add((t * t), 0.02, 26e6), 1000.0 * t, 3.0 * t],
+                position_m: [f64::mul_add(t * t, 0.02, 26e6), 1000.0 * t, 3.0 * t],
                 break_before: false,
             }
         })
@@ -328,7 +335,7 @@ fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
         .collect();
     let clock = interpolate_clock(&clocks, t, 7.5).ok_or("missing clock")?;
     assert!(0.04f64.mul_add(-t, velocity[0]).abs() < 1e-8);
-    assert!((position[0] - f64::mul_add((t * t), 0.02, 26e6)).abs() < 1e-7);
+    assert!((position[0] - f64::mul_add(t * t, 0.02, 26e6)).abs() < 1e-7);
     assert!(1000.0f64.mul_add(-t, position[1]).abs() < 1e-7);
     assert!((clock - f64::mul_add(t, 1e-10, 1e-6)).abs() < 1e-18);
     points[5].break_before = true;
@@ -485,10 +492,11 @@ fn integrated_frequency_noise_matches_continuous_time_allan_variance() -> Result
         rw_phase = sample.mean.mul_add(dt, rw_phase);
         brownian_phase.push(rw_phase);
     }
-    for m in [1, 5, 20] {
-        let interval = m as f64 * dt;
+    for m in [1_usize, 5, 20] {
+        let interval = f64::from(u32::try_from(m).map_err(|e| e.to_string())?) * dt;
         let r = interval / tau;
-        let expected = (4.0f64.mul_add((-r).exp(), 2.0 * r - 3.0) - (-2.0 * r).exp()) / r.powi(2);
+        let expected =
+            (4.0f64.mul_add((-r).exp(), 2.0f64.mul_add(r, -3.0)) - (-2.0 * r).exp()) / r.powi(2);
         let actual = stability(&ou_phase, dt, m)
             .ok_or("missing OU stability")?
             .overlapping_adev
@@ -544,7 +552,7 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
     assert!(track.model_state(7201.0, 7201.0).is_none());
     assert_eq!(track.truth.clock.len(), 5);
     assert!((track.truth.max_clock_gap_s - 7.5).abs() < 1e-10);
-    assert!((track.truth.clock[1].clock_s - 0.118320110131e-3).abs() < 1e-18);
+    assert!((track.truth.clock[1].clock_s - 0.118_320_110_131e-3).abs() < 1e-18);
     for t in [0.0, 5.0, 17.5, 20.0] {
         let truth = track.truth.state(t).ok_or("missing precise state")?;
         let brdc = track
@@ -566,8 +574,8 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
 fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), String> {
     use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
     use std::f64::consts::TAU;
-    let n = 256;
-    let k = 16;
+    let n = 256_u16;
+    let k = 16_u16;
     let dt = 0.25;
     let shift = 0.7;
     let x: Vec<_> = (0..4 * n)
@@ -601,8 +609,8 @@ fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), 
         ],
         WelchConfig {
             step_s: dt,
-            segment_samples: n as usize,
-            hop_samples: n as usize / 2,
+            segment_samples: usize::from(n),
+            hop_samples: usize::from(n) / 2,
         },
     )?;
     let energy = s.auto[0].density.iter().sum::<f64>() * s.resolution_hz;
@@ -612,7 +620,7 @@ fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), 
         3.0f64
             .mul_add(
                 -shift.cos(),
-                cross.transfer_real[k as usize].ok_or("missing transfer")?
+                cross.transfer_real[usize::from(k)].ok_or("missing transfer")?
             )
             .abs()
             < 1e-12
@@ -621,12 +629,12 @@ fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), 
         3.0f64
             .mul_add(
                 -shift.sin(),
-                cross.transfer_imaginary[k as usize].ok_or("missing transfer")?
+                cross.transfer_imaginary[usize::from(k)].ok_or("missing transfer")?
             )
             .abs()
             < 1e-12
     );
-    assert!((cross.coherence[k as usize].ok_or("missing coherence")? - 1.0).abs() < 1e-12);
+    assert!((cross.coherence[usize::from(k)].ok_or("missing coherence")? - 1.0).abs() < 1e-12);
     for j in 0..s.frequencies_hz.len() {
         let predicted = 2.0f64.mul_add(cross.real[j], s.auto[0].density[j] + s.auto[1].density[j]);
         assert!((predicted - s.auto[2].density[j]).abs() < 1e-10);
@@ -717,7 +725,8 @@ fn analytical_noise_budget_matches_white_and_random_walk_fm() -> Result<(), Stri
         assert!((rw / (cfg.oscillator.rw_fm * (tau / 3.0).sqrt()) - 1.0).abs() < 1e-6);
         let ratio = tau / 0.7;
         let expected = cfg.oscillator.flicker_fm_per_pole
-            * ((4.0f64.mul_add((-ratio).exp(), 2.0 * ratio - 3.0) - (-2.0 * ratio).exp())
+            * ((4.0f64.mul_add((-ratio).exp(), 2.0f64.mul_add(ratio, -3.0))
+                - (-2.0 * ratio).exp())
                 / ratio.powi(2))
             .sqrt();
         let actual = by_name("flicker_fm")?;
@@ -924,8 +933,8 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     let mut prior = std::collections::BTreeMap::new();
     let mut masks = std::collections::BTreeSet::new();
     let mut valid = 0;
-    for i in 1..200 {
-        let time = i as f64;
+    for i in 1_u64..200 {
+        let time = f64::from(u32::try_from(i).map_err(|e| e.to_string())?);
         let phase = time.mul_add(1e-11, 2e-8);
         let fix = rx.observe(ReceiverEpoch {
             phase_s: phase,
@@ -962,7 +971,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     cfg.sky.zenith_cn0_dbhz = 100.0;
     cfg.rx.signals[1].cn0_offset_db = -100.0;
     let mut rx = GnssReceiver::new(&cfg)?;
-    for i in 1..10 {
+    for i in 1_u64..10 {
         assert!(
             rx.observe(ReceiverEpoch {
                 phase_s: 0.0,
@@ -970,7 +979,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
                 temperature_c: cfg.thermal.ambient_c,
                 extra_delay_s: 0.0,
                 sample: i,
-                time_s: i as f64,
+                time_s: f64::from(u32::try_from(i).map_err(|e| e.to_string())?),
                 dt: 1.0,
                 outage: false
             })
@@ -992,11 +1001,11 @@ fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differ
     let f = [1_575_420_000.0, 1_227_600_000.0];
     let a = f.map(ionosphere_scale);
     let observable = |t: f64| {
-        let geometry = t.mul_add(t, 20_000_000.0 + 123.456 * t);
+        let geometry = t.mul_add(t, 123.456f64.mul_add(t, 20_000_000.0));
         let iono = 0.3f64.mul_add(t, 10.0);
         let code = [
-            0.1f64.mul_add(t, geometry + a[0] * iono + 1.5),
-            0.2f64.mul_add(-t, geometry + a[1] * iono - 0.7),
+            0.1f64.mul_add(t, f64::mul_add(a[0], iono, geometry) + 1.5),
+            0.2f64.mul_add(-t, f64::mul_add(a[1], iono, geometry) - 0.7),
         ];
         let phase = [
             f64::mul_add(a[0], -iono, geometry) + 100.0,
@@ -1090,6 +1099,10 @@ fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differ
 }
 
 #[test]
+#[expect(
+    clippy::float_cmp,
+    reason = "integer-second replay grid has exact missing and resumed epochs"
+)]
 fn empirical_replay_respects_measurement_time_cadence_missing_data_and_outages()
 -> Result<(), String> {
     use gpsdo_wind_tunnel::replay::{ReferenceSource, ReplaySample, ReplayTrace};
@@ -1326,7 +1339,9 @@ fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result
         &[0.1, 10.0],
     )?;
     assert!(fit.converged && fit.relative_frobenius_rms_error == 0.0);
-    assert!(fit.modes.iter().all(|m| m.covariance_m2 == [0.0; 3]));
+    for mode in &fit.modes {
+        assert_eq!(mode.covariance_m2, [0.0; 3]);
+    }
     Ok(())
 }
 

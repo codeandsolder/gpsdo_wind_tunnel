@@ -52,7 +52,7 @@ impl BiasTable {
             match fields.as_slice() {
                 ["BIAS_MODE", "ABSOLUTE"] => absolute = true,
                 ["TIME_SYSTEM", "G" | "GPS"] => gps = true,
-                ["APC_MODEL", v] => model = (*v).to_owned(),
+                ["APC_MODEL", v] => (*v).clone_into(&mut model),
                 ["SATELLITE_CLOCK_REFERENCE_OBSERVABLES", "G", a, b] => {
                     clock_reference = Some([(*a).to_owned(), (*b).to_owned()]);
                 }

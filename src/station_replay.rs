@@ -1,7 +1,9 @@
 //! Convert exact-reference station comparisons into simulator error traces.
 //! Do not reconstruct a 1 Hz absolute reference from sparse published clocks.
+use crate::numeric::count_f64;
 use crate::replay::{ReplaySample, ReplayTrace};
 use crate::station::Report;
+use num_traits::ToPrimitive;
 use serde::Serialize;
 use std::io::BufRead;
 
@@ -28,11 +30,11 @@ impl Moments {
     fn add(&mut self, v: f64) {
         self.count += 1;
         let d = v - self.mean;
-        self.mean += d / self.count as f64;
+        self.mean += d / count_f64(self.count);
         self.m2 = d.mul_add(v - self.mean, self.m2);
     }
     fn sigma(&self) -> Option<f64> {
-        (self.count >= 2).then(|| (self.m2 / self.count as f64).max(0.0).sqrt())
+        (self.count >= 2).then(|| (self.m2 / count_f64(self.count)).max(0.0).sqrt())
     }
 }
 
@@ -170,8 +172,9 @@ fn read_epochs(
     Ok(output)
 }
 
-/// Export measured code-clock disagreements and complete carrier interval
-/// errors relative to exact station clock records. The phase prior and
+/// Export differential station timing replay.
+///
+/// Code-clock disagreements and complete carrier interval errors are relative to exact station clock records. The phase prior and
 /// optional offset use the frozen training fit from the station report.
 ///
 /// # Errors
@@ -220,16 +223,22 @@ pub fn export(
     if !(2.0..=10_000_001.0).contains(&n) {
         return Err("invalid held-out replay dimensions".into());
     }
-    let mut samples = vec![ReplaySample::Missing; n as usize];
+    let mut samples =
+        vec![ReplaySample::Missing; n.to_usize().ok_or("replay dimension exceeds index range")?];
     let mut phase_count = 0;
     let mut rate_count = 0;
     for row in heldout {
-        let i = ((row.t - first) / reference_period_s).round() as usize;
+        let i = ((row.t - first) / reference_period_s)
+            .round()
+            .to_usize()
+            .ok_or("invalid replay grid index")?;
         if let Some(mut error) = row.phase_error {
             if remove_training_offset {
                 error -= bias;
             }
-            samples[i] =
+            *samples
+                .get_mut(i)
+                .ok_or("replay grid index outside trace")? =
                 if let Some(rate_error) = row.rate_error.filter(|_| i > 0 && rate_sigma > 0.0) {
                     rate_count += 1;
                     ReplaySample::PhaseAndRate {

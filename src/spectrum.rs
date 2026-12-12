@@ -1,5 +1,6 @@
 //! One-sided Welch cross spectra of uniformly sampled, possibly incomplete
 //! records. A shared segment mask preserves the cross-spectral matrix.
+use crate::numeric::count_f64;
 use rustfft::{FftPlanner, num_complex::Complex};
 use serde::Serialize;
 
@@ -92,7 +93,12 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         );
     }
     let window: Vec<_> = (0..n)
-        .map(|i| 0.5f64.mul_add(-(std::f64::consts::TAU * i as f64 / n as f64).cos(), 0.5))
+        .map(|i| {
+            0.5f64.mul_add(
+                -(std::f64::consts::TAU * count_f64(i) / count_f64(n)).cos(),
+                0.5,
+            )
+        })
         .collect();
     let energy: f64 = window.iter().map(|w| w * w).sum();
     let weight_sum: f64 = window.iter().sum();
@@ -120,7 +126,7 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
             let data = &s.values[range.clone()];
             // Mean removal before windowing; avoids leaking DC offsets into
             // nearby bins. Missing data was rejected above.
-            let mean = data.iter().flatten().sum::<f64>() / n as f64;
+            let mean = data.iter().flatten().sum::<f64>() / count_f64(n);
             for ((out, sample), w) in transforms[i].iter_mut().zip(data).zip(&window) {
                 *out = Complex::new((sample.unwrap_or_default() - mean) * w, 0.0);
             }
@@ -142,7 +148,7 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
     if accepted == 0 {
         return Err("no complete jointly valid Welch segment".into());
     }
-    let density_scale = cfg.step_s / (energy * accepted as f64);
+    let density_scale = cfg.step_s / (energy * count_f64(accepted));
     let scale = |k: usize| {
         if k == 0 || k == n / 2 {
             density_scale
@@ -182,7 +188,7 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         }
         cross_spectra.push(s);
     }
-    let resolution = 1.0 / (n as f64 * cfg.step_s);
+    let resolution = 1.0 / (count_f64(n) * cfg.step_s);
     let autos = signals
         .iter()
         .zip(auto)
@@ -200,7 +206,7 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         accepted_segments: accepted,
         resolution_hz: resolution,
         equivalent_noise_bandwidth_hz: energy / (weight_sum.powi(2) * cfg.step_s),
-        frequencies_hz: (0..bins).map(|k| k as f64 * resolution).collect(),
+        frequencies_hz: (0..bins).map(|k| count_f64(k) * resolution).collect(),
         auto: autos,
         cross: cross_spectra,
     })
@@ -213,8 +219,11 @@ pub struct TraceSpectra {
     pub receiver_unavailable_reason: Option<String>,
 }
 
-/// Analyze coupled clock/actuator/thermal states at the plant cadence and
-/// receiver phase residuals at the GNSS cadence. Receiver latency is removed
+type TraceChannel = (&'static str, &'static str, fn(&crate::sim::Sample) -> f64);
+
+/// Analyze plant and receiver spectra at their respective cadences.
+///
+/// The coupled clock, actuator and thermal states use the plant cadence. Receiver latency is removed
 /// by matching each fix to core phase at the original measurement epoch.
 ///
 /// # Errors
@@ -226,7 +235,7 @@ pub fn analyze_trace(
 ) -> Result<TraceSpectra, String> {
     let first = rows.partition_point(|r| r.time_s < cfg.warmup_s || r.time_s == 0.0);
     let after = &rows[first..];
-    let definitions: [(&str, &str, fn(&crate::sim::Sample) -> f64); 10] = [
+    let definitions: [TraceChannel; 10] = [
         ("free_frequency", "fractional", |r| r.free_frequency),
         ("applied_frequency", "fractional", |r| r.applied_frequency),
         ("core_frequency", "fractional", |r| {

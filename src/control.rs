@@ -61,7 +61,7 @@ impl<'a> Loop<'a> {
             [
                 w.mul_add(
                     dt,
-                    (dt * dt).mul_add(p[1][1], p[0][0] + dt * (p[0][1] + p[1][0]))
+                    (dt * dt).mul_add(p[1][1], dt.mul_add(p[0][1] + p[1][0], p[0][0]))
                         + q * dt.powi(3) / 3.0,
                 ),
                 dt.mul_add(p[1][1], p[0][1]) + q * dt.powi(2) / 2.0,

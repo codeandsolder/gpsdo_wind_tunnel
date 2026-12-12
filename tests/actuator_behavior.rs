@@ -124,7 +124,8 @@ fn analog_pole_filters_actual_alternating_codes_instead_of_averaging_them_first(
     let expected = o.actuator_step * (1.0 - decay);
     assert!((first.endpoint - expected).abs() < 1e-23);
     assert!(expected.mul_add(-decay, second.endpoint).abs() < 1e-23);
-    assert!(first.code_activity == 1.0 && second.code_activity == 1.0);
+    assert_eq!(first.code_activity, 1.0);
+    assert_eq!(second.code_activity, 1.0);
     let phase = (first.mean + second.mean) * 0.25;
     assert!(
         (phase
@@ -171,7 +172,7 @@ fn nonintegral_rails_never_create_fractional_dac_codes_and_bad_cadence_is_reject
     };
     assert!(cfg.validate().is_err());
     cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
-        update_period_s: 0.000001,
+        update_period_s: 0.000_001,
     };
     assert!(cfg.validate().is_err());
     cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
@@ -184,10 +185,12 @@ fn nonintegral_rails_never_create_fractional_dac_codes_and_bad_cadence_is_reject
 #[test]
 fn isolated_probe_resolves_expected_half_code_tone_and_ideal_path_is_quiet() -> Result<(), String> {
     use gpsdo_wind_tunnel::actuator_probe::{Options, characterize};
-    let mut cfg = Scenario::default();
-    cfg.oscillator = dac(Modulation::ErrorFeedback {
-        update_period_s: 0.1,
-    });
+    let mut cfg = Scenario {
+        oscillator: dac(Modulation::ErrorFeedback {
+            update_period_s: 0.1,
+        }),
+        ..Scenario::default()
+    };
     cfg.oscillator.actuator_tau_s = 0.1;
     let options = Options {
         command: 0.5 * cfg.oscillator.actuator_step,
@@ -243,10 +246,12 @@ fn isolated_probe_supports_dac_rates_that_exceed_day_long_simulation_budget() ->
 fn randomized_feedback_breaks_half_code_periodicity_without_phase_random_walk() -> Result<(), String>
 {
     use gpsdo_wind_tunnel::actuator_probe::{Options, characterize};
-    let mut cfg = Scenario::default();
-    cfg.oscillator = dac(Modulation::ErrorFeedback {
-        update_period_s: 0.1,
-    });
+    let mut cfg = Scenario {
+        oscillator: dac(Modulation::ErrorFeedback {
+            update_period_s: 0.1,
+        }),
+        ..Scenario::default()
+    };
     let options = Options {
         command: 0.5 * cfg.oscillator.actuator_step,
         sample_period_s: 0.005,
@@ -358,7 +363,8 @@ fn switching_transient_retains_tail_and_signed_changes_cancel() -> Result<(), St
     assert!((first.switching_phase_s - 14e-12f64.mul_add(1.0 - decay, 5e-12)).abs() < 1e-24);
     let next = a.advance(0.0, 1.0, 1.0);
     assert!(
-        (next.switching_phase_s - (14e-12 * decay - 6e-12).mul_add(1.0 - decay, 1e-12)).abs()
+        (next.switching_phase_s - 14e-12f64.mul_add(decay, -6e-12).mul_add(1.0 - decay, 1e-12))
+            .abs()
             < 1e-24
     );
     let tail = a.advance(0.0, 2.0, 98.0);
@@ -377,9 +383,11 @@ fn nonlinear_calibration_command_rails_are_asymmetric_and_controller_respects_th
         actuator_curve::{Curve, Point},
         sim::run,
     };
-    let mut c = Scenario::default();
-    c.duration_s = 3600.0;
-    c.warmup_s = 1800.0;
+    let mut c = Scenario {
+        duration_s: 3600.0,
+        warmup_s: 1800.0,
+        ..Scenario::default()
+    };
     c.oscillator.actuator_range = 2e-8;
     c.oscillator.actuator_step = 1e-9;
     c.oscillator.actuator_calibration = Curve::Table {

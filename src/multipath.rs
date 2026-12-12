@@ -22,6 +22,10 @@ pub struct BandGain {
     pub gain: f64,
 }
 impl Mixing {
+    #[expect(
+        clippy::float_cmp,
+        reason = "nominal carrier frequencies are discrete band identifiers, not measurements"
+    )]
     fn resolve(&self, signals: &[Signal]) -> Result<[f64; MAX_SIGNALS], String> {
         let mut out = [0.0; MAX_SIGNALS];
         match self {

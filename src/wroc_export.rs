@@ -104,16 +104,16 @@ impl Moments {
     }
 }
 
-/// Convert the preserved WROC NPZ products into an exact-grid replay trace.
-/// The first replay epoch never carries a rate across the calibration boundary.
-///
-/// # Errors
-/// Invalid mode, malformed archive, misaligned epochs or insufficient samples.
-pub fn export(
-    archive_dir: &Path,
-    mode: &str,
-    calibration_end_s: usize,
-) -> ExportResult<(ReplayTrace, ExportReport)> {
+struct MatchedProducts {
+    model: &'static str,
+    reference: &'static str,
+    phase: Vec<f64>,
+    rate: Vec<f64>,
+    has_rate: bool,
+    provenance: Vec<String>,
+}
+
+fn read_matched_products(archive_dir: &Path, mode: &str) -> ExportResult<MatchedProducts> {
     let (model, reference, rates) = match mode {
         "broadcast" => ("broadcast", "final", Some(("l1_broadcast", "l1_final"))),
         "rapid" => ("rapid", "final", None),
@@ -130,10 +130,8 @@ pub fn export(
     let mut reader = archive(&source)?;
     let phase = difference(&mut reader, model, reference)?;
     check_grid(&mut reader, 0, phase.len())?;
-    if calibration_end_s < 100 || phase.len().saturating_sub(calibration_end_s) < 100 {
-        return Err(
-            "calibration and held-out intervals must each contain at least 100 seconds".into(),
-        );
+    if phase.is_empty() {
+        return Err("empty phase product".into());
     }
     let mut provenance = vec![digest(&source)?];
     let mut rate = vec![f64::NAN; phase.len()];
@@ -148,6 +146,39 @@ pub fn export(
         rate[1..].copy_from_slice(&intervals);
         provenance.push(digest(&carrier)?);
     }
+    Ok(MatchedProducts {
+        model,
+        reference,
+        phase,
+        rate,
+        has_rate: rates.is_some(),
+        provenance,
+    })
+}
+
+/// Convert the preserved WROC NPZ products into an exact-grid replay trace.
+/// The first replay epoch never carries a rate across the calibration boundary.
+///
+/// # Errors
+/// Invalid mode, malformed archive, misaligned epochs or insufficient samples.
+pub fn export(
+    archive_dir: &Path,
+    mode: &str,
+    calibration_end_s: usize,
+) -> ExportResult<(ReplayTrace, ExportReport)> {
+    let MatchedProducts {
+        model,
+        reference,
+        phase,
+        rate,
+        has_rate,
+        provenance,
+    } = read_matched_products(archive_dir, mode)?;
+    if calibration_end_s < 100 || phase.len().saturating_sub(calibration_end_s) < 100 {
+        return Err(
+            "calibration and held-out intervals must each contain at least 100 seconds".into(),
+        );
+    }
     let mut cal_phase = Moments::default();
     let mut cal_rate = Moments::default();
     for (&p, &r) in phase[..calibration_end_s]
@@ -160,7 +191,7 @@ pub fn export(
         }
     }
     let phase_sigma_s = cal_phase.calibration_sigma("phase")?;
-    let rate_sigma = if rates.is_some() {
+    let rate_sigma = if has_rate {
         cal_rate.calibration_sigma("rate")?
     } else {
         0.0

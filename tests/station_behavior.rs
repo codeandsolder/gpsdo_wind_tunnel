@@ -18,7 +18,7 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
     let f = [1_575_420_000.0_f64, 1_227_600_000.0];
     let station = [6_378_137.0, 0.0, 0.0];
     let range = 20_000_000.0;
-    let earth_angle = 7.2921151467e-5 * range / C;
+    let earth_angle = 7.292_115_146_7e-5 * range / C;
     let (sin, cos) = earth_angle.sin_cos();
     let antenna_type = "TESTANT         NONE";
     let rays = [
@@ -145,7 +145,7 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
             let base = C.mul_add(receiver_clock(f64::from(t)) - sat_clock, range) + trop;
             let iono = 0.1f64.mul_add(f64::from(t), 5.0);
             let d = iono * (f[0] / f[1]).powi(2);
-            let p1 = 0.1f64.mul_add(-ray[0], base + iono + 4e-9 * C);
+            let p1 = 0.1f64.mul_add(-ray[0], 4e-9f64.mul_add(C, base + iono));
             let p2 = 0.2f64.mul_add(-ray[0], base + d);
             let l1 = (0.1f64.mul_add(-ray[0], base - iono) + 30.0) * f[0] / C;
             let l2 = (0.2f64.mul_add(-ray[0], base - d) + 80.0) * f[1] / C;
@@ -211,10 +211,16 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
     );
     let csv = String::from_utf8(csv)?;
     let lines: Vec<_> = csv.lines().collect();
-    let cols: Vec<_> = lines[2].split(',').collect();
-    assert!(cols[1].is_empty(), "station clock must not be interpolated");
-    let cols: Vec<_> = lines[8].split(',').collect();
-    assert!(cols[8].is_empty(), "carrier arc must break on loss-of-lock");
+    let missing_clock_columns: Vec<_> = lines[2].split(',').collect();
+    assert!(
+        missing_clock_columns[1].is_empty(),
+        "station clock must not be interpolated"
+    );
+    let slip_columns: Vec<_> = lines[8].split(',').collect();
+    assert!(
+        slip_columns[8].is_empty(),
+        "carrier arc must break on loss-of-lock"
+    );
     let (trace, export) = gpsdo_wind_tunnel::station_replay::export(
         &report,
         Cursor::new(&csv),
@@ -330,7 +336,7 @@ fn elevation_pattern_uses_explicit_endpoints_and_changes_receiver_lock() -> Resu
             temperature_c: cfg.thermal.ambient_c,
             extra_delay_s: 0.0,
             sample: t,
-            time_s: t as f64,
+            time_s: f64::from(u32::try_from(t).map_err(|e| e.to_string())?),
             dt: 1.0,
             outage: false,
         });

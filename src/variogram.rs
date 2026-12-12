@@ -3,6 +3,7 @@
 //! Each OU time
 //! constant contributes a PSD covariance matrix, so a fitted model can be
 //! realized as independent latent modes with signed frequency loadings.
+use crate::numeric::count_f64;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,7 +94,79 @@ fn step(a: &[Vec<f64>], y: &[[f64; 3]], x: &[[f64; 3]], lipschitz: f64) -> Vec<[
         .collect()
 }
 
-/// Fit V(t) = sum `Q_j` (1-exp(-t/tau_j)), `Q_j` PSD, minimizing relative
+struct ProjectedFit {
+    values: Vec<[f64; 3]>,
+    cost: f64,
+    iterations: usize,
+    converged: bool,
+}
+
+fn solve_projected(
+    a: &[Vec<f64>],
+    y: &[[f64; 3]],
+    mode_count: usize,
+) -> Result<ProjectedFit, String> {
+    // Frobenius bound on the Hessian spectral norm is conservative but safe.
+    let lipschitz = a.iter().flatten().map(|v| v * v).sum::<f64>();
+    if !lipschitz.is_finite() || lipschitz <= 0.0 {
+        return Err("invalid variogram least-squares system".into());
+    }
+    let mut x = vec![[0.0; 3]; mode_count];
+    let mut accelerated = x.clone();
+    let mut momentum = 1.0_f64;
+    let mut cost = objective(a, y, &x);
+    let mut converged = false;
+    let mut iterations = 0;
+    for i in 1..=20_000 {
+        iterations = i;
+        let mut next = step(a, y, &accelerated, lipschitz);
+        let mut next_cost = objective(a, y, &next);
+        if next_cost > cost {
+            // Monotone restart prevents acceleration from undoing progress.
+            momentum = 1.0;
+            next = step(a, y, &x, lipschitz);
+            next_cost = objective(a, y, &next);
+        }
+        if !next_cost.is_finite() {
+            return Err("nonfinite joint variogram fit".into());
+        }
+        let new_momentum = f64::midpoint(1.0, (4.0 * momentum).mul_add(momentum, 1.0).sqrt());
+        let beta = (momentum - 1.0) / new_momentum;
+        accelerated = next
+            .iter()
+            .zip(&x)
+            .map(|(n, o)| std::array::from_fn(|k| beta.mul_add(n[k] - o[k], n[k])))
+            .collect();
+        x = next;
+        momentum = new_momentum;
+        cost = next_cost;
+        if i % 100 == 0 {
+            // Projected-gradient mapping at the current iterate; a small
+            // accelerated step alone is not a stationarity certificate.
+            let check = step(a, y, &x, lipschitz);
+            let residual = check
+                .iter()
+                .zip(&x)
+                .map(|(n, o)| norm(std::array::from_fn(|k| n[k] - o[k])).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if residual * lipschitz < 1e-8 {
+                converged = true;
+                break;
+            }
+        }
+    }
+    Ok(ProjectedFit {
+        values: x,
+        cost,
+        iterations,
+        converged,
+    })
+}
+
+/// Fit the positive-semidefinite variogram model.
+///
+/// V(t) = sum `Q_j` (1-exp(-t/tau_j)), `Q_j` PSD, minimizing relative
 /// Frobenius error at the observed lags. Long-pole variables are scaled by
 /// their longest-lag response for conditioning, not implicitly extrapolated.
 ///
@@ -161,56 +234,12 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
         );
         y.push(v.map(|v| weight * v));
     }
-    // Frobenius bound on the Hessian spectral norm is conservative but safe.
-    let lipschitz = a.iter().flatten().map(|v| v * v).sum::<f64>();
-    if !lipschitz.is_finite() || lipschitz <= 0.0 {
-        return Err("invalid variogram least-squares system".into());
-    }
-    let mut x = vec![[0.0; 3]; taus.len()];
-    let mut accelerated = x.clone();
-    let mut momentum = 1.0_f64;
-    let mut cost = objective(&a, &y, &x);
-    let mut converged = false;
-    let mut iterations = 0;
-    for i in 1..=20_000 {
-        iterations = i;
-        let mut next = step(&a, &y, &accelerated, lipschitz);
-        let mut next_cost = objective(&a, &y, &next);
-        if next_cost > cost {
-            // Monotone restart prevents acceleration from undoing progress.
-            momentum = 1.0;
-            next = step(&a, &y, &x, lipschitz);
-            next_cost = objective(&a, &y, &next);
-        }
-        if !next_cost.is_finite() {
-            return Err("nonfinite joint variogram fit".into());
-        }
-        let new_momentum = f64::midpoint(1.0, (4.0 * momentum).mul_add(momentum, 1.0).sqrt());
-        let beta = (momentum - 1.0) / new_momentum;
-        accelerated = next
-            .iter()
-            .zip(&x)
-            .map(|(n, o)| std::array::from_fn(|k| beta.mul_add(n[k] - o[k], n[k])))
-            .collect();
-        x = next;
-        momentum = new_momentum;
-        cost = next_cost;
-        if i % 100 == 0 {
-            // Projected-gradient mapping at the current iterate; a small
-            // accelerated step alone is not a stationarity certificate.
-            let check = step(&a, &y, &x, lipschitz);
-            let residual = check
-                .iter()
-                .zip(&x)
-                .map(|(n, o)| norm(std::array::from_fn(|k| n[k] - o[k])).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            if residual * lipschitz < 1e-8 {
-                converged = true;
-                break;
-            }
-        }
-    }
+    let ProjectedFit {
+        values: x,
+        cost,
+        iterations,
+        converged,
+    } = solve_projected(&a, &y, taus.len())?;
     let modes: Vec<_> = taus
         .iter()
         .zip(&factors)
@@ -248,7 +277,7 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
         modes,
         lags_s: points.iter().map(|p| p.0).collect(),
         predicted_covariance_m2,
-        relative_frobenius_rms_error: (cost / points.len() as f64).sqrt(),
+        relative_frobenius_rms_error: (cost / count_f64(points.len())).sqrt(),
         iterations,
         converged,
     })

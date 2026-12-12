@@ -33,8 +33,8 @@ fn fixture() -> Vec<Measurement> {
         let target = f64::mul_add(gain, heater, ambient);
         let a = (-dt / to).exp();
         let b = (-dt / tc).exp();
-        crystal =
-            ((oven - target) * to / (to - tc)).mul_add(a - b, target + (crystal - target) * b);
+        crystal = ((oven - target) * to / (to - tc))
+            .mul_add(a - b, f64::mul_add((crystal - target), b, target));
         oven = (oven - target).mul_add(a, target);
         t += dt;
     }

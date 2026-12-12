@@ -19,6 +19,7 @@ pub mod metrics;
 pub mod multipath;
 pub mod noise;
 pub mod noise_fit;
+mod numeric;
 pub mod orbit;
 pub mod plant;
 mod regression;

@@ -2,6 +2,7 @@
 //! Independent sources add in power; shared ambient paths add coherently.
 use crate::config::{ControlMode, Scenario};
 use crate::noise::ou_coefficients;
+use crate::numeric::count_f64;
 use crate::response::{Complex, clock_transfers, thermal_transfers};
 use serde::Serialize;
 use std::f64::consts::{PI, TAU};
@@ -20,6 +21,10 @@ const SOURCES: [&str; 10] = [
 ];
 
 #[derive(Debug, Clone, Serialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "total and per-source phase power densities must both retain physical units"
+)]
 pub struct BudgetPoint {
     pub frequency_hz: f64,
     pub total_phase_psd_s2_per_hz: f64,
@@ -208,7 +213,7 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
         if !steps.is_finite()
             || steps < 1.0
             || (steps - steps.round()).abs() > 1e-8
-            || steps * 8.0 > bins as f64
+            || steps * 8.0 > count_f64(bins)
         {
             return Err(format!(
                 "tau {tau} s must be on receiver grid with at least eight integration bins per tau step"
@@ -217,10 +222,10 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
     }
     let slope = temperature_slope(cfg);
     let nyquist = 0.5 / period;
-    let df = nyquist / bins as f64;
+    let df = nyquist / count_f64(bins);
     let mut variance = vec![[0.0; SOURCES.len()]; taus_s.len()];
     for k in 0..bins {
-        let f = (k as f64 + 0.5) * df;
+        let f = (count_f64(k) + 0.5) * df;
         let psd = source_psd(cfg, f, slope).ok_or("missing linear transfer")?;
         if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("nonfinite linear noise spectrum".into());

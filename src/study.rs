@@ -2,6 +2,7 @@
 //! Results are signed changes in physical metrics, not additive noise shares.
 use crate::config::Scenario;
 use crate::metrics::{Metrics, default_taus, summarize};
+use crate::numeric::count_f64;
 use crate::sim::run;
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
@@ -322,7 +323,7 @@ fn pareto(
                         .ok_or_else(|| format!("unknown Pareto metric {key}"))
                 })
                 .sum::<Result<f64, String>>()?;
-            values.push((key.clone(), sum / metrics.len() as f64));
+            values.push((key.clone(), sum / count_f64(metrics.len())));
         }
         points.push(ParetoPoint {
             name: name.into(),
@@ -378,7 +379,7 @@ fn compare(a: &[Vec<(String, f64)>], b: &[Vec<(String, f64)>]) -> Vec<Effect> {
     let Some(first) = a.first() else {
         return vec![];
     };
-    let n = a.len() as f64;
+    let n = count_f64(a.len());
     first
         .iter()
         .enumerate()
@@ -458,6 +459,10 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
 ///
 /// # Errors
 /// Invalid scenario, study definition, intervention or simulation failure.
+#[expect(
+    clippy::float_cmp,
+    reason = "paired studies must preserve the identical simulation time grid, not approximately equal grids"
+)]
 pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     cfg.validate()?;
     if study.seeds.is_empty() || study.seeds.len() > 1024 {

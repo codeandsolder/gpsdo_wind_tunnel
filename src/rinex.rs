@@ -136,16 +136,16 @@ fn header(
                     );
                 }
             }
-            "MARKER NAME" => metadata.marker = data.trim().to_owned(),
-            "MARKER NUMBER" => metadata.marker_number = data.trim().to_owned(),
+            "MARKER NAME" => data.trim().clone_into(&mut metadata.marker),
+            "MARKER NUMBER" => data.trim().clone_into(&mut metadata.marker_number),
             "ANT # / TYPE" => {
-                metadata.antenna_serial = data
-                    .get(..20)
+                data.get(..20)
                     .ok_or("truncated antenna serial")?
                     .trim()
-                    .to_owned();
-                metadata.antenna_type =
-                    data.get(20..40).ok_or("truncated antenna type")?.to_owned();
+                    .clone_into(&mut metadata.antenna_serial);
+                data.get(20..40)
+                    .ok_or("truncated antenna type")?
+                    .clone_into(&mut metadata.antenna_type);
             }
             "ANTENNA: DELTA H/E/N" => {
                 let v = parse_triple(data)?;

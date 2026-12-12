@@ -33,8 +33,9 @@ pub const fn full_mask(n: usize) -> u16 {
     if n > MAX_SIGNALS { 0 } else { (1_u16 << n) - 1 }
 }
 
-/// Minimize nominal independent code variance with the constraints that
-/// sum(w)=1 and sum(w*f^-2)=0. The nominal zenith C/N0 scales deliberately stay constant throughout
+/// Minimize nominal independent code variance under ionosphere-free constraints.
+///
+/// Require sum(w)=1 and sum(w*f^-2)=0. The nominal zenith C/N0 scales deliberately stay constant throughout
 /// a continuous combination arc, even with band-specific elevation patterns.
 /// This avoids changing the carrier ambiguity coefficients within an arc. The same weights are used for carrier to avoid dispersive divergence.
 /// No single-band fallback in an ionosphere-free scenario.

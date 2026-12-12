@@ -3,8 +3,10 @@
 use crate::config::Scenario;
 use crate::control::{Discipline, Loop};
 use crate::coupling::{Couplings, Effects};
+use crate::numeric::count_f64;
 use crate::plant::{ClockPlant, Plant};
 use crate::rx::{Fix, GnssReceiver, ReceiverEpoch, TimingReceiver};
+use num_traits::ToPrimitive;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,18 +36,28 @@ pub struct Sample {
     pub receiver_epoch: bool,
     pub outage: bool,
 }
+struct SampleContext {
+    t: f64,
+    command: f64,
+    fix: Option<Fix>,
+    receiver_epoch: bool,
+    outage: bool,
+    effects: Effects,
+    previous_output_delay_s: f64,
+    dt: f64,
+}
 impl Sample {
-    fn new(
-        t: f64,
-        p: crate::plant::PlantSample,
-        command: f64,
-        fix: Option<Fix>,
-        receiver_epoch: bool,
-        outage: bool,
-        effects: Effects,
-        previous_output_delay_s: f64,
-        dt: f64,
-    ) -> Self {
+    fn new(p: crate::plant::PlantSample, context: SampleContext) -> Self {
+        let SampleContext {
+            t,
+            command,
+            fix,
+            receiver_epoch,
+            outage,
+            effects,
+            previous_output_delay_s,
+            dt,
+        } = context;
         Self {
             time_s: t,
             phase_s: p.phase_s + effects.output_delay_s,
@@ -115,29 +127,39 @@ pub fn simulate(
     discipline: &mut impl Discipline,
 ) -> Result<Vec<Sample>, String> {
     cfg.validate()?;
-    let steps = (cfg.duration_s / cfg.step_s).round() as u64;
+    let steps = (cfg.duration_s / cfg.step_s)
+        .round()
+        .to_u64()
+        .ok_or("simulation step count exceeds index range")?;
     let dt = cfg.step_s;
     let rx_dt = dt * f64::from(cfg.receiver_period_steps);
-    let mut rows = Vec::with_capacity(steps as usize + 1);
+    let mut rows = Vec::with_capacity(
+        usize::try_from(steps)
+            .map_err(|_| "simulation step count exceeds address space")?
+            .checked_add(1)
+            .ok_or("simulation step count exceeds address space")?,
+    );
     let mut command = 0.0;
     let mut couplings = Couplings::new(&cfg.couplings, cfg.seed);
     let mut effects = couplings.advance(plant.state(), command, 0.0, 0.0, 0);
     rows.push(Sample::new(
-        0.0,
         plant.state(),
-        command,
-        None,
-        false,
-        false,
-        effects,
-        effects.output_delay_s,
-        0.0,
+        SampleContext {
+            t: 0.0,
+            command,
+            fix: None,
+            receiver_epoch: false,
+            outage: false,
+            effects,
+            previous_output_delay_s: effects.output_delay_s,
+            dt: 0.0,
+        },
     ));
     for n in 1..=steps {
-        let t = n as f64 * dt;
+        let t = count_f64(n) * dt;
         let previous_delay = effects.output_delay_s;
         effects = couplings.advance(plant.state(), command, t, dt, n);
-        let p = plant.advance(command, n, (n - 1) as f64 * dt, dt, effects);
+        let p = plant.advance(command, n, count_f64(n - 1) * dt, dt, effects);
         let epoch = n % u64::from(cfg.receiver_period_steps) == 0;
         let outage = cfg.outages.iter().any(|o| t >= o.start_s && t < o.end_s);
         // Any outage intersecting the interval destroys continuous carrier tracking.
@@ -176,15 +198,17 @@ pub fn simulate(
             return Err(format!("simulation diverged at {t} s"));
         }
         rows.push(Sample::new(
-            t,
             p,
-            command,
-            fix,
-            epoch,
-            outage,
-            effects,
-            previous_delay,
-            dt,
+            SampleContext {
+                t,
+                command,
+                fix,
+                receiver_epoch: epoch,
+                outage,
+                effects,
+                previous_output_delay_s: previous_delay,
+                dt,
+            },
         ));
     }
     Ok(rows)

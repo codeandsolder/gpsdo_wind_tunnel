@@ -46,7 +46,9 @@ impl Qr {
             }
             min_diag = min_diag.min(diagonal);
             r[j][j] = diagonal;
-            v.iter_mut().for_each(|x| *x /= diagonal);
+            for x in &mut v {
+                *x /= diagonal;
+            }
             q.push(v);
         }
         Ok(Self {

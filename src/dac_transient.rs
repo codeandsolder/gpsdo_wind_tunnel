@@ -2,6 +2,8 @@
 //!
 //! Observed code/phase step sequences supply the regression data. All columns are integrated over the actual
 //! measurement intervals; no sample-rate approximation of the poles.
+use crate::numeric::code_f64;
+use crate::numeric::count_f64;
 use crate::regression::Qr;
 use crate::{
     actuator::Actuator,
@@ -206,15 +208,16 @@ fn compare(
     let count = end - start;
     Validation {
         intervals: count,
-        phase_increment_rms_s: (increment_ss / count as f64).sqrt(),
+        phase_increment_rms_s: (increment_ss / count_f64(count)).sqrt(),
         mean_frequency_error: accumulated / total_dt,
         accumulated_phase_error_s: accumulated,
-        accumulated_phase_rms_s: (phase_ss / count as f64).sqrt(),
+        accumulated_phase_rms_s: (phase_ss / count_f64(count)).sqrt(),
     }
 }
 
-/// Identify analog time constant and linear switching response coefficients
-/// from the training portion of a continuous, fully logged DAC sequence.
+/// Identify the analog time constant and switching response.
+///
+/// Fit linear coefficients from the training portion of a continuous, fully logged DAC sequence.
 /// The first code is assumed settled, with no pending switching tail.
 ///
 /// # Errors
@@ -247,7 +250,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         || !(4..=1_000_001).contains(&measurements.len())
         || measurements.windows(2).any(|p| p[0].time_s >= p[1].time_s)
         || measurements.iter().any(|m| {
-            !m.time_s.is_finite() || !m.phase_s.is_finite() || (m.code as f64).abs() > limit
+            !m.time_s.is_finite() || !m.phase_s.is_finite() || (code_f64(m.code)).abs() > limit
         })
     {
         return Err("invalid transient options or chronological code/phase record".into());
@@ -295,7 +298,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let time0 = measurements[0].time_s;
     let center = (measurements[cut].time_s - time0).mul_add(0.5, time0);
     let target =
-        |code: i64| o.actuator_gain * o.actuator_transfer.value(code as f64, o.actuator_step);
+        |code: i64| o.actuator_gain * o.actuator_transfer.value(code_f64(code), o.actuator_step);
     let mut previous = measurements[0].code;
     let intervals: Vec<_> = measurements
         .windows(2)
@@ -303,7 +306,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             let a = p[0];
             let b = p[1];
             let dt = b.time_s - a.time_s;
-            let change = (a.code - previous) as f64;
+            let change = code_f64(a.code - previous);
             previous = a.code;
             Interval {
                 dt,
@@ -409,7 +412,9 @@ pub fn apply(mut cfg: Scenario, report: &Report) -> Result<Scenario, String> {
         cfg.oscillator.actuator_tau_s = report.actuator_tau_s;
         cfg.oscillator.actuator_switch_signed_phase_s_per_lsb = report.signed_impulse_s_per_lsb;
         cfg.oscillator.actuator_switch_phase_s_per_lsb = report.absolute_impulse_s_per_lsb;
-        cfg.oscillator.actuator_switching_poles = report.switching_poles.clone();
+        cfg.oscillator
+            .actuator_switching_poles
+            .clone_from(&report.switching_poles);
     }
     cfg.validate()?;
     Ok(cfg)

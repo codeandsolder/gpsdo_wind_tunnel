@@ -55,14 +55,14 @@ pub(crate) fn rotate_z(v: Vec3, theta: f64) -> Vec3 {
 }
 
 #[must_use = "the returned vector is the propagated satellite position"]
-pub fn position(sky: &Sky, id: u32, t: f64) -> Vec3 {
+pub fn position(sky: &Sky, id: u32, time_s: f64) -> Vec3 {
     let plane = id / sky.satellites_per_plane;
     let slot = id % sky.satellites_per_plane;
-    let a = sky.orbit_radius_m;
-    let n = (MU / a.powi(3)).sqrt();
-    let mean = n
+    let semi_major = sky.orbit_radius_m;
+    let mean_motion = (MU / semi_major.powi(3)).sqrt();
+    let mean = mean_motion
         .mul_add(
-            t,
+            time_s,
             TAU.mul_add(
                 f64::from(slot) / f64::from(sky.satellites_per_plane)
                     + f64::from(plane) / f64::from(sky.planes * sky.satellites_per_plane),
@@ -70,18 +70,18 @@ pub fn position(sky: &Sky, id: u32, t: f64) -> Vec3 {
             ),
         )
         .rem_euclid(TAU);
-    let e = sky.eccentricity;
+    let eccentricity = sky.eccentricity;
     let mut eccentric = mean;
     for _ in 0..6 {
-        eccentric -=
-            (e.mul_add(-eccentric.sin(), eccentric) - mean) / e.mul_add(-eccentric.cos(), 1.0);
+        eccentric -= (eccentricity.mul_add(-eccentric.sin(), eccentric) - mean)
+            / eccentricity.mul_add(-eccentric.cos(), 1.0);
     }
-    let x = a * (eccentric.cos() - e);
-    let y = a * e.mul_add(-e, 1.0).sqrt() * eccentric.sin();
+    let x = semi_major * (eccentric.cos() - eccentricity);
+    let y = semi_major * eccentricity.mul_add(-eccentricity, 1.0).sqrt() * eccentric.sin();
     let (si, ci) = sky.inclination_deg.to_radians().sin_cos();
     rotate_z(
         [x, y * ci, y * si],
-        EARTH_RATE.mul_add(-t, TAU * f64::from(plane) / f64::from(sky.planes)),
+        EARTH_RATE.mul_add(-time_s, TAU * f64::from(plane) / f64::from(sky.planes)),
     )
 }
 
@@ -104,19 +104,19 @@ pub fn site_from_ecef(position: Vec3) -> Option<Site> {
         return None;
     }
     let [x, y, z] = position;
-    let p = x.hypot(y);
-    let a = 6_378_137.0;
+    let horizontal = x.hypot(y);
+    let semi_major = 6_378_137.0;
     let e2 = 6.694_379_990_14e-3;
-    let mut latitude = z.atan2(p * (1.0 - e2));
+    let mut latitude = z.atan2(horizontal * (1.0 - e2));
     for _ in 0..8 {
-        let n = a / f64::mul_add(e2, -latitude.sin().powi(2), 1.0).sqrt();
-        latitude = f64::mul_add(n * e2, latitude.sin(), z).atan2(p);
+        let prime_vertical = semi_major / f64::mul_add(e2, -latitude.sin().powi(2), 1.0).sqrt();
+        latitude = f64::mul_add(prime_vertical * e2, latitude.sin(), z).atan2(horizontal);
     }
-    let (s, c) = latitude.sin_cos();
+    let (sin_lat, cos_lat) = latitude.sin_cos();
     let altitude = f64::mul_add(
-        a,
-        -f64::mul_add((e2 * s), -s, 1.0).sqrt(),
-        f64::mul_add(z, s, p * c),
+        semi_major,
+        -f64::mul_add(e2 * sin_lat, -sin_lat, 1.0).sqrt(),
+        f64::mul_add(z, sin_lat, horizontal * cos_lat),
     );
     Some(Site {
         latitude_deg: latitude.to_degrees(),

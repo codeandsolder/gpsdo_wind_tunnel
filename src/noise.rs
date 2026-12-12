@@ -9,6 +9,10 @@ const fn mix(mut x: u64) -> u64 {
 }
 
 #[must_use = "the returned sample is the deterministic random draw"]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the top 52 bits are exactly representable in f64"
+)]
 pub fn uniform(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
     let x = mix(seed
         ^ mix(source.wrapping_add(0x9e37_79b9_7f4a_7c15))

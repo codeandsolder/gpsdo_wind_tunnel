@@ -70,7 +70,7 @@ impl Ephemeris {
         fields.iter().all(|v| v.is_finite())
             && (0.0..0.2).contains(&self.eccentricity)
             && (4000.0..6000.0).contains(&self.sqrt_a)
-            && (0.0..604800.0).contains(&self.toe_week_s)
+            && (0.0..604_800.0).contains(&self.toe_week_s)
             && self.fit_half_s > 0.0
             && self.fit_half_s <= 86400.0
     }
@@ -80,36 +80,44 @@ impl Ephemeris {
     #[must_use = "the returned state contains the propagated satellite position and clock"]
     pub fn state(&self, time_s: f64) -> SatelliteState {
         let tk = time_s - self.toe_s;
-        let a = self.sqrt_a.powi(2);
-        let mean =
-            ((MU_GPS / a.powi(3)).sqrt() + self.delta_n_rad_s).mul_add(tk, self.mean_anomaly_rad);
-        let e = self.eccentricity;
+        let semi_major_m = self.sqrt_a.powi(2);
+        let mean = ((MU_GPS / semi_major_m.powi(3)).sqrt() + self.delta_n_rad_s)
+            .mul_add(tk, self.mean_anomaly_rad);
+        let eccentricity = self.eccentricity;
         let mut eccentric = mean;
         for _ in 0..8 {
-            eccentric -=
-                (e.mul_add(-eccentric.sin(), eccentric) - mean) / e.mul_add(-eccentric.cos(), 1.0);
+            eccentric -= (eccentricity.mul_add(-eccentric.sin(), eccentric) - mean)
+                / eccentricity.mul_add(-eccentric.cos(), 1.0);
         }
-        let anomaly = (e.mul_add(-e, 1.0).sqrt() * eccentric.sin()).atan2(eccentric.cos() - e);
+        let anomaly = (eccentricity.mul_add(-eccentricity, 1.0).sqrt() * eccentric.sin())
+            .atan2(eccentric.cos() - eccentricity);
         let phi = anomaly + self.argument_perigee_rad;
         let (s2, c2) = (2.0 * phi).sin_cos();
-        let u = self.cuc_rad.mul_add(c2, self.cus_rad.mul_add(s2, phi));
-        let r = self
-            .crc_m
-            .mul_add(c2, self.crs_m.mul_add(s2, a * (1.0 - e * eccentric.cos())));
-        let i = self.cic_rad.mul_add(
+        let argument_latitude = self.cuc_rad.mul_add(c2, self.cus_rad.mul_add(s2, phi));
+        let radius_m = self.crc_m.mul_add(
             c2,
-            self.cis_rad
-                .mul_add(s2, self.inclination_rad + self.inclination_rate_rad_s * tk),
+            self.crs_m.mul_add(
+                s2,
+                semi_major_m * eccentricity.mul_add(-eccentric.cos(), 1.0),
+            ),
+        );
+        let inclination = self.cic_rad.mul_add(
+            c2,
+            self.cis_rad.mul_add(
+                s2,
+                self.inclination_rate_rad_s
+                    .mul_add(tk, self.inclination_rad),
+            ),
         );
         let omega = EARTH_RATE.mul_add(
             -self.toe_week_s,
             (self.omega_dot_rad_s - EARTH_RATE).mul_add(tk, self.omega0_rad),
         );
-        let (su, cu) = u.sin_cos();
-        let (si, ci) = i.sin_cos();
+        let (su, cu) = argument_latitude.sin_cos();
+        let (si, ci) = inclination.sin_cos();
         let (so, co) = omega.sin_cos();
-        let x = r * cu;
-        let y = r * su;
+        let x = radius_m * cu;
+        let y = radius_m * su;
         let dc = time_s - self.toc_s;
         SatelliteState {
             position_m: [
@@ -117,9 +125,9 @@ impl Ephemeris {
                 (y * ci).mul_add(co, x * so),
                 y * si,
             ],
-            clock_s: (RELATIVITY * e * self.sqrt_a).mul_add(
+            clock_s: (RELATIVITY * eccentricity * self.sqrt_a).mul_add(
                 eccentric.sin(),
-                (self.af2_per_s * dc).mul_add(dc, self.af0_s + self.af1 * dc),
+                (self.af2_per_s * dc).mul_add(dc, self.af1.mul_add(dc, self.af0_s)),
             ),
             group_delay_s: self.tgd_s,
         }

@@ -1,6 +1,9 @@
 //! Frequency stability and time error from uniformly spaced phase samples.
+use crate::numeric::count_f64;
 use crate::sim::Sample;
+use num_traits::ToPrimitive;
 use serde::Serialize;
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Stability {
@@ -19,7 +22,7 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
     if m == 0 || !dt.is_finite() || dt <= 0.0 || m > (phase.len().saturating_sub(1)) / 2 {
         return None;
     }
-    let tau = m as f64 * dt;
+    let tau = count_f64(m) * dt;
     let terms = phase.len() - 2 * m;
     let mut sum = 0.0;
     let mut diffs = Vec::with_capacity(terms);
@@ -28,7 +31,7 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
         sum = d.mul_add(d, sum);
         diffs.push(d);
     }
-    let adev = (sum / (2.0 * terms as f64)).sqrt() / tau;
+    let adev = (sum / (2.0 * count_f64(terms))).sqrt() / tau;
     let mdev = if diffs.len() >= m {
         let mut rolling: f64 = diffs[..m].iter().sum();
         let mut ss = rolling * rolling;
@@ -37,11 +40,10 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
             ss = rolling.mul_add(rolling, ss);
         }
         let count = diffs.len() - m + 1;
-        Some((ss / (2.0 * count as f64)).sqrt() / (m as f64 * tau))
+        Some((ss / (2.0 * count_f64(count))).sqrt() / (count_f64(m) * tau))
     } else {
         None
     };
-    use std::collections::VecDeque;
     let mut hi: VecDeque<usize> = VecDeque::new();
     let mut lo: VecDeque<usize> = VecDeque::new();
     let mut mtie = 0.0_f64;
@@ -108,7 +110,7 @@ pub fn summarize(
     if rows.len() < 3 {
         return Err("insufficient post-warmup samples".into());
     }
-    let n = rows.len() as f64;
+    let n = count_f64(rows.len());
     let phase: Vec<_> = rows.iter().map(|s| s.phase_s).collect();
     let mut hold = 0.0_f64;
     let mut max_hold = 0.0_f64;
@@ -127,14 +129,17 @@ pub fn summarize(
         }
     }
     let frequency_rows = &rows[1..];
-    let nf = frequency_rows.len() as f64;
+    let nf = count_f64(frequency_rows.len());
     let mut out = Vec::new();
     for &tau in taus {
-        if !tau.is_finite() || tau < dt || tau / dt > usize::MAX as f64 {
+        if !tau.is_finite() || tau < dt {
             return Err(format!("invalid averaging interval {tau} s"));
         }
-        let m = (tau / dt).round() as usize;
-        if (tau / dt - m as f64).abs() > 1e-8 {
+        let m = (tau / dt)
+            .round()
+            .to_usize()
+            .ok_or_else(|| format!("invalid averaging interval {tau} s"))?;
+        if (tau / dt - count_f64(m)).abs() > 1e-8 {
             return Err(format!(
                 "averaging interval {tau} is not a multiple of {dt}"
             ));
@@ -167,14 +172,14 @@ pub fn summarize(
         fix_availability: if epochs == 0 {
             0.0
         } else {
-            fixes as f64 / epochs as f64
+            count_f64(fixes) / count_f64(epochs)
         },
         max_holdover_s: max_hold,
-        saturation_fraction: rows
-            .iter()
-            .filter(|r| r.command <= bounds[0] || r.command >= bounds[1])
-            .count() as f64
-            / n,
+        saturation_fraction: count_f64(
+            rows.iter()
+                .filter(|r| r.command <= bounds[0] || r.command >= bounds[1])
+                .count(),
+        ) / n,
         actuator_code_activity_per_s: frequency_rows
             .iter()
             .map(|r| r.actuator_code_activity)

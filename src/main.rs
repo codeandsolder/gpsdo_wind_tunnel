@@ -5,8 +5,9 @@ use gpsdo_wind_tunnel::{
     sim::{Sample, run},
     study::{Study, evaluate},
 };
+use num_traits::ToPrimitive;
 use serde::{Serialize, de::DeserializeOwned};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 fn read<T: DeserializeOwned>(path: &str) -> Result<T, Box<dyn std::error::Error>> {
@@ -67,258 +68,44 @@ const fn usage() -> &'static str {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd] if cmd == "default" => {
-            println!("{}", serde_json::to_string_pretty(&Scenario::default())?);
-        }
-        [cmd] if cmd == "default-study" => {
-            println!("{}", serde_json::to_string_pretty(&Study::default())?);
-        }
+        [cmd] if cmd == "default" => default()?,
+        [cmd] if cmd == "default-study" => default_study()?,
         [cmd, archive, out, mode, rest @ ..] if cmd == "export-wroc-reference" => {
-            let end = match rest {
-                [] => 21600,
-                [end] => end.parse()?,
-                _ => return Err(usage().into()),
-            };
-            let (trace, report) =
-                gpsdo_wind_tunnel::wroc_export::export(Path::new(archive), mode, end)?;
-            let path = Path::new(out);
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)?;
-            }
-            write_json(path, &trace)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            export_wroc_reference(archive, out, mode, rest)?
         }
-        [cmd, trace, out] if cmd == "import-replay" => {
-            let trace: gpsdo_wind_tunnel::replay::ReplayTrace = read(trace)?;
-            let cfg = trace.into_scenario()?;
-            write_json(Path::new(out), &cfg)?;
-        }
+        [cmd, trace, out] if cmd == "import-replay" => import_replay(trace, out)?,
         [cmd, base, options, phase, out] if cmd == "fit-oscillator" => {
-            use gpsdo_wind_tunnel::noise_fit::{Options, apply, identify, read_phase};
-            let cfg: Scenario = read(base)?;
-            let options: Options = read(options)?;
-            let samples = read_phase(
-                std::io::BufReader::new(std::fs::File::open(phase)?),
-                &options,
-            )?;
-            let report = identify(&samples, options)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("report.json"), &report)?;
-            let cfg = apply(cfg, &report)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
+            fit_oscillator(base, options, phase, out)?
         }
         [cmd, base, options, temperatures, out] if cmd == "fit-thermal" => {
-            use gpsdo_wind_tunnel::thermal_fit::{Options, apply, fit, read_measurements};
-            let cfg: Scenario = read(base)?;
-            let options: Options = read(options)?;
-            let samples = read_measurements(
-                std::io::BufReader::new(std::fs::File::open(temperatures)?),
-                !options.crystal_tau_candidates_s.is_empty(),
-            )?;
-            let report = fit(&cfg, options, &samples)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("report.json"), &report)?;
-            let cfg = apply(cfg, &report)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
+            fit_thermal(base, options, temperatures, out)?
         }
         [cmd, base, options, phase, out] if cmd == "fit-dac-transient" => {
-            use gpsdo_wind_tunnel::dac_transient::{Options, apply, fit, read_measurements};
-            let cfg: Scenario = read(base)?;
-            let options: Options = read(options)?;
-            let samples = read_measurements(std::io::BufReader::new(std::fs::File::open(phase)?))?;
-            let report = fit(&cfg.oscillator, options, &samples)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("report.json"), &report)?;
-            let cfg = apply(cfg, &report)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
+            fit_dac_transient(base, options, phase, out)?
         }
         [cmd, base, options, measurements, out] if cmd == "calibrate-dac" => {
-            use gpsdo_wind_tunnel::dac_calibration::{Options, apply, fit, read_measurements};
-            let cfg: Scenario = read(base)?;
-            let options: Options = read(options)?;
-            let measurements =
-                read_measurements(std::io::BufReader::new(std::fs::File::open(measurements)?))?;
-            let report = fit(&cfg.oscillator, options, &measurements)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("report.json"), &report)?;
-            let cfg = apply(cfg, &report)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
+            calibrate_dac(base, options, measurements, out)?
         }
-        [cmd, path, poles, out] if cmd == "fit-variogram" => {
-            #[derive(serde::Deserialize)]
-            struct Lags {
-                lags: Vec<gpsdo_wind_tunnel::calibration::LagStatistics>,
-            }
-            let data: Lags = read(path)?;
-            let taus = if poles == "auto" {
-                None
-            } else {
-                Some(
-                    poles
-                        .split(',')
-                        .map(str::parse)
-                        .collect::<Result<Vec<f64>, _>>()?,
-                )
-            };
-            let fit = gpsdo_wind_tunnel::calibration::refit_lags(&data.lags, taus.as_deref())?
-                .ok_or("insufficient covariance observations")?;
-            write_json(Path::new(out), &fit)?;
-            println!(
-                "relative Frobenius RMS error: {:.5}, converged: {}",
-                fit.relative_frobenius_rms_error, fit.converged
-            );
-        }
+        [cmd, path, poles, out] if cmd == "fit-variogram" => fit_variogram(path, poles, out)?,
         [cmd, scenario, options, out] if cmd == "actuator-probe" => {
-            let cfg: Scenario = read(scenario)?;
-            let options: gpsdo_wind_tunnel::actuator_probe::Options = read(options)?;
-            let result = gpsdo_wind_tunnel::actuator_probe::characterize(&cfg, options)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("report.json"), &result.report)?;
-            let mut writer = BufWriter::new(std::fs::File::create(out.join("spectrum.csv"))?);
-            writeln!(writer, "frequency_hz,phase_psd_rad2_per_hz,ssb_dbc_per_hz")?;
-            for p in &result.spectrum {
-                writeln!(
-                    writer,
-                    "{:.15e},{:.15e},{}",
-                    p.frequency_hz,
-                    p.phase_psd_rad2_per_hz,
-                    p.ssb_dbc_per_hz
-                        .map_or_else(String::new, |v| format!("{v:.15e}"))
-                )?;
-            }
-            writer.flush()?;
+            actuator_probe(scenario, options, out)?
         }
         [cmd, report, epochs, variant, period, offset, out] if cmd == "station-replay" => {
-            let report: gpsdo_wind_tunnel::station::Report = read(report)?;
-            let remove = match offset.as_str() {
-                "preserve" => false,
-                "remove_offset" => true,
-                _ => return Err("select preserve or remove_offset".into()),
-            };
-            let (trace, summary) = gpsdo_wind_tunnel::station_replay::export(
-                &report,
-                std::io::BufReader::new(std::fs::File::open(epochs)?),
-                variant,
-                period.parse()?,
-                remove,
-            )?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("trace.json"), &trace)?;
-            write_json(&out.join("export.json"), &summary)?;
+            station_replay(report, epochs, variant, period, offset, out)?
         }
         [cmd, sp3, clock, options, out, files @ ..] if cmd == "station-signal-profile" => {
-            use std::io::{BufRead, BufReader};
-            let options: gpsdo_wind_tunnel::station::Options = read(options)?;
-            let sp3 = std::fs::read_to_string(sp3)?;
-            let clock = std::fs::read_to_string(clock)?;
-            if files.is_empty() {
-                return Err("provide RINEX observations or - for stdin".into());
-            }
-            let readers = files
-                .iter()
-                .map(|name| -> Result<Box<dyn BufRead>, std::io::Error> {
-                    if name == "-" {
-                        Ok(Box::new(BufReader::new(std::io::stdin())))
-                    } else {
-                        Ok(Box::new(BufReader::new(std::fs::File::open(name)?)))
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let report =
-                gpsdo_wind_tunnel::station::analyze_profiles(&sp3, &clock, options, readers)?;
-            write_json(Path::new(out), &report)?;
+            station_signal_profile(sp3, clock, options, out, files)?
         }
         [cmd, base, min, out, reports @ ..] if cmd == "apply-station-profile" => {
-            let cfg: Scenario = read(base)?;
-            let profiles = reports
-                .iter()
-                .map(|r| read::<gpsdo_wind_tunnel::station_profile::ProfileInput>(r))
-                .collect::<Result<Vec<_>, _>>()?;
-            let (cfg, validation) =
-                gpsdo_wind_tunnel::station_profile::apply(cfg, &profiles, min.parse()?)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
-            write_json(&out.join("validation.json"), &validation)?;
+            apply_station_profile(base, min, out, reports)?
         }
         [cmd, sp3, clock, bias, antenna, options, out, files @ ..]
             if cmd == "station-observations" =>
         {
-            use gpsdo_wind_tunnel::station::{Inputs, Options, analyze};
-            use std::io::{BufRead, BufReader};
-            let options: Options = read(options)?;
-            let sp3 = std::fs::read_to_string(sp3)?;
-            let clock = std::fs::read_to_string(clock)?;
-            // Comments in historical products can contain non-UTF-8
-            // characters; numeric records and identifiers remain ASCII.
-            let bias = String::from_utf8_lossy(&std::fs::read(bias)?).into_owned();
-            let antenna = String::from_utf8_lossy(&std::fs::read(antenna)?).into_owned();
-            if files.is_empty() {
-                return Err("provide RINEX observations or - for stdin".into());
-            }
-            let readers = files
-                .iter()
-                .map(|name| -> Result<Box<dyn BufRead>, std::io::Error> {
-                    if name == "-" {
-                        Ok(Box::new(BufReader::new(std::io::stdin())))
-                    } else {
-                        Ok(Box::new(BufReader::new(std::fs::File::open(name)?)))
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            let writer = BufWriter::new(std::fs::File::create(out.join("epochs.csv"))?);
-            let report = analyze(
-                Inputs {
-                    sp3: &sp3,
-                    clock: &clock,
-                    bias: &bias,
-                    antenna: &antenna,
-                },
-                options,
-                readers,
-                writer,
-            )?;
-            write_json(&out.join("report.json"), &report)?;
-            println!(
-                "{} matched code fixes and {} carrier-rate fixes",
-                report.code_fixes, report.carrier_rate_fixes
-            );
+            station_observations([sp3, clock, bias, antenna], options, out, files)?
         }
         [cmd, first, second, period, lags, out, files @ ..] if cmd == "calibrate-rinex" => {
-            use std::io::{BufRead, BufReader};
-            let cfg = gpsdo_wind_tunnel::calibration::CalibrationConfig {
-                signals: [first.clone(), second.clone()],
-                period_s: period.parse()?,
-                lags: lags
-                    .split(',')
-                    .map(str::parse)
-                    .collect::<Result<Vec<usize>, _>>()?,
-            };
-            if files.is_empty() {
-                return Err("provide RINEX observation files or - for stdin".into());
-            }
-            let mut readers: Vec<Box<dyn BufRead>> = Vec::new();
-            for file in files {
-                if file == "-" {
-                    readers.push(Box::new(BufReader::new(std::io::stdin())));
-                } else {
-                    readers.push(Box::new(BufReader::new(std::fs::File::open(file)?)));
-                }
-            }
-            let report = gpsdo_wind_tunnel::calibration::analyze(readers, cfg)?;
-            write_json(Path::new(out), &report)?;
-            println!(
-                "{} matched observations in {} carrier arcs",
-                report.matched_observations, report.carrier_arcs
-            );
+            calibrate_rinex(first, second, period, lags, out, files)?
         }
         [cmd, truth, out, args @ ..] if cmd == "import-products" => import_files(truth, out, args)?,
         [cmd, truth, out] if cmd == "import-sp3" => {
@@ -327,118 +114,456 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [cmd, truth, model, out] if cmd == "import-sp3" => {
             import(truth, Some(model), out)?;
         }
-        [cmd, path, out] if cmd == "run" => {
-            let cfg: Scenario = read(path)?;
-            let rows = run(&cfg)?;
-            let metrics = summarize(
-                &rows,
-                cfg.step_s,
-                cfg.warmup_s,
-                &default_taus(cfg.step_s),
-                gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator),
-                cfg.thermal.setpoint_c,
-            )?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
-            write_csv(&out.join("trace.csv"), &rows)?;
-            write_json(&out.join("metrics.json"), &metrics)?;
-            println!("{}", serde_json::to_string_pretty(&metrics)?);
-        }
-        [cmd, path, out] if cmd == "budget" => {
-            let cfg: Scenario = read(path)?;
-            let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
-            let taus: Vec<_> = default_taus(period)
-                .into_iter()
-                .filter(|t| *t <= cfg.duration_s * 0.5)
-                .collect();
-            let bins = taus
-                .last()
-                .map_or(4096, |t| ((t / period * 16.0).ceil() as usize).max(4096));
-            let budget = gpsdo_wind_tunnel::budget::analyze(&cfg, &taus, bins)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("budget.json"), &budget)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
-            println!(
-                "{} sources, {} averaging intervals",
-                budget.sources.len(),
-                budget.allan.len()
-            );
-        }
-        [cmd, path, segment, out] if cmd == "spectrum" => {
-            let cfg: Scenario = read(path)?;
-            let rows = run(&cfg)?;
-            let spectra =
-                gpsdo_wind_tunnel::spectrum::analyze_trace(&rows, &cfg, segment.parse()?)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("spectrum.json"), &spectra)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
-            println!(
-                "{} complete plant segments",
-                spectra.plant.accepted_segments
-            );
-        }
-        [cmd, path, out] if cmd == "response" => {
-            let cfg: Scenario = read(path)?;
-            let response = gpsdo_wind_tunnel::response::analyze(&cfg, 1024)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("response.json"), &response)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
-            println!("frequency response written to {}", out.display());
-        }
-        [cmd, path, study, out] if cmd == "study" => {
-            let cfg: Scenario = read(path)?;
-            let study: Study = read(study)?;
-            let result = evaluate(&cfg, &study)?;
-            let out = Path::new(out);
-            std::fs::create_dir_all(out)?;
-            write_json(&out.join("scenario.json"), &cfg)?;
-            write_json(&out.join("study.json"), &study)?;
-            write_json(&out.join("results.json"), &result)?;
-            let mut w = BufWriter::new(std::fs::File::create(out.join("ranking.csv"))?);
-            writeln!(
-                w,
-                "metric,rank,intervention,baseline,modified,improvement,standard_error,relative_improvement"
-            )?;
-            if let Some(first) = result.trials.first() {
-                for (i, e) in first.effects.iter().enumerate() {
-                    let mut ranks: Vec<_> = result.trials.iter().collect();
-                    ranks.sort_by(|a, b| {
-                        b.effects[i]
-                            .mean_improvement
-                            .total_cmp(&a.effects[i].mean_improvement)
-                    });
-                    for (rank, trial) in ranks.iter().enumerate() {
-                        let x = &trial.effects[i];
-                        let fmt = |v: Option<f64>| v.map_or_else(String::new, |x| x.to_string());
-                        writeln!(
-                            w,
-                            "{},{},\"{}\",{},{},{},{},{}",
-                            e.metric,
-                            rank + 1,
-                            trial.name.replace('"', "\"\""),
-                            x.baseline_mean,
-                            x.modified_mean,
-                            x.mean_improvement,
-                            fmt(x.improvement_standard_error),
-                            fmt(x.relative_improvement)
-                        )?;
-                    }
-                }
-            }
-            w.flush()?;
-            println!(
-                "{} interventions, {} seeds, {} interactions",
-                result.trials.len(),
-                result.seeds.len(),
-                result.interactions.len()
-            );
-        }
+        [cmd, path, out] if cmd == "run" => run_command(path, out)?,
+        [cmd, path, out] if cmd == "budget" => budget(path, out)?,
+        [cmd, path, segment, out] if cmd == "spectrum" => spectrum(path, segment, out)?,
+        [cmd, path, out] if cmd == "response" => response(path, out)?,
+        [cmd, path, study, out] if cmd == "study" => study_command(path, study, out)?,
         _ => return Err(usage().into()),
     }
+    Ok(())
+}
+
+fn observation_readers(
+    files: &[String],
+) -> Result<Vec<Box<dyn BufRead>>, Box<dyn std::error::Error>> {
+    if files.is_empty() || files.iter().filter(|name| name.as_str() == "-").count() > 1 {
+        return Err("provide RINEX observation files, using - at most once for stdin".into());
+    }
+    files
+        .iter()
+        .map(|name| -> Result<Box<dyn BufRead>, std::io::Error> {
+            if name == "-" {
+                Ok(Box::new(std::io::stdin().lock()))
+            } else {
+                Ok(Box::new(BufReader::new(std::fs::File::open(name)?)))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Into::into)
+}
+
+fn default() -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", serde_json::to_string_pretty(&Scenario::default())?);
+    Ok(())
+}
+
+fn default_study() -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", serde_json::to_string_pretty(&Study::default())?);
+    Ok(())
+}
+
+fn export_wroc_reference(
+    archive: &str,
+    out: &str,
+    mode: &str,
+    rest: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let end = match rest {
+        [] => 21600,
+        [end] => end.parse()?,
+        _ => return Err(usage().into()),
+    };
+    let (trace, report) = gpsdo_wind_tunnel::wroc_export::export(Path::new(archive), mode, end)?;
+    let path = Path::new(out);
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_json(path, &trace)?;
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+fn import_replay(trace: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let trace: gpsdo_wind_tunnel::replay::ReplayTrace = read(trace)?;
+    let cfg = trace.into_scenario()?;
+    write_json(Path::new(out), &cfg)?;
+    Ok(())
+}
+
+fn fit_oscillator(
+    base: &str,
+    options: &str,
+    phase: &str,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::noise_fit::{Options, apply, identify, read_phase};
+    let cfg: Scenario = read(base)?;
+    let options: Options = read(options)?;
+    let samples = read_phase(
+        std::io::BufReader::new(std::fs::File::open(phase)?),
+        &options,
+    )?;
+    let report = identify(&samples, options)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("report.json"), &report)?;
+    let cfg = apply(cfg, &report)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    Ok(())
+}
+
+fn fit_thermal(
+    base: &str,
+    options: &str,
+    temperatures: &str,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::thermal_fit::{Options, apply, fit, read_measurements};
+    let cfg: Scenario = read(base)?;
+    let options: Options = read(options)?;
+    let samples = read_measurements(
+        std::io::BufReader::new(std::fs::File::open(temperatures)?),
+        !options.crystal_tau_candidates_s.is_empty(),
+    )?;
+    let report = fit(&cfg, options, &samples)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("report.json"), &report)?;
+    let cfg = apply(cfg, &report)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    Ok(())
+}
+
+fn fit_dac_transient(
+    base: &str,
+    options: &str,
+    phase: &str,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::dac_transient::{Options, apply, fit, read_measurements};
+    let cfg: Scenario = read(base)?;
+    let options: Options = read(options)?;
+    let samples = read_measurements(std::io::BufReader::new(std::fs::File::open(phase)?))?;
+    let report = fit(&cfg.oscillator, options, &samples)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("report.json"), &report)?;
+    let cfg = apply(cfg, &report)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    Ok(())
+}
+
+fn calibrate_dac(
+    base: &str,
+    options: &str,
+    measurements: &str,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::dac_calibration::{Options, apply, fit, read_measurements};
+    let cfg: Scenario = read(base)?;
+    let options: Options = read(options)?;
+    let measurements =
+        read_measurements(std::io::BufReader::new(std::fs::File::open(measurements)?))?;
+    let report = fit(&cfg.oscillator, options, &measurements)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("report.json"), &report)?;
+    let cfg = apply(cfg, &report)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    Ok(())
+}
+
+fn fit_variogram(path: &str, poles: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    struct Lags {
+        lags: Vec<gpsdo_wind_tunnel::calibration::LagStatistics>,
+    }
+    let data: Lags = read(path)?;
+    let taus = if poles == "auto" {
+        None
+    } else {
+        Some(
+            poles
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<Vec<f64>, _>>()?,
+        )
+    };
+    let fit = gpsdo_wind_tunnel::calibration::refit_lags(&data.lags, taus.as_deref())?
+        .ok_or("insufficient covariance observations")?;
+    write_json(Path::new(out), &fit)?;
+    println!(
+        "relative Frobenius RMS error: {:.5}, converged: {}",
+        fit.relative_frobenius_rms_error, fit.converged
+    );
+    Ok(())
+}
+
+fn actuator_probe(
+    scenario: &str,
+    options: &str,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(scenario)?;
+    let options: gpsdo_wind_tunnel::actuator_probe::Options = read(options)?;
+    let result = gpsdo_wind_tunnel::actuator_probe::characterize(&cfg, options)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("report.json"), &result.report)?;
+    let mut writer = BufWriter::new(std::fs::File::create(out.join("spectrum.csv"))?);
+    writeln!(writer, "frequency_hz,phase_psd_rad2_per_hz,ssb_dbc_per_hz")?;
+    for p in &result.spectrum {
+        writeln!(
+            writer,
+            "{:.15e},{:.15e},{}",
+            p.frequency_hz,
+            p.phase_psd_rad2_per_hz,
+            p.ssb_dbc_per_hz
+                .map_or_else(String::new, |v| format!("{v:.15e}"))
+        )?;
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+fn station_replay(
+    report: &str,
+    epochs: &str,
+    variant: &str,
+    period: &str,
+    offset: &str,
+    out: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let report: gpsdo_wind_tunnel::station::Report = read(report)?;
+    let remove = match offset {
+        "preserve" => false,
+        "remove_offset" => true,
+        _ => return Err("select preserve or remove_offset".into()),
+    };
+    let (trace, summary) = gpsdo_wind_tunnel::station_replay::export(
+        &report,
+        std::io::BufReader::new(std::fs::File::open(epochs)?),
+        variant,
+        period.parse()?,
+        remove,
+    )?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("trace.json"), &trace)?;
+    write_json(&out.join("export.json"), &summary)?;
+    Ok(())
+}
+
+fn station_signal_profile(
+    sp3: &str,
+    clock: &str,
+    options: &str,
+    out: &str,
+    files: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let options: gpsdo_wind_tunnel::station::Options = read(options)?;
+    let sp3 = std::fs::read_to_string(sp3)?;
+    let clock = std::fs::read_to_string(clock)?;
+    let readers = observation_readers(files)?;
+    let report = gpsdo_wind_tunnel::station::analyze_profiles(&sp3, &clock, options, readers)?;
+    write_json(Path::new(out), &report)?;
+    Ok(())
+}
+
+fn apply_station_profile(
+    base: &str,
+    min: &str,
+    out: &str,
+    reports: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(base)?;
+    let profiles = reports
+        .iter()
+        .map(|r| read::<gpsdo_wind_tunnel::station_profile::ProfileInput>(r))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (cfg, validation) =
+        gpsdo_wind_tunnel::station_profile::apply(cfg, &profiles, min.parse()?)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    write_json(&out.join("validation.json"), &validation)?;
+    Ok(())
+}
+
+fn station_observations(
+    [sp3, clock, bias, antenna]: [&str; 4],
+    options: &str,
+    out: &str,
+    files: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpsdo_wind_tunnel::station::{Inputs, Options, analyze};
+    let options: Options = read(options)?;
+    let sp3 = std::fs::read_to_string(sp3)?;
+    let clock = std::fs::read_to_string(clock)?;
+    // Comments in historical products can contain non-UTF-8
+    // characters; numeric records and identifiers remain ASCII.
+    let bias = String::from_utf8_lossy(&std::fs::read(bias)?).into_owned();
+    let antenna = String::from_utf8_lossy(&std::fs::read(antenna)?).into_owned();
+    let readers = observation_readers(files)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    let writer = BufWriter::new(std::fs::File::create(out.join("epochs.csv"))?);
+    let report = analyze(
+        Inputs {
+            sp3: &sp3,
+            clock: &clock,
+            bias: &bias,
+            antenna: &antenna,
+        },
+        options,
+        readers,
+        writer,
+    )?;
+    write_json(&out.join("report.json"), &report)?;
+    println!(
+        "{} matched code fixes and {} carrier-rate fixes",
+        report.code_fixes, report.carrier_rate_fixes
+    );
+    Ok(())
+}
+
+fn calibrate_rinex(
+    first: &str,
+    second: &str,
+    period: &str,
+    lags: &str,
+    out: &str,
+    files: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = gpsdo_wind_tunnel::calibration::CalibrationConfig {
+        signals: [first.to_owned(), second.to_owned()],
+        period_s: period.parse()?,
+        lags: lags
+            .split(',')
+            .map(str::parse)
+            .collect::<Result<Vec<usize>, _>>()?,
+    };
+    let readers = observation_readers(files)?;
+    let report = gpsdo_wind_tunnel::calibration::analyze(readers, cfg)?;
+    write_json(Path::new(out), &report)?;
+    println!(
+        "{} matched observations in {} carrier arcs",
+        report.matched_observations, report.carrier_arcs
+    );
+    Ok(())
+}
+
+fn run_command(path: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(path)?;
+    let rows = run(&cfg)?;
+    let metrics = summarize(
+        &rows,
+        cfg.step_s,
+        cfg.warmup_s,
+        &default_taus(cfg.step_s),
+        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator),
+        cfg.thermal.setpoint_c,
+    )?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    write_csv(&out.join("trace.csv"), &rows)?;
+    write_json(&out.join("metrics.json"), &metrics)?;
+    println!("{}", serde_json::to_string_pretty(&metrics)?);
+    Ok(())
+}
+
+fn budget(path: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(path)?;
+    let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
+    let taus: Vec<_> = default_taus(period)
+        .into_iter()
+        .filter(|t| *t <= cfg.duration_s * 0.5)
+        .collect();
+    let bins = taus.last().map_or(Ok(4096), |t| {
+        (t / period * 16.0)
+            .ceil()
+            .to_usize()
+            .map(|n| n.max(4096))
+            .ok_or("budget integration size exceeds index range")
+    })?;
+    let budget = gpsdo_wind_tunnel::budget::analyze(&cfg, &taus, bins)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("budget.json"), &budget)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    println!(
+        "{} sources, {} averaging intervals",
+        budget.sources.len(),
+        budget.allan.len()
+    );
+    Ok(())
+}
+
+fn spectrum(path: &str, segment: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(path)?;
+    let rows = run(&cfg)?;
+    let spectra = gpsdo_wind_tunnel::spectrum::analyze_trace(&rows, &cfg, segment.parse()?)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("spectrum.json"), &spectra)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    println!(
+        "{} complete plant segments",
+        spectra.plant.accepted_segments
+    );
+    Ok(())
+}
+
+fn response(path: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(path)?;
+    let response = gpsdo_wind_tunnel::response::analyze(&cfg, 1024)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("response.json"), &response)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    println!("frequency response written to {}", out.display());
+    Ok(())
+}
+
+fn study_command(path: &str, study: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg: Scenario = read(path)?;
+    let study: Study = read(study)?;
+    let result = evaluate(&cfg, &study)?;
+    let out = Path::new(out);
+    std::fs::create_dir_all(out)?;
+    write_json(&out.join("scenario.json"), &cfg)?;
+    write_json(&out.join("study.json"), &study)?;
+    write_json(&out.join("results.json"), &result)?;
+    let mut w = BufWriter::new(std::fs::File::create(out.join("ranking.csv"))?);
+    writeln!(
+        w,
+        "metric,rank,intervention,baseline,modified,improvement,standard_error,relative_improvement"
+    )?;
+    if let Some(first) = result.trials.first() {
+        for (i, e) in first.effects.iter().enumerate() {
+            let mut ranks: Vec<_> = result.trials.iter().collect();
+            ranks.sort_by(|a, b| {
+                b.effects[i]
+                    .mean_improvement
+                    .total_cmp(&a.effects[i].mean_improvement)
+            });
+            for (rank, trial) in ranks.iter().enumerate() {
+                let x = &trial.effects[i];
+                let fmt = |v: Option<f64>| v.map_or_else(String::new, |x| x.to_string());
+                writeln!(
+                    w,
+                    "{},{},\"{}\",{},{},{},{},{}",
+                    e.metric,
+                    rank + 1,
+                    trial.name.replace('"', "\"\""),
+                    x.baseline_mean,
+                    x.modified_mean,
+                    x.mean_improvement,
+                    fmt(x.improvement_standard_error),
+                    fmt(x.relative_improvement)
+                )?;
+            }
+        }
+    }
+    w.flush()?;
+    println!(
+        "{} interventions, {} seeds, {} interactions",
+        result.trials.len(),
+        result.seeds.len(),
+        result.interactions.len()
+    );
     Ok(())
 }
 

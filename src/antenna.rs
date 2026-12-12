@@ -1,7 +1,9 @@
 //! ANTEX 1.4 absolute GPS antenna correction, with time-valid satellite
 //! calibrations, receiver serial/type selection and azimuth/zenith PCV.
 use crate::ephemeris::{Epoch, parse_epoch};
+use crate::numeric::count_f64;
 use crate::orbit::{Vec3, add, dot, norm, rotate_z, scale, sub};
+use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
 
 fn numbers(s: &str) -> Result<Vec<f64>, String> {
@@ -38,7 +40,9 @@ impl Pattern {
         {
             return false;
         }
-        let n = intervals.round() as usize + 1;
+        let Some(n) = intervals.round().to_usize().and_then(|n| n.checked_add(1)) else {
+            return false;
+        };
         if self.noazi.len() != n || self.dazi < 0.0 {
             return false;
         }
@@ -49,7 +53,7 @@ impl Pattern {
         rows.is_finite()
             && (rows - rows.round()).abs() < 1e-8
             && rows < 10000.0
-            && self.azimuth.len() == rows.round() as usize + 1
+            && rows.round().to_usize().and_then(|n| n.checked_add(1)) == Some(self.azimuth.len())
             && self.azimuth.iter().all(|r| r.len() == n)
     }
     fn pcv_m(&self, zenith_deg: f64, azimuth_deg: f64) -> Option<f64> {
@@ -57,23 +61,23 @@ impl Pattern {
         if !zenith_deg.is_finite() || zenith_deg < lo - 1e-8 || zenith_deg > hi + 1e-8 {
             return None;
         }
-        let x = (zenith_deg.clamp(lo, hi) - lo) / step;
-        let i = x.floor() as usize;
-        let f = x - i as f64;
+        let zenith_coord = (zenith_deg.clamp(lo, hi) - lo) / step;
+        let zenith_index = zenith_coord.floor().to_usize()?;
+        let zenith_fraction = zenith_coord - count_f64(zenith_index);
         let interp = |row: &[f64]| {
-            let a = *row.get(i)?;
-            let b = row.get(i + 1).copied().unwrap_or(a);
-            Some(f64::mul_add(b - a, f, a))
+            let lower = *row.get(zenith_index)?;
+            let upper = row.get(zenith_index + 1).copied().unwrap_or(lower);
+            Some((upper - lower).mul_add(zenith_fraction, lower))
         };
         if self.dazi == 0.0 {
             return interp(&self.noazi);
         }
-        let a = azimuth_deg.rem_euclid(360.0) / self.dazi;
-        let j = a.floor() as usize;
-        let f = a - j as f64;
-        let v = interp(self.azimuth.get(j)?)?;
-        let w = interp(self.azimuth.get(j + 1)?)?;
-        Some(f64::mul_add(w - v, f, v))
+        let azimuth_coord = azimuth_deg.rem_euclid(360.0) / self.dazi;
+        let azimuth_index = azimuth_coord.floor().to_usize()?;
+        let azimuth_fraction = azimuth_coord - count_f64(azimuth_index);
+        let lower = interp(self.azimuth.get(azimuth_index)?)?;
+        let upper = interp(self.azimuth.get(azimuth_index + 1)?)?;
+        Some((upper - lower).mul_add(azimuth_fraction, lower))
     }
 
     fn correction_m(&self, ray_body: Vec3) -> Option<f64> {
@@ -172,13 +176,14 @@ impl Antennas {
                 }
                 "TYPE / SERIAL NO" => {
                     let a = current.as_mut().ok_or("ANTEX antenna type outside block")?;
-                    a.kind = data.get(..20).ok_or("truncated ANTEX type")?.to_owned();
-                    a.serial = data
-                        .get(20..40)
+                    data.get(..20)
+                        .ok_or("truncated ANTEX type")?
+                        .clone_into(&mut a.kind);
+                    data.get(20..40)
                         .ok_or("truncated ANTEX serial")?
                         .trim()
-                        .to_owned();
-                    a.svn = data.get(40..50).unwrap_or("").trim().to_owned();
+                        .clone_into(&mut a.serial);
+                    data.get(40..50).unwrap_or("").trim().clone_into(&mut a.svn);
                     wanted = (a.serial.len() == 3
                         && a.serial.starts_with('G')
                         && a.svn.starts_with('G'))
@@ -195,8 +200,9 @@ impl Antennas {
                     }
                 }
                 "SINEX CODE" => {
-                    current.as_mut().ok_or("ANTEX model outside block")?.model =
-                        data.trim().to_owned();
+                    data.trim().clone_into(
+                        &mut current.as_mut().ok_or("ANTEX model outside block")?.model,
+                    );
                 }
                 "DAZI" => {
                     dazi = *numbers(data)?.first().ok_or("ANTEX DAZI missing")?;
@@ -278,7 +284,7 @@ impl Antennas {
                                 .collect();
                         } else if let Ok(az) = prefix.parse::<f64>() {
                             if p.dazi <= 0.0
-                                || (p.azimuth.len() as f64).mul_add(-p.dazi, az).abs() > 1e-7
+                                || (count_f64(p.azimuth.len())).mul_add(-p.dazi, az).abs() > 1e-7
                             {
                                 return Err("unordered ANTEX azimuth grid".into());
                             }
@@ -337,12 +343,15 @@ impl Antennas {
         sat: &str,
         serial: &str,
         signals: &[String; 2],
-        time_s: f64,
-        ray: Vec3,
-        local: Basis,
-        body: Basis,
-        arp_neu: Vec3,
+        geometry: CorrectionGeometry,
     ) -> Option<[f64; 2]> {
+        let CorrectionGeometry {
+            time_s,
+            ray,
+            local,
+            body,
+            arp_neu,
+        } = geometry;
         let antenna = self.satellite(sat, time_s)?;
         let receiver = self.receiver(serial, time_s)?;
         let receiver_ray = local.project(ray);
@@ -356,6 +365,14 @@ impl Antennas {
         }
         Some(result)
     }
+}
+
+pub struct CorrectionGeometry {
+    pub time_s: f64,
+    pub ray: Vec3,
+    pub local: Basis,
+    pub body: Basis,
+    pub arp_neu: Vec3,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -399,7 +416,7 @@ pub fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
     let lon = 0.020f64
         .mul_add(
             (2.0 * g).sin(),
-            280.460 + 0.985_647_4 * tt + 1.915 * g.sin(),
+            1.915f64.mul_add(g.sin(), 280.460 + 0.985_647_4 * tt),
         )
         .to_radians();
     let obliquity = 0.000_000_4f64.mul_add(-tt, 23.439).to_radians();

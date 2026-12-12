@@ -2,6 +2,7 @@
 //!
 //! Logged ambient, heater power and temperature observations are used. Heater gain and optional sensor
 //! offsets are linear parameters at each candidate time-constant pair.
+use crate::numeric::count_f64;
 use crate::{config::Scenario, dynamics::cascade, regression::Qr};
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
@@ -189,8 +190,8 @@ impl Stats {
     fn result(self) -> Option<SensorError> {
         (self.n > 0).then(|| SensorError {
             count: self.n,
-            bias_k: self.sum / self.n as f64,
-            rms_k: (self.square / self.n as f64).sqrt(),
+            bias_k: self.sum / count_f64(self.n),
+            rms_k: (self.square / count_f64(self.n)).sqrt(),
         })
     }
 }
@@ -219,7 +220,7 @@ fn compare(
     Ok(Validation {
         oven: s[0].result().ok_or("missing oven observations")?,
         crystal: s[1].result(),
-        normalized_rms: (normalized / obs.len() as f64).sqrt(),
+        normalized_rms: (normalized / count_f64(obs.len())).sqrt(),
     })
 }
 struct Fit {
