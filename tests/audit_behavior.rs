@@ -24,7 +24,7 @@ fn long_rf_cascades_do_not_overflow_or_underflow_in_linear_units() {
             ..Receiver::default()
         };
         let budget = rf_budget(&rx);
-        assert!((budget.gain_db - 100.0 * gain).abs() < 1e-10);
+        assert!(100.0_f64.mul_add(-gain, budget.gain_db).abs() < 1e-10);
         assert!(budget.noise_figure_db.abs() < 1e-10);
 
         let mut rx = rx;
@@ -35,7 +35,7 @@ fn long_rf_cascades_do_not_overflow_or_underflow_in_linear_units() {
         });
         let budget = rf_budget(&rx);
         let expected = if gain < 0.0 {
-            10_000.0 + 10.0 * 9.0_f64.log10()
+            10.0_f64.mul_add(9.0_f64.log10(), 10_000.0)
         } else {
             0.0
         };
@@ -168,9 +168,12 @@ fn measurement_csv_supports_column_reordering_and_rejects_invalid_values() -> Re
         )
         .is_err()
     );
-    assert!(dac_transient::read_measurements("time_s,code,phase_s\n0,1,NaN\n".as_bytes()).is_err());
     assert!(
-        dac_transient::read_measurements("time_s,code,phase_s\n1,1,0\n0,1,0\n".as_bytes()).is_err()
+        dac_transient::read_measurements(b"time_s,code,phase_s\n0,1,NaN\n".as_slice()).is_err()
+    );
+    assert!(
+        dac_transient::read_measurements(b"time_s,code,phase_s\n1,1,0\n0,1,0\n".as_slice())
+            .is_err()
     );
 
     let rows = thermal_fit::read_measurements(
@@ -213,13 +216,13 @@ fn scenario_validation_rejects_nonfinite_typed_parameters() {
             c.couplings.push(Coupling {
                 bias: f64::NAN,
                 ..Coupling::default()
-            })
+            });
         },
         |c| {
             c.outages.push(gpsdo_wind_tunnel::config::Outage {
                 start_s: 0.0,
                 end_s: f64::INFINITY,
-            })
+            });
         },
     ];
     for invalidate in invalidators {
