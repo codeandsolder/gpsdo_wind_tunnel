@@ -1683,3 +1683,37 @@ fn receiver_spectrum_uses_measurement_epoch_and_rejects_malformed_trace() -> Res
     assert!(analyze_trace(&rows, &cfg, 32).is_err());
     Ok(())
 }
+
+#[test]
+fn synthetic_receive_position_satisfies_kepler_and_light_time() -> Result<(), String> {
+    use gpsdo_wind_tunnel::orbit::{C, sub};
+    use std::f64::consts::TAU;
+    let mut cfg = no_noise();
+    cfg.sky.planes = 1;
+    cfg.sky.satellites_per_plane = 1;
+    cfg.sky.inclination_deg = 0.0;
+    cfg.sky.orbit_phase_deg = 27.0;
+    let radius = cfg.sky.orbit_radius_m;
+    let mean_motion = (3.986_004_418e14 / radius).sqrt() / radius;
+    let receiver = site_ecef(&cfg.site).0;
+    for e in [0.0, 0.01, 0.199] {
+        cfg.sky.eccentricity = e;
+        let orbit = Constellation::new(&cfg.sky)?;
+        for time in [-1000.0, 0.0, 2345.0, 86400.0] {
+            let position = orbit
+                .received_position(0, time, receiver)
+                .ok_or("missing reception position")?;
+            let delay = norm(sub(position, receiver)) / C;
+            let (s, c) = (7.292_115_146_7e-5 * time).sin_cos();
+            let x = c.mul_add(position[0], -s * position[1]);
+            let y = s.mul_add(position[0], c * position[1]);
+            let anomaly = (y / (radius * e.mul_add(-e, 1.0).sqrt())).atan2(x / radius + e);
+            let expected = mean_motion.mul_add(time - delay, 27.0_f64.to_radians());
+            let actual = e.mul_add(-anomaly.sin(), anomaly);
+            let delta = (actual - expected + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
+            assert!(delta.abs() < 1e-12);
+            assert!((norm(position) / radius - e.mul_add(-anomaly.cos(), 1.0)).abs() < 1e-14);
+        }
+    }
+    Ok(())
+}
