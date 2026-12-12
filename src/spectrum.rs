@@ -195,7 +195,14 @@ fn cross_spectra(
             } else {
                 None
             });
-            let transfer = |part: f64| (xx > 0.0).then(|| part / xx).filter(|v| v.is_finite());
+            let transfer = |part: f64| {
+                if xx > 0.0 {
+                    let ratio = part / xx;
+                    ratio.is_finite().then_some(ratio)
+                } else {
+                    None
+                }
+            };
             s.transfer_real.push(transfer(v.re));
             s.transfer_imaginary.push(transfer(v.im));
         }
