@@ -302,6 +302,26 @@ struct Obs {
     rate_mps: Option<f64>,
 }
 impl Obs {
+    fn validate(self) -> Result<Self, String> {
+        if ![
+            self.raw_m,
+            self.bias_m,
+            self.corrected_m,
+            self.elevation_deg,
+            self.cn0_dbhz,
+            self.wet_map,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || self.rate_mps.is_some_and(|v| !v.is_finite())
+        {
+            return Err("nonfinite corrected station observation".into());
+        }
+        Ok(self)
+    }
+}
+
+impl Obs {
     fn sin_el(self) -> f64 {
         self.elevation_deg.to_radians().sin()
     }
@@ -710,15 +730,7 @@ impl<W: Write> Processor<'_, W> {
                 ant,
             },
         );
-        if ![raw, bias, corrected, elevation, wet_map]
-            .into_iter()
-            .all(f64::is_finite)
-            || rate.is_some_and(|v| !v.is_finite())
-        {
-            return Err("nonfinite corrected station observation".into());
-        }
-        self.selected += 1;
-        Ok(Some(Obs {
+        let obs = Obs {
             raw_m: raw,
             bias_m: bias,
             corrected_m: corrected,
@@ -726,7 +738,10 @@ impl<W: Write> Processor<'_, W> {
             cn0_dbhz: cn0,
             wet_map,
             rate_mps: rate,
-        }))
+        }
+        .validate()?;
+        self.selected += 1;
+        Ok(Some(obs))
     }
     fn carrier_rate(
         &mut self,

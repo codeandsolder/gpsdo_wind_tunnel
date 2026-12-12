@@ -241,26 +241,7 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
             }
         }
     }
-    let mut points = Vec::with_capacity(512);
-    let low = (1.0 / cfg.duration_s / 100.0).min(nyquist * 1e-5);
-    for k in 0..512 {
-        let f = (low.ln() + (nyquist.ln() - low.ln()) * f64::from(k) / 511.0)
-            .exp()
-            .min(nyquist);
-        let psd = source_psd(cfg, f, slope).ok_or("missing linear transfer")?;
-        if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
-            return Err("nonfinite output noise spectrum".into());
-        }
-        let total: f64 = psd.iter().sum();
-        if !total.is_finite() {
-            return Err("nonfinite total phase noise spectrum".into());
-        }
-        points.push(BudgetPoint {
-            frequency_hz: f,
-            total_phase_psd_s2_per_hz: total,
-            phase_psd_s2_per_hz: psd.to_vec(),
-        });
-    }
+    let points = spectrum_points(cfg, slope, nyquist)?;
     let allan = taus_s
         .iter()
         .zip(variance)
@@ -288,4 +269,28 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
             "Includes independent timestamp jitter, common satellite clock and RF delay OU; excludes geometry-dependent orbit/clock/atmosphere/multipath errors, tracking thermal noise, slips and outages.".into(),
             "Excludes DAC/sensor quantization and DAC switching phase impulses, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
         ]})
+}
+
+fn spectrum_points(cfg: &Scenario, slope: f64, nyquist: f64) -> Result<Vec<BudgetPoint>, String> {
+    let mut points = Vec::with_capacity(512);
+    let low = (1.0 / cfg.duration_s / 100.0).min(nyquist * 1e-5);
+    for k in 0..512 {
+        let f = (low.ln() + (nyquist.ln() - low.ln()) * f64::from(k) / 511.0)
+            .exp()
+            .min(nyquist);
+        let psd = source_psd(cfg, f, slope).ok_or("missing linear transfer")?;
+        if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err("nonfinite output noise spectrum".into());
+        }
+        let total: f64 = psd.iter().sum();
+        if !total.is_finite() {
+            return Err("nonfinite total phase noise spectrum".into());
+        }
+        points.push(BudgetPoint {
+            frequency_hz: f,
+            total_phase_psd_s2_per_hz: total,
+            phase_psd_s2_per_hz: psd.to_vec(),
+        });
+    }
+    Ok(points)
 }

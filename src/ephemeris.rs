@@ -441,8 +441,7 @@ fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
     Ok(x)
 }
 
-fn parse_sp3(content: &str) -> Result<Product, String> {
-    let mut lines = content.lines();
+fn sp3_header(lines: &mut std::str::Lines<'_>) -> Result<(String, f64), String> {
     let first = lines.next().ok_or("empty SP3 file")?;
     if !first.starts_with("#c") && !first.starts_with("#d") {
         return Err("only SP3-c/d is supported".into());
@@ -464,6 +463,12 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
     if !interval.is_finite() || interval <= 0.0 {
         return Err("invalid SP3 interval".into());
     }
+    Ok((frame, interval))
+}
+
+fn parse_sp3(content: &str) -> Result<Product, String> {
+    let mut lines = content.lines();
+    let (frame, interval) = sp3_header(&mut lines)?;
     let mut gps = false;
     let mut origin = None;
     let mut label = String::new();

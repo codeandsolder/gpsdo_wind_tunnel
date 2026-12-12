@@ -354,7 +354,7 @@ fn station_signal_profiles_recover_relative_band_gain() -> Result<(), Box<dyn st
         ..Default::default()
     });
     let (cfg, validation) =
-        gpsdo_wind_tunnel::station_profile::apply(base.clone(), &[profile.clone()], 1)?;
+        gpsdo_wind_tunnel::station_profile::apply(base.clone(), std::slice::from_ref(&profile), 1)?;
     let mut corrupt = profile.clone();
     corrupt.heldout_signal_profile[0].cn0_dbhz[0].mean = Some(f64::INFINITY);
     assert!(gpsdo_wind_tunnel::station_profile::apply(base.clone(), &[corrupt], 1).is_err());

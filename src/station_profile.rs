@@ -47,10 +47,9 @@ fn validate_bins(bins: &[ProfileBin], min_count: u64) -> Result<[u64; 2], String
         }
         for (total, stat) in counts.iter_mut().zip(&bin.cn0_dbhz) {
             if stat.count > bin.observed_rows
-                || match stat.mean {
-                    Some(mean) => stat.count == 0 || !(0.0..=100.0).contains(&mean),
-                    None => stat.count != 0,
-                }
+                || stat.mean.map_or(stat.count != 0, |mean| {
+                    stat.count == 0 || !(0.0..=100.0).contains(&mean)
+                })
             {
                 return Err("invalid measured C/N0 count or mean".into());
             }

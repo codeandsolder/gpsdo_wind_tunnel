@@ -85,7 +85,7 @@ fn difference(reader: &mut Archive, model: &str, reference: &str) -> ExportResul
             Ok(if d.is_finite() {
                 d * 1e-9
             } else {
-                m * 1e-9 - r * 1e-9
+                r.mul_add(-1e-9, m * 1e-9)
             })
         })
         .collect()
