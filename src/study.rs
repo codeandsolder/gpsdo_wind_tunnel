@@ -297,6 +297,8 @@ fn interventions(study: &Study) -> Result<Vec<Intervention>, String> {
     Ok(out)
 }
 
+type ScalarMetric = (&'static str, fn(&Metrics) -> f64);
+
 #[derive(Clone, Copy)]
 enum MetricField {
     Scalar(fn(&Metrics) -> f64),
@@ -312,7 +314,7 @@ struct MetricLayout {
 
 impl MetricLayout {
     fn new(m: &Metrics) -> Result<Self, String> {
-        let scalars: [(&str, fn(&Metrics) -> f64); 8] = [
+        let scalars: [ScalarMetric; 8] = [
             ("phase_rms_s", |m| m.phase_rms_s),
             ("phase_peak_abs_s", |m| m.phase_peak_abs_s),
             ("frequency_rms", |m| m.frequency_rms),
@@ -403,7 +405,7 @@ impl MetricLayout {
             .map(|((metric, _), [a, b, d])| {
                 let baseline = a.mean();
                 let mean = d.mean();
-                let relative = (baseline != 0.0).then(|| mean / baseline);
+                let relative = (baseline != 0.0).then_some(mean / baseline);
                 let se = d
                     .centered_rms()
                     .filter(|_| d.n > 1)
