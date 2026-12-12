@@ -2,6 +2,9 @@
 name = "gpsdo_wind_tunnel"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/codeandsolder/gpsdo_wind_tunnel"
+readme = "README.md"
 description = "Multirate GNSS disciplined oscillator engineering simulator"
 
 [dependencies]

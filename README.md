@@ -69,3 +69,7 @@ cargo test --locked --all-targets
 ```
 
 Tests use behavioral reference cases: free run integration, lock and holdover, different receiver cadences, surveyed geometry and position recovery, RF noise cascade, OU variance/correlation, deterministic intervention effects, and analytically known stability/transfer-function cases.
+
+## License and data attribution
+
+Original software and documentation are licensed under [Apache-2.0](LICENSE). Third-party GNSS data excerpts retain their original terms; see [fixture provenance](tests/fixtures/README.md) and the qualification directories. IGS data and products are openly available under the [IGS terms of use](https://connect.igs.org/wp-content/uploads/2020/09/IGS-Data-and-Product-Disclaimer-and-Terms-of-Use-200805.pdf). Credit the original station operators and analysis centers, including CODE (orbit DOI 10.48620/97772; clock DOI 10.48620/97773).
