@@ -143,7 +143,8 @@ impl Plant<'_> {
         effects: crate::coupling::Effects,
     ) -> ThermalStep {
         let t = &self.cfg.thermal;
-        let z = |source, channel| normal(self.seed, source, channel, sample);
+        let seed = self.seed;
+        let z = |source, channel| normal(seed, source, channel, sample);
         let ambient = if t.ambient_daily_amplitude_k == 0.0 {
             t.ambient_c + effects.ambient_k
         } else {
@@ -216,7 +217,8 @@ impl ClockPlant for Plant<'_> {
         }
         let actuation = self.actuator.advance(command, time_s, dt)?;
         let o = &self.cfg.oscillator;
-        let z = |source, channel| normal(self.seed, source, channel, sample);
+        let seed = self.seed;
+        let z = |source, channel| normal(seed, source, channel, sample);
         let ThermalStep {
             ambient,
             heater,
