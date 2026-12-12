@@ -53,7 +53,7 @@ impl Component {
                 // expression at long averaging intervals.
                 if r < 0.01 {
                     r * r.mul_add(
-                        -0.5 + r * (7.0 / 30.0 + r * (-1.0 / 12.0 + r * 31.0 / 1260.0)),
+                        r.mul_add(7.0 / 30.0 + r * (-1.0 / 12.0 + r * 31.0 / 1260.0), -0.5),
                         2.0 / 3.0,
                     )
                 } else {
@@ -350,7 +350,7 @@ fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64),
             converged = true;
             break;
         }
-        let next_momentum = f64::midpoint(1.0, (1.0 + 4.0 * momentum * momentum).sqrt());
+        let next_momentum = f64::midpoint(1.0, (4.0 * momentum).mul_add(momentum, 1.0).sqrt());
         z = next
             .iter()
             .zip(&x)

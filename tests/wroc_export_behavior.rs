@@ -61,7 +61,12 @@ fn export_preserves_calibration_boundary_and_missing_phase() {
     assert_eq!(trace.samples.len(), 120);
     assert_eq!(report.phase_epochs, 119);
     assert_eq!(report.rate_epochs, 118);
-    assert!((trace.phase_sigma_s - 2e-9 * (120.0_f64 / 119.0).sqrt()).abs() < 1e-22);
+    assert!(
+        2e-9f64
+            .mul_add(-(120.0_f64 / 119.0).sqrt(), trace.phase_sigma_s)
+            .abs()
+            < 1e-22
+    );
     assert_eq!(trace.rate_sigma, 1e-15);
     assert!(
         matches!(trace.samples[0], ReplaySample::Phase { error_s } if (error_s-2e-9).abs() < 1e-22)

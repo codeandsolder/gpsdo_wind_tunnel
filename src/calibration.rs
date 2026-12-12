@@ -6,6 +6,7 @@
 use crate::ephemeris::Epoch;
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::BufRead;
@@ -190,14 +191,13 @@ impl Analyzer {
     fn epoch(&mut self, epoch: Epoch, power_loss: bool) -> Result<i64, String> {
         let origin = *self.origin.get_or_insert(epoch);
         let sample = epoch.relative(origin) / self.cfg.period_s;
-        if !sample.is_finite()
-            || (sample - sample.round()).abs() > 1e-6
-            || sample < 0.0
-            || sample > i64::MAX as f64
-        {
+        if !sample.is_finite() || (sample - sample.round()).abs() > 1e-6 || sample < 0.0 {
             return Err("observation timestamps are not on the requested GPS grid".into());
         }
-        let index = sample.round() as i64;
+        let index = sample
+            .round()
+            .to_i64()
+            .ok_or("observation timestamp exceeds GPS grid index range")?;
         if self.last_epoch.is_some_and(|last| last >= index) {
             return Err("duplicate or unordered RINEX epochs".into());
         }
@@ -248,7 +248,7 @@ impl Analyzer {
                 continue;
             }
             let old = history[history.len() - lag.lag];
-            if index - old.index != lag.lag as i64 {
+            if usize::try_from(index - old.index).ok() != Some(lag.lag) {
                 continue;
             }
             let delta = std::array::from_fn(|i| (mp[i] - old.mp[i]) / 2.0_f64.sqrt());

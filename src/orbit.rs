@@ -34,7 +34,7 @@ pub fn site_ecef(site: &Site) -> (Vec3, Vec3) {
     let (so, co) = site.longitude_deg.to_radians().sin_cos();
     let a = 6_378_137.0;
     let e2 = 6.694_379_990_14e-3;
-    let n = a / f64::mul_add((e2 * sl), -sl, 1.0).sqrt();
+    let n = a / f64::mul_add(e2 * sl, -sl, 1.0).sqrt();
     (
         [
             (n + site.altitude_m) * cl * co,
@@ -63,10 +63,11 @@ pub fn position(sky: &Sky, id: u32, t: f64) -> Vec3 {
     let mean = n
         .mul_add(
             t,
-            sky.orbit_phase_deg.to_radians()
-                + TAU
-                    * (f64::from(slot) / f64::from(sky.satellites_per_plane)
-                        + f64::from(plane) / f64::from(sky.planes * sky.satellites_per_plane)),
+            TAU.mul_add(
+                f64::from(slot) / f64::from(sky.satellites_per_plane)
+                    + f64::from(plane) / f64::from(sky.planes * sky.satellites_per_plane),
+                sky.orbit_phase_deg.to_radians(),
+            ),
         )
         .rem_euclid(TAU);
     let e = sky.eccentricity;
@@ -109,10 +110,14 @@ pub fn site_from_ecef(position: Vec3) -> Option<Site> {
     let mut latitude = z.atan2(p * (1.0 - e2));
     for _ in 0..8 {
         let n = a / f64::mul_add(e2, -latitude.sin().powi(2), 1.0).sqrt();
-        latitude = f64::mul_add((n * e2), latitude.sin(), z).atan2(p);
+        latitude = f64::mul_add(n * e2, latitude.sin(), z).atan2(p);
     }
     let (s, c) = latitude.sin_cos();
-    let altitude = f64::mul_add(a, -(1.0 - e2 * s * s).sqrt(), p * c + z * s);
+    let altitude = f64::mul_add(
+        a,
+        -f64::mul_add((e2 * s), -s, 1.0).sqrt(),
+        f64::mul_add(z, s, p * c),
+    );
     Some(Site {
         latitude_deg: latitude.to_degrees(),
         longitude_deg: y.atan2(x).to_degrees(),

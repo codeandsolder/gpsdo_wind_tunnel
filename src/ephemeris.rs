@@ -265,8 +265,8 @@ pub fn interpolate_orbit(
     let mut derivative = [0.0; 3];
     for i in (0..n - 1).rev() {
         for axis in 0..3 {
-            derivative[axis] = f64::mul_add(derivative[axis], (-nodes[i]), value[axis]);
-            value[axis] = f64::mul_add(value[axis], (-nodes[i]), coefficients[i][axis]);
+            derivative[axis] = f64::mul_add(derivative[axis], -nodes[i], value[axis]);
+            value[axis] = f64::mul_add(value[axis], -nodes[i], coefficients[i][axis]);
         }
     }
     Some((value, derivative.map(|x| x / scale)))

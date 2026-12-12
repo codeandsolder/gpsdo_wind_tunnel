@@ -159,14 +159,16 @@ impl ClockPlant for Plant<'_> {
         let temp = 0.5f64.mul_add(crystal0 + crystal, -o.turnover_c);
         let free = o.supply_tempco_per_v.mul_add(
             supply.mean + effects.supply_v,
-            o.initial_fractional_frequency
-                + o.aging_per_s * (time_s + 0.5 * dt)
-                + o.white_fm_1s / dt.sqrt() * z(105, 0)
-                + rw.mean
-                + flicker
-                + o.linear_tempco_per_k * temp
-                + o.quadratic_tempco_per_k2 * temp.powi(2)
-                + o.cubic_tempco_per_k3 * temp.powi(3),
+            o.cubic_tempco_per_k3.mul_add(
+                temp.powi(3),
+                o.initial_fractional_frequency
+                    + o.aging_per_s * (time_s + 0.5 * dt)
+                    + o.white_fm_1s / dt.sqrt() * z(105, 0)
+                    + rw.mean
+                    + flicker
+                    + o.linear_tempco_per_k * temp
+                    + o.quadratic_tempco_per_k2 * temp.powi(2),
+            ),
         ) + effects.oscillator_frequency;
         let actuation = self.actuator.advance(command, time_s, dt);
         let applied = (o.actuator_noise / dt.sqrt()).mul_add(z(106, 0), actuation.mean)

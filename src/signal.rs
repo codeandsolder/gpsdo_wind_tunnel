@@ -18,7 +18,7 @@ pub fn ionosphere_mapping(sin_el: f64, height_m: f64) -> f64 {
     let radius = 6_371_000.0;
     1.0 / (radius / (radius + height_m))
         .powi(2)
-        .mul_add(-(1.0 - sin_el.powi(2)), 1.0)
+        .mul_add(-sin_el.mul_add(-sin_el, 1.0), 1.0)
         .sqrt()
 }
 

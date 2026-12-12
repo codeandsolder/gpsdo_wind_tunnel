@@ -113,7 +113,7 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
                 || v.iter().any(|v| !v.is_finite())
                 || v[0] < 0.0
                 || v[1] < 0.0
-                || v[2].abs() > f64::mul_add((v[0].sqrt() * v[1].sqrt()), 1.0 + 1e-8, 1e-30)
+                || v[2].abs() > f64::mul_add(v[0].sqrt() * v[1].sqrt(), 1.0 + 1e-8, 1e-30)
         })
         || taus.iter().any(|t| !t.is_finite() || *t <= 0.0)
     {
@@ -185,7 +185,7 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
         if !next_cost.is_finite() {
             return Err("nonfinite joint variogram fit".into());
         }
-        let new_momentum = f64::midpoint(1.0, (1.0 + 4.0 * momentum * momentum).sqrt());
+        let new_momentum = f64::midpoint(1.0, (4.0 * momentum).mul_add(momentum, 1.0).sqrt());
         let beta = (momentum - 1.0) / new_momentum;
         accelerated = next
             .iter()

@@ -70,7 +70,7 @@ impl IntegratedOu {
         let coeff = ou_coefficients(dt, tau);
         let endpoint = (sigma * coeff.endpoint_std).mul_add(z[1], coeff.endpoint_gain * start);
         let mean = sigma.mul_add(
-            coeff.correlated * z[1] + coeff.bridge * z[2],
+            coeff.bridge.mul_add(z[2], coeff.correlated * z[1]),
             coeff.mean_gain * start,
         );
         self.endpoint = Some(endpoint);
@@ -84,7 +84,7 @@ pub fn random_walk_interval(start: f64, diffusion: f64, dt: f64, z: [f64; 2]) ->
     let increment = diffusion * dt.sqrt();
     Interval {
         endpoint: increment.mul_add(z[0], start),
-        mean: increment.mul_add(0.5 * z[0] + z[1] / 12.0_f64.sqrt(), start),
+        mean: increment.mul_add(0.5f64.mul_add(z[0], z[1] / 12.0_f64.sqrt()), start),
     }
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn ou_coefficients(dt: f64, tau: f64) -> OuCoefficients {
     let endpoint_std = endpoint_var.sqrt();
     let mean_gain = decay / ratio;
     let mean_var = if ratio < 0.01 {
-        2.0 * ratio * ratio.mul_add(-0.25 + ratio * (7.0 / 60.0 - ratio / 24.0), 1.0 / 3.0)
+        2.0 * ratio * ratio.mul_add(ratio.mul_add(7.0 / 60.0 - ratio / 24.0, -0.25), 1.0 / 3.0)
     } else {
         2.0 * (2.0f64.mul_add(-mean_gain, 1.0) + endpoint_var * 0.5 / ratio) / ratio
     };

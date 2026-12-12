@@ -162,7 +162,7 @@ impl Resolved {
             };
             code += sum(m.code).powi(2);
             carrier = f64::mul_add(
-                (2.0 * sum(m.carrier).powi(2)),
+                2.0 * sum(m.carrier).powi(2),
                 -(-dt / m.correlation_s).exp_m1(),
                 carrier,
             );

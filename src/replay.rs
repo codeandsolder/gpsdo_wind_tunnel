@@ -5,6 +5,7 @@
 //! A rate record describes the interval ending at its phase epoch.
 use crate::config::Scenario;
 use crate::rx::{Fix, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -106,7 +107,9 @@ impl ReplayTrace {
         cfg.step_s = self.period_s.min(1.0);
         let steps = (self.period_s / cfg.step_s).round();
         cfg.step_s = self.period_s / steps;
-        cfg.receiver_period_steps = steps as u32;
+        cfg.receiver_period_steps = steps
+            .to_u32()
+            .ok_or("replay cadence exceeds receiver step range")?;
         cfg.duration_s = self
             .period_s
             .mul_add((self.samples.len() - 1) as f64, self.start_s);
@@ -125,14 +128,10 @@ impl ReplayTrace {
     pub fn at(&self, time_s: f64) -> Option<ReplaySample> {
         let index = (time_s - self.start_s) / self.period_s;
         let rounded = index.round();
-        if !index.is_finite()
-            || rounded < 0.0
-            || (index - rounded).abs() > 1e-7
-            || rounded >= self.samples.len() as f64
-        {
+        if !index.is_finite() || rounded < 0.0 || (index - rounded).abs() > 1e-7 {
             return None;
         }
-        self.samples.get(rounded as usize).copied()
+        self.samples.get(rounded.to_usize()?).copied()
     }
 }
 

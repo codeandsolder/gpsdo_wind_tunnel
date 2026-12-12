@@ -451,7 +451,7 @@ impl<'a> GnssReceiver<'a> {
             let tropo_mapping = signal::troposphere_mapping(sin_el);
             let nondispersive = tropo.mul_add(
                 tropo_mapping,
-                geometric + C * (phase_s - clock - clock_residual - common + delay),
+                C.mul_add(phase_s - clock - clock_residual - common + delay, geometric),
             );
             let mut bands: [Option<BandMeasurement>; MAX_SIGNALS] = [None; MAX_SIGNALS];
             let mut mask = 0_u16;
@@ -500,7 +500,7 @@ impl<'a> GnssReceiver<'a> {
                 code_var += (w * band.code_sigma).powi(2);
                 // OU tracking noise: adjacent differences are correlated.
                 carrier_var = f64::mul_add(
-                    (2.0 * (w * band.carrier_sigma).powi(2)),
+                    2.0 * (w * band.carrier_sigma).powi(2),
                     -(-4.0 * r.signals[b].pll_bandwidth_hz * dt).exp_m1(),
                     carrier_var,
                 );
@@ -525,7 +525,7 @@ impl<'a> GnssReceiver<'a> {
                     ch.hatch_age = (ch.hatch_age + dt).min(r.hatch_window_s);
                     let alpha = (dt / ch.hatch_age).min(1.0);
                     ch.hatch.zip(delta).map_or(raw_code, |(old, d)| {
-                        f64::mul_add((1.0 - alpha), old + d, alpha * raw_code)
+                        f64::mul_add(1.0 - alpha, old + d, alpha * raw_code)
                     })
                 }
             };
@@ -535,16 +535,14 @@ impl<'a> GnssReceiver<'a> {
             let mp_variance = self.multipath.combination_variance(weights, dt, sin_el);
             let sigma = ((C * s.satellite_clock_sigma_s).mul_add(
                 C * s.satellite_clock_sigma_s,
-                code_var + s.ephemeris_sigma_m.powi(2),
+                s.ephemeris_sigma_m.mul_add(s.ephemeris_sigma_m, code_var),
             ) + mp_variance.code_m2)
                 .sqrt()
                 .max(1e-6);
             let rate_sigma = ((2.0 * (C * s.satellite_clock_sigma_s).powi(2)).mul_add(
                 -(-dt / s.satellite_clock_correlation_s).exp_m1(),
-                carrier_var
-                    + 2.0
-                        * s.ephemeris_sigma_m.powi(2)
-                        * -(-dt / s.ephemeris_correlation_s).exp_m1(),
+                (2.0 * s.ephemeris_sigma_m.powi(2))
+                    .mul_add(-(-dt / s.ephemeris_correlation_s).exp_m1(), carrier_var),
             ) + mp_variance.carrier_difference_m2)
                 .sqrt()
                 / dt;

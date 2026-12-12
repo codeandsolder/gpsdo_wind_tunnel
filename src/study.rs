@@ -3,6 +3,7 @@
 use crate::config::Scenario;
 use crate::metrics::{Metrics, default_taus, summarize};
 use crate::sim::run;
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,7 +150,10 @@ pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
                     .ok_or_else(|| format!("parameter is not numeric: {path}"))?;
                 if entry.is_u64() || entry.is_i64() {
                     let scaled = original * factor;
-                    if original.abs() > 2_f64.powi(53)
+                    if entry.as_u64().is_some_and(|n| n > (1_u64 << 53))
+                        || entry
+                            .as_i64()
+                            .is_some_and(|n| n.unsigned_abs() > (1_u64 << 53))
                         || scaled.fract() != 0.0
                         || scaled.abs() > 2_f64.powi(53)
                     {
@@ -158,9 +162,13 @@ pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
                         ));
                     }
                     if scaled < 0.0 {
-                        *entry = serde_json::Value::from(scaled as i64);
+                        *entry = serde_json::Value::from(
+                            scaled.to_i64().ok_or("scaled integer out of range")?,
+                        );
                     } else {
-                        *entry = serde_json::Value::from(scaled as u64);
+                        *entry = serde_json::Value::from(
+                            scaled.to_u64().ok_or("scaled integer out of range")?,
+                        );
                     }
                 } else {
                     *entry = serde_json::Value::from(original * factor);

@@ -130,7 +130,7 @@ pub fn apply(
             let e = pred - observed;
             count += s.count;
             sum = f64::mul_add(e, s.count as f64, sum);
-            square = f64::mul_add((e * e), s.count as f64, square);
+            square = f64::mul_add(e * e, s.count as f64, square);
             bins += 1;
         }
         let train = profile

@@ -50,14 +50,15 @@ fn fractional_modulator_conserves_requested_code_area_with_variable_commands_and
             let result = a.advance(request, f64::from(n) * dt, dt);
             // From the differential equation, analog integrated phase plus
             // tau times endpoint change gives the exact digital code area.
-            let code = (result.mean * dt
-                + o.actuator_tau_s * (result.endpoint - previous_endpoint))
+            let code = o
+                .actuator_tau_s
+                .mul_add(result.endpoint - previous_endpoint, result.mean * dt)
                 / (dt * o.actuator_step);
             assert!((code - code.round()).abs() < 1e-10, "non-DAC code {code}");
             assert!(code.abs() <= 10.0 + 1e-10);
             previous_endpoint = result.endpoint;
-            requested_phase += request * dt;
-            actual_phase += code.round() * o.actuator_step * dt;
+            requested_phase = request.mul_add(dt, requested_phase);
+            actual_phase = (code.round() * o.actuator_step).mul_add(dt, actual_phase);
             assert!((requested_phase - actual_phase).abs() <= bound * o.actuator_step * dt);
         }
     }
@@ -90,16 +91,21 @@ fn clocked_dac_integrates_identically_across_unaligned_plant_boundaries() {
         let mut switching = 0.0;
         for i in 0..400 {
             let out = fine.advance(cmd, f64::from(i) * 0.03, 0.03);
-            area += out.mean * 0.03;
+            area = out.mean.mul_add(0.03, area);
             activity += out.code_activity;
             switching += out.switching_phase_s;
             endpoint = out.endpoint;
         }
-        assert!((area - whole.mean * 12.0).abs() < 1e-21);
+        assert!(whole.mean.mul_add(-12.0, area).abs() < 1e-21);
         assert!((endpoint - whole.endpoint).abs() < 1e-21);
         assert_eq!(activity, whole.code_activity);
         assert!(activity > 0.0);
-        assert!((switching - o.actuator_switch_phase_s_per_lsb * activity).abs() < 1e-25);
+        assert!(
+            o.actuator_switch_phase_s_per_lsb
+                .mul_add(-activity, switching)
+                .abs()
+                < 1e-25
+        );
         assert!((switching - whole.switching_phase_s).abs() < 1e-25);
     }
 }
@@ -117,10 +123,16 @@ fn analog_pole_filters_actual_alternating_codes_instead_of_averaging_them_first(
     let decay = (-0.25 / o.actuator_tau_s).exp();
     let expected = o.actuator_step * (1.0 - decay);
     assert!((first.endpoint - expected).abs() < 1e-23);
-    assert!((second.endpoint - expected * decay).abs() < 1e-23);
+    assert!(expected.mul_add(-decay, second.endpoint).abs() < 1e-23);
     assert!(first.code_activity == 1.0 && second.code_activity == 1.0);
     let phase = (first.mean + second.mean) * 0.25;
-    assert!((phase - (0.25 * o.actuator_step - o.actuator_tau_s * second.endpoint)).abs() < 1e-23);
+    assert!(
+        (phase
+            - o.actuator_tau_s
+                .mul_add(-second.endpoint, 0.25 * o.actuator_step))
+        .abs()
+            < 1e-23
+    );
 }
 
 #[test]
@@ -130,8 +142,10 @@ fn stochastic_rounding_is_unbiased_and_not_fixed_rounding() {
     });
     let mut a = Actuator::new(&o, 123);
     let result = a.advance(0.35 * o.actuator_step, 0.0, 1000.0);
-    let mean_code =
-        (result.mean * 1000.0 + o.actuator_tau_s * result.endpoint) / (1000.0 * o.actuator_step);
+    let mean_code = o
+        .actuator_tau_s
+        .mul_add(result.endpoint, result.mean * 1000.0)
+        / (1000.0 * o.actuator_step);
     assert!((mean_code - 0.35).abs() < 0.02);
     assert!(result.code_activity > 2000.0);
 }
@@ -146,7 +160,10 @@ fn nonintegral_rails_never_create_fractional_dac_codes_and_bad_cadence_is_reject
     let mut a = Actuator::new(&o, 1);
     let out = a.advance(1.0, 0.0, 10.0);
     assert!(
-        (out.endpoint - o.actuator_step * (1.0 - (-10.0 / o.actuator_tau_s).exp())).abs() < 1e-23
+        o.actuator_step
+            .mul_add(-(1.0 - (-10.0 / o.actuator_tau_s).exp()), out.endpoint)
+            .abs()
+            < 1e-23
     );
     let mut cfg = Scenario::default();
     cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
@@ -308,12 +325,12 @@ fn calibrated_fractional_feedback_preserves_frequency_area_not_just_code_area() 
     let requested = 0.5e-9;
     let a = raw.advance(requested, 0.0, 100.0);
     let b = corrected.advance(requested, 0.0, 100.0);
-    let raw_area = a.mean * 100.0 + o.actuator_tau_s * a.endpoint;
-    let corrected_area = b.mean * 100.0 + o.actuator_tau_s * b.endpoint;
+    let raw_area = o.actuator_tau_s.mul_add(a.endpoint, a.mean * 100.0);
+    let corrected_area = o.actuator_tau_s.mul_add(b.endpoint, b.mean * 100.0);
     assert!((raw_area / 100.0 - 0.8e-9).abs() < 1e-20);
-    assert!((corrected_area - requested * 100.0).abs() <= 0.8e-9 * 0.1 + 1e-20);
+    assert!(f64::mul_add(requested, -100.0, corrected_area).abs() <= 0.8e-9f64.mul_add(0.1, 1e-20));
     // Physical nonmonotone response is allowed; inverse calibration is not.
-    let mut invalid = calibrated.clone();
+    let mut invalid = calibrated;
     if let Curve::Table { points } = &mut invalid.actuator_calibration {
         points[3].fractional_frequency = -0.1e-9;
     }
@@ -338,10 +355,11 @@ fn switching_transient_retains_tail_and_signed_changes_cancel() -> Result<(), St
     let mut a = Actuator::new(&o, 1);
     let first = a.advance(o.actuator_step, 0.0, 1.0);
     let decay = (-0.5_f64).exp();
-    assert!((first.switching_phase_s - (5e-12 + 14e-12 * (1.0 - decay))).abs() < 1e-24);
+    assert!((first.switching_phase_s - 14e-12f64.mul_add(1.0 - decay, 5e-12)).abs() < 1e-24);
     let next = a.advance(0.0, 1.0, 1.0);
     assert!(
-        (next.switching_phase_s - (1e-12 + (14e-12 * decay - 6e-12) * (1.0 - decay))).abs() < 1e-24
+        (next.switching_phase_s - (14e-12 * decay - 6e-12).mul_add(1.0 - decay, 1e-12)).abs()
+            < 1e-24
     );
     let tail = a.advance(0.0, 2.0, 98.0);
     assert_eq!(tail.code_activity, 0.0);

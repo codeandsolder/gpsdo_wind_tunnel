@@ -36,16 +36,19 @@ fn identify_settling_and_signed_rectified_switching_from_heldout_phase_steps() -
         let target = code as f64 * 1e-9;
         let e = (-dt / tau).exp();
         let decay = (-dt / pole_tau).exp();
-        tail += pole_signed * change + pole_absolute * change.abs();
+        tail += f64::mul_add(pole_absolute, change.abs(), pole_signed * change);
         // Closed-form integral of a step and the exponential tail.
-        phase += target * dt
-            + (x - target) * tau * (1.0 - e)
-            + tail * (1.0 - decay)
-            + signed * change
-            + absolute * change.abs()
-            + baseline * dt
-            + drift * dt * (t + dt * 0.5);
-        x = target + (x - target) * e;
+        phase += f64::mul_add(
+            (drift * dt),
+            t + dt * 0.5,
+            target * dt
+                + (x - target) * tau * (1.0 - e)
+                + tail * (1.0 - decay)
+                + signed * change
+                + absolute * change.abs()
+                + baseline * dt,
+        );
+        x = (x - target).mul_add(e, target);
         tail *= decay;
         previous = code;
     }

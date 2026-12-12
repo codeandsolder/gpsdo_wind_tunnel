@@ -54,7 +54,12 @@ fn free_run_integrates_fractional_frequency() -> Result<(), String> {
     c.controller.mode = ControlMode::FreeRunning;
     let rows = run(&c)?;
     let end = rows.last().ok_or("no data")?;
-    assert!((end.phase_s - c.duration_s * c.oscillator.initial_fractional_frequency).abs() < 1e-16);
+    assert!(
+        c.duration_s
+            .mul_add(-c.oscillator.initial_fractional_frequency, end.phase_s)
+            .abs()
+            < 1e-16
+    );
     assert!((end.crystal_c - c.thermal.setpoint_c).abs() < 1e-9);
     Ok(())
 }
@@ -133,7 +138,7 @@ fn surveyed_wls_and_position_recovery() -> Result<(), String> {
             elevation_deg: 60.0,
             cn0_dbhz: 45.0,
             line_of_sight: l,
-            code_residual_m: 7.0 - l[0] * 2.0 + l[1] * 3.0 - l[2] * 4.0,
+            code_residual_m: f64::mul_add(l[2], -4.0, 7.0 - l[0] * 2.0 + l[1] * 3.0),
             carrier_residual_m: 0.0,
             range_rate_residual_mps: None,
             code_sigma_m: 1.0,
@@ -180,8 +185,8 @@ fn orbit_radius_and_wgs84_geometry() {
     let c = Scenario::default();
     for t in [0.0, 1000.0, 10000.0, 80000.0] {
         let r = norm(position(&c.sky, 0, t));
-        assert!(r >= c.sky.orbit_radius_m * (1.0 - c.sky.eccentricity) - 1e-6);
-        assert!(r <= c.sky.orbit_radius_m * (1.0 + c.sky.eccentricity) + 1e-6);
+        assert!(r >= f64::mul_add(c.sky.orbit_radius_m, 1.0 - c.sky.eccentricity, -1e-6));
+        assert!(r <= f64::mul_add(c.sky.orbit_radius_m, 1.0 + c.sky.eccentricity, 1e-6));
     }
     let (p, u) = site_ecef(&c.site);
     assert!((norm(u) - 1.0).abs() < 1e-12);
@@ -212,8 +217,8 @@ fn ou_stationary_variance_and_correlation() {
     for i in 0..100_000 {
         let x = ou.advance(2.0, 3.0, 1.0, normal(17, 2, 0, i));
         if i > 0 {
-            ss += x * x;
-            cross += x * last;
+            ss = f64::mul_add(x, x, ss);
+            cross = f64::mul_add(x, last, cross);
         }
         last = x;
     }
@@ -304,7 +309,7 @@ fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
             let t = f64::from(i) * 30.0;
             OrbitPoint {
                 time_s: t,
-                position_m: [26e6 + t * t * 0.02, 1000.0 * t, 3.0 * t],
+                position_m: [f64::mul_add((t * t), 0.02, 26e6), 1000.0 * t, 3.0 * t],
                 break_before: false,
             }
         })
@@ -316,16 +321,16 @@ fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
             let time_s = f64::from(i) * 5.0;
             ClockPoint {
                 time_s,
-                clock_s: 1e-6 + time_s * 1e-10,
+                clock_s: f64::mul_add(time_s, 1e-10, 1e-6),
                 break_before: false,
             }
         })
         .collect();
     let clock = interpolate_clock(&clocks, t, 7.5).ok_or("missing clock")?;
-    assert!((velocity[0] - 0.04 * t).abs() < 1e-8);
-    assert!((position[0] - (26e6 + t * t * 0.02)).abs() < 1e-7);
-    assert!((position[1] - 1000.0 * t).abs() < 1e-7);
-    assert!((clock - (1e-6 + t * 1e-10)).abs() < 1e-18);
+    assert!(0.04f64.mul_add(-t, velocity[0]).abs() < 1e-8);
+    assert!((position[0] - f64::mul_add((t * t), 0.02, 26e6)).abs() < 1e-7);
+    assert!(1000.0f64.mul_add(-t, position[1]).abs() < 1e-7);
+    assert!((clock - f64::mul_add(t, 1e-10, 1e-6)).abs() < 1e-18);
     points[5].break_before = true;
     assert!(interpolate_orbit(&points, t, 60.0).is_none());
     assert!(interpolate_orbit(&points, -1.0, 60.0).is_none());
@@ -439,7 +444,12 @@ fn physical_disturbance_couples_to_multiple_ports_without_truth_leak() -> Result
     assert!((end.core_phase_s - 900e-9).abs() < 1e-16);
     assert!((end.phase_s - end.core_phase_s - 1e-8).abs() < 1e-16);
     assert!((end.receiver_delay_s - 2e-9).abs() < 1e-16);
-    assert!((rows[101].output_delay_s - 1e-8 * (1.0 - (-1.0_f64 / 20.0).exp())).abs() < 1e-18);
+    assert!(
+        1e-8f64
+            .mul_add(-(1.0 - (-1.0_f64 / 20.0).exp()), rows[101].output_delay_s)
+            .abs()
+            < 1e-18
+    );
     assert!((end.fix_phase_s.ok_or("no fix")? - end.core_phase_s - 2e-9).abs() < 2e-10);
     Ok(())
 }
@@ -468,17 +478,17 @@ fn integrated_frequency_noise_matches_continuous_time_allan_variance() -> Result
     for i in 0..100_000 {
         let z = |key| normal(314, key, 0, i);
         let sample = ou.advance(1.0, tau, dt, [z(0), z(1), z(2)]);
-        x += sample.mean * dt;
+        x = f64::mul_add(sample.mean, dt, x);
         ou_phase.push(x);
         let sample = random_walk_interval(rw, 1.0, dt, [z(3), z(4)]);
         rw = sample.endpoint;
-        rw_phase += sample.mean * dt;
+        rw_phase = sample.mean.mul_add(dt, rw_phase);
         brownian_phase.push(rw_phase);
     }
     for m in [1, 5, 20] {
         let interval = m as f64 * dt;
         let r = interval / tau;
-        let expected = (2.0 * r - 3.0 + 4.0 * (-r).exp() - (-2.0 * r).exp()) / r.powi(2);
+        let expected = (4.0f64.mul_add((-r).exp(), 2.0 * r - 3.0) - (-2.0 * r).exp()) / r.powi(2);
         let actual = stability(&ou_phase, dt, m)
             .ok_or("missing OU stability")?
             .overlapping_adev
@@ -599,16 +609,26 @@ fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), 
     assert!((energy - 2.0).abs() < 1e-12);
     let cross = &s.cross[0];
     assert!(
-        (cross.transfer_real[k as usize].ok_or("missing transfer")? - 3.0 * shift.cos()).abs()
+        3.0f64
+            .mul_add(
+                -shift.cos(),
+                cross.transfer_real[k as usize].ok_or("missing transfer")?
+            )
+            .abs()
             < 1e-12
     );
     assert!(
-        (cross.transfer_imaginary[k as usize].ok_or("missing transfer")? - 3.0 * shift.sin()).abs()
+        3.0f64
+            .mul_add(
+                -shift.sin(),
+                cross.transfer_imaginary[k as usize].ok_or("missing transfer")?
+            )
+            .abs()
             < 1e-12
     );
     assert!((cross.coherence[k as usize].ok_or("missing coherence")? - 1.0).abs() < 1e-12);
     for j in 0..s.frequencies_hz.len() {
-        let predicted = s.auto[0].density[j] + s.auto[1].density[j] + 2.0 * cross.real[j];
+        let predicted = 2.0f64.mul_add(cross.real[j], s.auto[0].density[j] + s.auto[1].density[j]);
         assert!((predicted - s.auto[2].density[j]).abs() < 1e-10);
     }
     Ok(())
@@ -697,8 +717,9 @@ fn analytical_noise_budget_matches_white_and_random_walk_fm() -> Result<(), Stri
         assert!((rw / (cfg.oscillator.rw_fm * (tau / 3.0).sqrt()) - 1.0).abs() < 1e-6);
         let ratio = tau / 0.7;
         let expected = cfg.oscillator.flicker_fm_per_pole
-            * ((2.0 * ratio - 3.0 + 4.0 * (-ratio).exp() - (-2.0 * ratio).exp()) / ratio.powi(2))
-                .sqrt();
+            * ((4.0f64.mul_add((-ratio).exp(), 2.0 * ratio - 3.0) - (-2.0 * ratio).exp())
+                / ratio.powi(2))
+            .sqrt();
         let actual = by_name("flicker_fm")?;
         assert!((actual / expected - 1.0).abs() < 1e-6);
         assert!((b.component_variance_fraction.iter().sum::<f64>() - 1.0).abs() < 1e-12);
@@ -810,7 +831,9 @@ fn frequency_combinations_preserve_clock_cancel_first_order_iono_and_minimize_co
     ];
     let dual = weights(&signals, 0b011).ok_or("missing L1/L2 weights")?;
     let expected = signals[0].carrier_hz.powi(2)
-        / (signals[0].carrier_hz.powi(2) - signals[1].carrier_hz.powi(2));
+        / signals[0]
+            .carrier_hz
+            .mul_add(signals[0].carrier_hz, -signals[1].carrier_hz.powi(2));
     assert!((dual[0] - expected).abs() < 1e-12);
     assert!((dual[1] - (1.0 - expected)).abs() < 1e-12);
     assert_eq!(dual[2], 0.0);
@@ -903,7 +926,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     let mut valid = 0;
     for i in 1..200 {
         let time = i as f64;
-        let phase = 2e-8 + time * 1e-11;
+        let phase = time.mul_add(1e-11, 2e-8);
         let fix = rx.observe(ReceiverEpoch {
             phase_s: phase,
             fractional_frequency: 1e-11,
@@ -969,15 +992,15 @@ fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differ
     let f = [1_575_420_000.0, 1_227_600_000.0];
     let a = f.map(ionosphere_scale);
     let observable = |t: f64| {
-        let geometry = 20_000_000.0 + 123.456 * t + t * t;
-        let iono = 10.0 + 0.3 * t;
+        let geometry = t.mul_add(t, 20_000_000.0 + 123.456 * t);
+        let iono = 0.3f64.mul_add(t, 10.0);
         let code = [
-            geometry + a[0] * iono + 1.5 + 0.1 * t,
-            geometry + a[1] * iono - 0.7 - 0.2 * t,
+            0.1f64.mul_add(t, geometry + a[0] * iono + 1.5),
+            0.2f64.mul_add(-t, geometry + a[1] * iono - 0.7),
         ];
         let phase = [
-            geometry - a[0] * iono + 100.0,
-            geometry - a[1] * iono - 50.0,
+            f64::mul_add(a[0], -iono, geometry) + 100.0,
+            f64::mul_add(a[1], -iono, geometry) - 50.0,
         ];
         (code, phase)
     };
@@ -1119,7 +1142,9 @@ fn empirical_replay_respects_measurement_time_cadence_missing_data_and_outages()
         );
         if expected_valid {
             assert!((r.fix_age_s.ok_or("age")? - 2.0).abs() < 1e-12);
-            assert!((r.fix_phase_s.ok_or("phase")? - (t * 2e-8 + t * 1e-9)).abs() < 1e-17);
+            assert!(
+                (r.fix_phase_s.ok_or("phase")? - f64::mul_add(t, 1e-9, t * 2e-8)).abs() < 1e-17
+            );
             assert!((r.fix_sigma_s.ok_or("sigma")? - 2e-9).abs() < 1e-17);
             if t == 1.0 || t == 7.0 {
                 assert!(r.fix_frequency.is_none());
@@ -1180,8 +1205,11 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     weights[1] = -1.0;
     let v = resolved.combination_variance(weights, 1.0, 1.0);
     assert!((v.code_m2 - 26.0).abs() < 1e-12);
-    let expected =
-        2.0 * (0.1_f64.powi(2) * -(-0.5_f64).exp_m1() + 0.3_f64.powi(2) * -(-0.02_f64).exp_m1());
+    let expected = 2.0
+        * 0.3_f64.powi(2).mul_add(
+            -(-0.02_f64).exp_m1(),
+            0.1_f64.powi(2) * -(-0.5_f64).exp_m1(),
+        );
     assert!((v.carrier_difference_m2 - expected).abs() < 1e-12);
     assert!(resolved.code_variogram(0, 1, 1.0, 1.0)[2] < 0.0);
     assert!(resolved.code_variogram(0, 1, 1000.0, 1.0)[2] > 0.0);
@@ -1191,11 +1219,11 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     let mut previous = None;
     for i in 0..100_000 {
         let m = state.advance(&resolved, 71, 1, i, 1.0);
-        sum += (2.0 * m.code_m[0] - m.code_m[1]).powi(2);
-        let y = 2.0 * m.carrier_m[0] - m.carrier_m[1];
+        sum += 2.0f64.mul_add(m.code_m[0], -m.code_m[1]).powi(2);
+        let y = 2.0f64.mul_add(m.carrier_m[0], -m.carrier_m[1]);
         if let Some(last) = previous {
             let d: f64 = y - last;
-            rate += d * d;
+            rate = d.mul_add(d, rate);
         }
         previous = Some(y);
     }
@@ -1228,7 +1256,7 @@ fn joint_variogram_fit_recovers_signed_covariance_without_nonphysical_modes() ->
         let mut v = [0.0; 3];
         for (&tau, m) in taus.iter().zip(covariance) {
             for (x, y) in v.iter_mut().zip(m) {
-                *x += y * -(-t / tau).exp_m1();
+                *x = f64::mul_add(y, -(-t / tau).exp_m1(), *x);
             }
         }
         (t, v)
@@ -1242,7 +1270,7 @@ fn joint_variogram_fit_recovers_signed_covariance_without_nonphysical_modes() ->
     );
     for mode in &fit.modes {
         let [a, b, c] = mode.covariance_m2;
-        assert!(a >= 0.0 && b >= 0.0 && c * c <= a * b + 1e-12);
+        assert!(a >= 0.0 && b >= 0.0 && c * c <= f64::mul_add(a, b, 1e-12));
     }
     assert!(fit.modes[1].covariance_m2[2] < 0.0);
     assert!(fit.modes[2].covariance_m2[2] > 0.0);
@@ -1284,7 +1312,7 @@ fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result
             carrier: Mixing::All { gain: 0.0 },
         }],
     };
-    let single = model.resolve(&[l1.clone()])?;
+    let single = model.resolve(std::slice::from_ref(&l1))?;
     let dual = model.resolve(&[l1, l5])?;
     let mut single_state = single.state();
     let mut dual_state = dual.state();
@@ -1408,5 +1436,21 @@ fn fractional_tuning_reduces_coarse_reference_limit_cycle() -> Result<(), String
         fractional.phase_rms_s
     );
     assert!(fractional.actuator_code_activity_per_s > 0.0);
+    Ok(())
+}
+
+#[test]
+fn integer_intervention_rejects_rounded_source() -> Result<(), String> {
+    let mut c = Scenario {
+        seed: (1_u64 << 53) + 1,
+        ..Scenario::default()
+    };
+    let changes = [Change::Scale {
+        path: "/seed".into(),
+        factor: 1.0,
+    }];
+    assert!(apply(&c, &changes).is_err());
+    c.seed = 1_u64 << 53;
+    assert_eq!(apply(&c, &changes)?.seed, c.seed);
     Ok(())
 }

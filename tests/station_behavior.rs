@@ -29,8 +29,12 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
     ];
     let mut positions = Vec::new();
     for ray in rays {
-        let p: [f64; 3] = std::array::from_fn(|i| station[i] + range * ray[i]);
-        positions.push([cos * p[0] - sin * p[1], sin * p[0] + cos * p[1], p[2]]);
+        let p: [f64; 3] = std::array::from_fn(|i| f64::mul_add(range, ray[i], station[i]));
+        positions.push([
+            f64::mul_add(sin, -p[1], cos * p[0]),
+            f64::mul_add(cos, p[1], sin * p[0]),
+            p[2],
+        ]);
     }
     let mut sp3 = format!(
         "{:<46}IGS20 FIT TEST\n## 2446 518400.00000000 1.00000000 0 0\n%c G  cc GPS ccc cccc\n",
@@ -42,7 +46,7 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         + &record("TEST00POL 12345M001 6378137000 0 0", "SOLN STA NAME / NUM")
         + &record("", "END OF HEADER");
     let sat_clock = 2e-6;
-    let receiver_clock = |t: f64| 10e-9 + 1e-10 * t;
+    let receiver_clock = |t: f64| 1e-10f64.mul_add(t, 10e-9);
     for t in 0..=12 {
         writeln!(sp3, "*  2026 11 28 00 00 {t:02}.00000000")?;
         for (i, p) in positions.iter().enumerate() {
@@ -130,7 +134,7 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         ),
         ("2026 11 28 0 0 0 GPS".into(), "TIME OF FIRST OBS"),
         ("DBHZ".into(), "SIGNAL STRENGTH UNIT"),
-        ("".into(), "END OF HEADER"),
+        (String::new(), "END OF HEADER"),
     ] {
         rinex += &record(&data, label);
     }
@@ -138,15 +142,15 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         writeln!(rinex, "> 2026 11 28 00 00 {t:02}.0000000  0  4")?;
         for (i, ray) in rays.iter().enumerate() {
             let (trop, _) = neutral_delay(0.0, 0.0, 1013.25, 0.1, ray[0]);
-            let base = range + C * (receiver_clock(f64::from(t)) - sat_clock) + trop;
-            let iono = 5.0 + 0.1 * f64::from(t);
+            let base = C.mul_add(receiver_clock(f64::from(t)) - sat_clock, range) + trop;
+            let iono = 0.1f64.mul_add(f64::from(t), 5.0);
             let d = iono * (f[0] / f[1]).powi(2);
-            let p1 = base + iono + 4e-9 * C - 0.1 * ray[0];
-            let p2 = base + d - 0.2 * ray[0];
-            let l1 = (base - iono - 0.1 * ray[0] + 30.0) * f[0] / C;
-            let l2 = (base - d - 0.2 * ray[0] + 80.0) * f[1] / C;
+            let p1 = 0.1f64.mul_add(-ray[0], base + iono + 4e-9 * C);
+            let p2 = 0.2f64.mul_add(-ray[0], base + d);
+            let l1 = (0.1f64.mul_add(-ray[0], base - iono) + 30.0) * f[0] / C;
+            let l2 = (0.2f64.mul_add(-ray[0], base - d) + 80.0) * f[1] / C;
             // Lose all carrier arcs at one epoch, but code remains available.
-            let lli = if t == 8 { 1 } else { 0 };
+            let lli = i32::from(t == 8);
             writeln!(
                 rinex,
                 "G{:02}{p1:14.3}  {l1:14.3}{lli}7{:14.3}  {p2:14.3}  {l2:14.3}{lli}7{:14.3}  ",

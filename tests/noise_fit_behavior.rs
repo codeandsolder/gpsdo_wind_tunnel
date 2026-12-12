@@ -36,8 +36,8 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
             + ou[1]
                 .advance(7e-12, 100.0, 1.0, [z(4, 0), z(4, 1), z(4, 2)])
                 .mean;
-        phase += 3e-11 * z(1, 0) + r.mean + y;
-        samples.push(Some(phase + 5e-11 * z(5, 0)));
+        phase += 3e-11f64.mul_add(z(1, 0), r.mean) + y;
+        samples.push(Some(5e-11f64.mul_add(z(5, 0), phase)));
     }
     for i in 40_000..40_100 {
         samples[i] = None;
@@ -107,7 +107,7 @@ fn missing_timestamps_are_not_interpolated_and_noiseless_drift_is_removed() -> R
             csv,
             "{},{:.17e},0",
             x + 123.0,
-            1e-8 * x + 0.5 * 2e-13 * x * x
+            f64::mul_add((0.5 * 2e-13 * x), x, 1e-8 * x)
         )
         .map_err(|e| e.to_string())?;
     }

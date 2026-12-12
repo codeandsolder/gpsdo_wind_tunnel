@@ -191,24 +191,26 @@ impl<'a> Couplings<'a> {
             let input = f64::mul_add(
                 c.sample_sigma,
                 normal(self.seed, 201, i as u64, sample),
-                match c.input {
-                    Input::External => 0.0,
-                    Input::AmbientC => plant.ambient_c,
-                    Input::OvenC => plant.oven_c,
-                    Input::CrystalC => plant.crystal_c,
-                    Input::HeaterW => plant.heater_w,
-                    Input::Command => command,
-                    Input::SupplyV => plant.supply_v,
-                } - c.reference
-                    + c.bias
-                    + trace_value(&c.trace, time_s)
-                    + c.sine_amplitude * (TAU * time_s / c.sine_period_s).sin()
-                    + state.noise.advance(
-                        c.ou_sigma,
-                        c.ou_tau_s,
-                        dt,
-                        normal(self.seed, 200, i as u64, sample),
-                    ),
+                f64::mul_add(
+                    c.sine_amplitude,
+                    (TAU * time_s / c.sine_period_s).sin(),
+                    match c.input {
+                        Input::External => 0.0,
+                        Input::AmbientC => plant.ambient_c,
+                        Input::OvenC => plant.oven_c,
+                        Input::CrystalC => plant.crystal_c,
+                        Input::HeaterW => plant.heater_w,
+                        Input::Command => command,
+                        Input::SupplyV => plant.supply_v,
+                    } - c.reference
+                        + c.bias
+                        + trace_value(&c.trace, time_s),
+                ) + state.noise.advance(
+                    c.ou_sigma,
+                    c.ou_tau_s,
+                    dt,
+                    normal(self.seed, 200, i as u64, sample),
+                ),
             );
             for (output, states) in c.outputs.iter().zip(&mut state.outputs) {
                 let mut value = output.direct_gain * input;

@@ -92,17 +92,18 @@ impl Ephemeris {
         let anomaly = (e.mul_add(-e, 1.0).sqrt() * eccentric.sin()).atan2(eccentric.cos() - e);
         let phi = anomaly + self.argument_perigee_rad;
         let (s2, c2) = (2.0 * phi).sin_cos();
-        let u = self.cuc_rad.mul_add(c2, phi + self.cus_rad * s2);
+        let u = self.cuc_rad.mul_add(c2, self.cus_rad.mul_add(s2, phi));
         let r = self
             .crc_m
-            .mul_add(c2, a * (1.0 - e * eccentric.cos()) + self.crs_m * s2);
+            .mul_add(c2, self.crs_m.mul_add(s2, a * (1.0 - e * eccentric.cos())));
         let i = self.cic_rad.mul_add(
             c2,
-            self.inclination_rad + self.inclination_rate_rad_s * tk + self.cis_rad * s2,
+            self.cis_rad
+                .mul_add(s2, self.inclination_rad + self.inclination_rate_rad_s * tk),
         );
         let omega = EARTH_RATE.mul_add(
             -self.toe_week_s,
-            self.omega0_rad + (self.omega_dot_rad_s - EARTH_RATE) * tk,
+            (self.omega_dot_rad_s - EARTH_RATE).mul_add(tk, self.omega0_rad),
         );
         let (su, cu) = u.sin_cos();
         let (si, ci) = i.sin_cos();
@@ -118,7 +119,7 @@ impl Ephemeris {
             ],
             clock_s: (RELATIVITY * e * self.sqrt_a).mul_add(
                 eccentric.sin(),
-                self.af0_s + self.af1 * dc + self.af2_per_s * dc * dc,
+                (self.af2_per_s * dc).mul_add(dc, self.af0_s + self.af1 * dc),
             ),
             group_delay_s: self.tgd_s,
         }

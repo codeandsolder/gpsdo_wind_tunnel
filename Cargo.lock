@@ -163,6 +163,7 @@ version = "0.1.0"
 dependencies = [
  "ndarray",
  "ndarray-npy",
+ "num-traits",
  "rustfft",
  "serde",
  "serde_json",

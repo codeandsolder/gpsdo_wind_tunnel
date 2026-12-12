@@ -191,9 +191,9 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
     let mut peaks: Vec<_> = points
         .windows(3)
         .filter(|&p| {
-            (p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
+            p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
                 && p[1].phase_psd_rad2_per_hz >= p[2].phase_psd_rad2_per_hz
-                && p[1].phase_psd_rad2_per_hz > 0.0)
+                && p[1].phase_psd_rad2_per_hz > 0.0
         })
         .map(|p| p[1].clone())
         .collect();

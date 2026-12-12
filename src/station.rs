@@ -260,7 +260,7 @@ pub fn neutral_delay(
     let zhd = 0.002_276_8 * pressure_hpa
         / (0.00028 * altitude_m).mul_add(
             -1e-3,
-            1.0 - 0.00266 * (2.0 * latitude_deg.to_radians()).cos(),
+            0.00266f64.mul_add(-(2.0 * latitude_deg.to_radians()).cos(), 1.0),
         );
     let mapping = |a: f64, b: f64, c: f64| {
         (1.0 + a / (1.0 + b / (1.0 + c))) / (sin_el + a / (sin_el + b / (sin_el + c)))

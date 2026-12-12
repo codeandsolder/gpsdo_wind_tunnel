@@ -13,7 +13,7 @@ pub fn first_order(start: f64, target: f64, dt: f64, tau: f64) -> Interval {
     let r = dt / tau;
     let decay = -(-r).exp_m1();
     let mean_response = if r < 1e-4 {
-        r * r.mul_add(-1.0 / 6.0 + r * (1.0 / 24.0 - r / 120.0), 0.5)
+        r * r.mul_add(r.mul_add(1.0 / 24.0 - r / 120.0, -1.0 / 6.0), 0.5)
     } else {
         1.0 - decay / r
     };
@@ -47,6 +47,6 @@ pub fn cascade(start: [f64; 2], target: f64, dt: f64, tau: [f64; 2]) -> [f64; 2]
     let coupling = cascade_coupling(dt, tau);
     [
         (target - o).mul_add(-(-dt / to).exp_m1(), o),
-        (o - target).mul_add(coupling, c + (target - c) * -(-dt / tc).exp_m1()),
+        (o - target).mul_add(coupling, (target - c).mul_add(-(-dt / tc).exp_m1(), c)),
     ]
 }

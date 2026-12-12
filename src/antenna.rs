@@ -63,7 +63,7 @@ impl Pattern {
         let interp = |row: &[f64]| {
             let a = *row.get(i)?;
             let b = row.get(i + 1).copied().unwrap_or(a);
-            Some(f64::mul_add((b - a), f, a))
+            Some(f64::mul_add(b - a, f, a))
         };
         if self.dazi == 0.0 {
             return interp(&self.noazi);
@@ -73,7 +73,7 @@ impl Pattern {
         let f = a - j as f64;
         let v = interp(self.azimuth.get(j)?)?;
         let w = interp(self.azimuth.get(j + 1)?)?;
-        Some(f64::mul_add((w - v), f, v))
+        Some(f64::mul_add(w - v, f, v))
     }
 
     fn correction_m(&self, ray_body: Vec3) -> Option<f64> {
@@ -403,7 +403,8 @@ pub fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
         )
         .to_radians();
     let obliquity = 0.000_000_4f64.mul_add(-tt, 23.439).to_radians();
-    let r = 149_597_870_700.0 * 0.00014f64.mul_add(-(2.0 * g).cos(), 1.00014 - 0.01671 * g.cos());
+    let r = 149_597_870_700.0
+        * 0.00014f64.mul_add(-(2.0 * g).cos(), 0.01671f64.mul_add(-g.cos(), 1.00014));
     let eci = scale(
         [
             lon.cos(),

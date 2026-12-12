@@ -83,7 +83,8 @@ fn temperature_slope(cfg: &Scenario) -> f64 {
     let t = cfg.thermal.setpoint_c - cfg.thermal.sensor_bias_k - cfg.oscillator.turnover_c;
     (3.0 * cfg.oscillator.cubic_tempco_per_k3 * t).mul_add(
         t,
-        cfg.oscillator.linear_tempco_per_k + 2.0 * cfg.oscillator.quadratic_tempco_per_k2 * t,
+        (2.0 * cfg.oscillator.quadratic_tempco_per_k2)
+            .mul_add(t, cfg.oscillator.linear_tempco_per_k),
     )
 }
 
@@ -113,7 +114,10 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
         let fs = 1.0 / dt;
         let m = f64::from(cfg.receiver_period_steps);
         for k in 0..cfg.receiver_period_steps {
-            let alias = fs.mul_add(-0.5, (f + f64::from(k) / period + fs * 0.5).rem_euclid(fs));
+            let alias = fs.mul_add(
+                -0.5,
+                fs.mul_add(0.5, f + f64::from(k) / period).rem_euclid(fs),
+            );
             let base_angle = TAU * alias * dt;
             let base_z = Complex::unit(base_angle);
             // Preserve the actual phase of the M-point trailing boxcar.

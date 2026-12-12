@@ -61,17 +61,17 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
     w.flush()?;
     Ok(())
 }
-fn usage() -> &'static str {
+const fn usage() -> &'static str {
     "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | export-wroc-reference ARCHIVE OUTPUT.json MODE [CALIBRATION_END_S] | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | fit-oscillator BASE.json OPTIONS.json PHASE.csv OUTPUT_DIR | fit-thermal BASE.json OPTIONS.json TEMPERATURES.csv OUTPUT_DIR | fit-dac-transient BASE.json OPTIONS.json PHASE.csv OUTPUT_DIR | calibrate-dac BASE.json OPTIONS.json MEASUREMENTS.csv OUTPUT_DIR | actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR | station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR | station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE... | apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json... | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd] if cmd == "default" => {
-            println!("{}", serde_json::to_string_pretty(&Scenario::default())?)
+            println!("{}", serde_json::to_string_pretty(&Scenario::default())?);
         }
         [cmd] if cmd == "default-study" => {
-            println!("{}", serde_json::to_string_pretty(&Study::default())?)
+            println!("{}", serde_json::to_string_pretty(&Study::default())?);
         }
         [cmd, archive, out, mode, rest @ ..] if cmd == "export-wroc-reference" => {
             let end = match rest {
@@ -475,22 +475,22 @@ fn import_files(truth: &str, out: &str, args: &[String]) -> Result<(), Box<dyn s
             "--truth-clock" => {
                 truth_clock = Some(std::fs::read_to_string(
                     args.next().ok_or("missing truth clock")?,
-                )?)
+                )?);
             }
             "--model-orbit" => {
                 model_orbit = Some(std::fs::read_to_string(
                     args.next().ok_or("missing model orbit")?,
-                )?)
+                )?);
             }
             "--model-clock" => {
                 model_clock = Some(std::fs::read_to_string(
                     args.next().ok_or("missing model clock")?,
-                )?)
+                )?);
             }
             "--broadcast" => {
                 nav = Some(std::fs::read_to_string(
                     args.next().ok_or("missing broadcast nav")?,
-                )?)
+                )?);
             }
             "--site-ecef" => {
                 let mut xyz = [0.0; 3];

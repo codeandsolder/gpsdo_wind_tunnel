@@ -14,7 +14,7 @@ fn fixture() -> Vec<Measurement> {
     let mut t = 0.0;
     let mut rows = Vec::new();
     for i in 0..1800 {
-        let ambient = 22.0 + 1.5 * (t / 180.0_f64).sin();
+        let ambient = 1.5f64.mul_add((t / 180.0_f64).sin(), 22.0);
         let heater = match (i / 110) % 5 {
             0 => 0.5,
             1 => 2.0,
@@ -30,11 +30,12 @@ fn fixture() -> Vec<Measurement> {
             crystal_c: (i % 43 != 1).then_some(crystal + bc),
         });
         let dt = if i % 3 == 0 { 0.8 } else { 1.1 };
-        let target = ambient + gain * heater;
+        let target = f64::mul_add(gain, heater, ambient);
         let a = (-dt / to).exp();
         let b = (-dt / tc).exp();
-        crystal = target + (crystal - target) * b + (oven - target) * to / (to - tc) * (a - b);
-        oven = target + (oven - target) * a;
+        crystal =
+            ((oven - target) * to / (to - tc)).mul_add(a - b, target + (crystal - target) * b);
+        oven = (oven - target).mul_add(a, target);
         t += dt;
     }
     rows
