@@ -129,7 +129,9 @@ fn metric_grid_and_nonfinite_stability_are_rejected() -> Result<(), String> {
     assert!(stability(&[f64::MAX, 0.0, f64::MAX], 1.0, 1).is_none());
     let cfg = short_scenario();
     let mut rows = run(&cfg)?;
-    let summary = |rows, dt| summarize(rows, dt, 0.0, &[1.0], [-1.0, 1.0], 50.0);
+    let summary = |rows: &[gpsdo_wind_tunnel::sim::Sample], dt| {
+        summarize(rows, dt, 0.0, &[1.0], [-1.0, 1.0], 50.0)
+    };
     assert!(summary(&rows, 0.0).is_err());
     rows[2].time_s += 0.25;
     assert!(summary(&rows, 1.0).is_err());
@@ -191,5 +193,65 @@ fn measurement_csv_supports_column_reordering_and_rejects_invalid_values() -> Re
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn scenario_validation_rejects_nonfinite_typed_parameters() {
+    let invalidators: [fn(&mut Scenario); 12] = [
+        |c| c.step_s = f64::NAN,
+        |c| c.site.survey_error_m[1] = f64::INFINITY,
+        |c| c.sky.zenith_cn0_dbhz = f64::NAN,
+        |c| c.rx.calibrated_delay_s = f64::NAN,
+        |c| c.rx.signals[0].carrier_bias_s = f64::NAN,
+        |c| c.rx.stages[0].delay_tempco_s_per_k = f64::INFINITY,
+        |c| c.oscillator.initial_phase_s = f64::NAN,
+        |c| c.oscillator.flicker_tau_s[0] = f64::NAN,
+        |c| c.thermal.sensor_bias_k = f64::NAN,
+        |c| c.controller.damping = f64::NAN,
+        |c| {
+            c.couplings.push(Coupling {
+                bias: f64::NAN,
+                ..Coupling::default()
+            })
+        },
+        |c| {
+            c.outages.push(gpsdo_wind_tunnel::config::Outage {
+                start_s: 0.0,
+                end_s: f64::INFINITY,
+            })
+        },
+    ];
+    for invalidate in invalidators {
+        let mut cfg = short_scenario();
+        invalidate(&mut cfg);
+        assert!(cfg.validate().is_err());
+    }
+}
+
+#[test]
+fn welch_rejects_overflow_and_trace_analysis_rejects_invalid_cadence() -> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, analyze_trace, welch};
+    let values = [Some(f64::MAX); 8];
+    let cfg = WelchConfig {
+        step_s: 1.0,
+        segment_samples: 8,
+        hop_samples: 4,
+    };
+    assert!(
+        welch(
+            &[Signal {
+                name: "phase",
+                unit: "s",
+                values: &values
+            }],
+            cfg
+        )
+        .is_err()
+    );
+    let mut scenario = short_scenario();
+    let rows = run(&scenario)?;
+    scenario.receiver_period_steps = 0;
+    assert!(analyze_trace(&rows, &scenario, 8).is_err());
     Ok(())
 }

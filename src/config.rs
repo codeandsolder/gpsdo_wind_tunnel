@@ -207,6 +207,73 @@ pub struct Receiver {
     pub nav_decode_latency_s: f64,
     pub estimate_position: bool,
 }
+impl Receiver {
+    fn validate(&self, period_s: f64) -> Result<(), String> {
+        if self.min_satellites == 0
+            || self.acquisition_cn0_dbhz < self.tracking_cn0_dbhz
+            || self.latency_epochs > 10000
+            || self.stages.len() > 128
+            || self.signals.is_empty()
+            || self.signals.len() > crate::signal::MAX_SIGNALS
+            || self.signals.iter().any(|b| {
+                ![
+                    b.carrier_hz,
+                    b.code_rms_bandwidth_hz,
+                    b.dll_bandwidth_hz,
+                    b.pll_bandwidth_hz,
+                    b.coherent_integration_s,
+                    b.cn0_offset_db,
+                    b.code_bias_s,
+                    b.carrier_bias_s,
+                    b.cycle_slip_rate_per_s,
+                ]
+                .into_iter()
+                .all(f64::is_finite)
+                    || !(1e8..=1e10).contains(&b.carrier_hz)
+                    || b.code_rms_bandwidth_hz <= 0.0
+                    || b.dll_bandwidth_hz <= 0.0
+                    || b.pll_bandwidth_hz <= 0.0
+                    || b.coherent_integration_s <= 0.0
+                    || b.coherent_integration_s > period_s
+                    || b.cn0_offset_db.abs() > 100.0
+                    || b.cycle_slip_rate_per_s < 0.0
+            })
+            || self.signals.iter().enumerate().any(|(i, b)| {
+                self.signals[..i]
+                    .iter()
+                    .any(|a| (a.carrier_hz / b.carrier_hz - 1.0).abs() < 1e-4)
+            })
+            || crate::signal::weights(&self.signals, crate::signal::full_mask(self.signals.len()))
+                .is_none()
+            || self.stages.iter().any(|x| {
+                ![
+                    x.gain_db,
+                    x.noise_figure_db,
+                    x.implementation_loss_db,
+                    x.delay_s,
+                    x.delay_tempco_s_per_k,
+                    x.delay_noise_s,
+                    x.delay_correlation_s,
+                ]
+                .into_iter()
+                .all(f64::is_finite)
+                    || x.noise_figure_db < 0.0
+                    || x.implementation_loss_db < 0.0
+                    || x.delay_noise_s < 0.0
+                    || x.delay_correlation_s <= 0.0
+                    || x.gain_db.abs() > 100.0
+                    || x.noise_figure_db > 100.0
+            })
+        {
+            return Err("invalid receiver RF stage or signal parameters".into());
+        }
+        for signal in &self.signals {
+            signal.elevation_gain.validate()?;
+        }
+        Ok(())
+    }
+}
+
 impl Default for Receiver {
     fn default() -> Self {
         Self {
@@ -429,16 +496,6 @@ pub struct Outage {
     pub end_s: f64,
 }
 
-fn finite(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Null => false,
-        serde_json::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
-        serde_json::Value::Array(a) => a.iter().all(finite),
-        serde_json::Value::Object(o) => o.values().all(finite),
-        _ => true,
-    }
-}
-
 /// Borrowed scenario whose numerical and workload invariants have been checked.
 #[derive(Clone, Copy)]
 pub struct ValidatedScenario<'a>(&'a Scenario);
@@ -466,10 +523,7 @@ impl Scenario {
     /// # Errors
     /// Invalid, nonfinite or mutually inconsistent scenario parameters or workload dimensions.
     pub fn validate(&self) -> Result<(), String> {
-        let serialized = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        if !finite(&serialized) {
-            return Err("nonfinite configuration value".into());
-        }
+        self.validate_scalar_domains()?;
         let sky = &self.sky;
         sky.recorded.validate()?;
         crate::coupling::validate(&self.couplings)?;
@@ -487,7 +541,6 @@ impl Scenario {
             }
         }
 
-        self.validate_scalar_domains()?;
         let oscillator = &self.oscillator;
         let thermal = &self.thermal;
         let epochs = self.duration_s / self.step_s;
@@ -504,33 +557,6 @@ impl Scenario {
             || sky.orbit_radius_m * (1.0 - sky.eccentricity) <= 6.5e6
             || self.site.latitude_deg.abs() > 90.0
             || !(0.0..90.0).contains(&self.site.elevation_mask_deg)
-            || receiver.min_satellites == 0
-            || receiver.acquisition_cn0_dbhz < receiver.tracking_cn0_dbhz
-            || receiver.latency_epochs > 10000
-            || receiver.stages.len() > 128
-            || receiver.signals.is_empty()
-            || receiver.signals.len() > crate::signal::MAX_SIGNALS
-            || receiver.signals.iter().any(|b| {
-                !(1e8..=1e10).contains(&b.carrier_hz)
-                    || b.code_rms_bandwidth_hz <= 0.0
-                    || b.dll_bandwidth_hz <= 0.0
-                    || b.pll_bandwidth_hz <= 0.0
-                    || b.coherent_integration_s <= 0.0
-                    || b.coherent_integration_s
-                        > self.step_s * f64::from(self.receiver_period_steps)
-                    || b.cn0_offset_db.abs() > 100.0
-                    || b.cycle_slip_rate_per_s < 0.0
-            })
-            || receiver.signals.iter().enumerate().any(|(i, b)| {
-                receiver.signals[..i]
-                    .iter()
-                    .any(|a| (a.carrier_hz / b.carrier_hz - 1.0).abs() < 1e-4)
-            })
-            || crate::signal::weights(
-                &receiver.signals,
-                crate::signal::full_mask(receiver.signals.len()),
-            )
-            .is_none()
             || thermal.heater_max_w < thermal.heater_min_w
             || (!oscillator.flicker_relative_amplitudes.is_empty()
                 && oscillator.flicker_relative_amplitudes.len() != oscillator.flicker_tau_s.len())
@@ -539,26 +565,21 @@ impl Scenario {
                 .iter()
                 .any(|&a| a < 0.0 || !(a * oscillator.flicker_fm_per_pole).is_finite())
             || oscillator.flicker_tau_s.len() > 128
-            || oscillator.flicker_tau_s.iter().any(|&x| x <= 0.0)
-            || receiver.stages.iter().any(|x| {
-                x.noise_figure_db < 0.0
-                    || x.implementation_loss_db < 0.0
-                    || x.delay_noise_s < 0.0
-                    || x.delay_correlation_s <= 0.0
-                    || x.gain_db.abs() > 100.0
-                    || x.noise_figure_db > 100.0
-            })
-            || self
-                .outages
+            || oscillator
+                .flicker_tau_s
                 .iter()
-                .any(|x| x.start_s < 0.0 || x.end_s <= x.start_s)
+                .any(|&x| !x.is_finite() || x <= 0.0)
+            || self.outages.iter().any(|x| {
+                !x.start_s.is_finite()
+                    || !x.end_s.is_finite()
+                    || x.start_s < 0.0
+                    || x.end_s <= x.start_s
+            })
         {
             return Err("configuration outside supported numerical domain".into());
         }
         crate::actuator::Actuator::validate(oscillator, self.duration_s)?;
-        for signal in &receiver.signals {
-            signal.elevation_gain.validate()?;
-        }
+        receiver.validate(self.step_s * f64::from(self.receiver_period_steps))?;
         sky.multipath.resolve(&receiver.signals)?;
         Ok(())
     }
@@ -625,7 +646,40 @@ impl Scenario {
             controller.kalman_frequency_rw,
             controller.kalman_phase_white_fm,
         ];
-        if positive.iter().any(|&x| x <= 0.0) || nonnegative.iter().any(|&x| x < 0.0) {
+        let signed = [
+            self.site.latitude_deg,
+            self.site.longitude_deg,
+            self.site.altitude_m,
+            self.site.elevation_mask_deg,
+            sky.inclination_deg,
+            sky.orbit_phase_deg,
+            sky.eccentricity,
+            sky.zenith_cn0_dbhz,
+            receiver.acquisition_cn0_dbhz,
+            receiver.tracking_cn0_dbhz,
+            receiver.calibrated_delay_s,
+            oscillator.initial_phase_s,
+            oscillator.initial_fractional_frequency,
+            oscillator.aging_per_s,
+            oscillator.turnover_c,
+            oscillator.linear_tempco_per_k,
+            oscillator.quadratic_tempco_per_k2,
+            oscillator.cubic_tempco_per_k3,
+            oscillator.supply_tempco_per_v,
+            thermal.ambient_c,
+            thermal.initial_oven_c,
+            thermal.setpoint_c,
+            thermal.heater_max_w,
+            thermal.heater_min_w,
+            thermal.sensor_bias_k,
+        ];
+        if positive.iter().any(|&x| !x.is_finite() || x <= 0.0)
+            || nonnegative.iter().any(|&x| !x.is_finite() || x < 0.0)
+            || signed
+                .iter()
+                .chain(&self.site.survey_error_m)
+                .any(|x| !x.is_finite())
+        {
             return Err("configuration outside supported scalar numerical domain".into());
         }
         Ok(())

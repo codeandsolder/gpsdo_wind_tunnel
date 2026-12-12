@@ -106,7 +106,10 @@ pub struct Metrics {
     pub actuator_switching_phase_rate: f64,
     pub stability: Vec<Stability>,
 }
-fn validate_grid(rows: &[Sample], dt: f64) -> Result<(), String> {
+pub(crate) fn validate_grid(rows: &[Sample], dt: f64) -> Result<(), String> {
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err("invalid sample interval".into());
+    }
     let origin = rows.first().ok_or("no simulation samples")?.time_s;
     for (i, row) in rows.iter().enumerate() {
         row.validate()?;

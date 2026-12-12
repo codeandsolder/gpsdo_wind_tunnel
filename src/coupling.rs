@@ -95,15 +95,35 @@ pub fn validate(couplings: &[Coupling]) -> Result<(), String> {
     for c in couplings {
         if c.name.is_empty()
             || !names.insert(&c.name)
+            || ![
+                c.reference,
+                c.bias,
+                c.sine_amplitude,
+                c.sine_period_s,
+                c.ou_sigma,
+                c.ou_tau_s,
+                c.sample_sigma,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
             || c.sine_period_s <= 0.0
             || c.ou_tau_s <= 0.0
             || c.ou_sigma < 0.0
             || c.sample_sigma < 0.0
             || c.outputs.len() > 64
-            || c.trace.windows(2).any(|p| p[0].time_s >= p[1].time_s)
-            || c.outputs
+            || c.trace
                 .iter()
-                .any(|o| o.poles.len() > 64 || o.poles.iter().any(|p| p.tau_s <= 0.0))
+                .any(|p| !p.time_s.is_finite() || !p.value.is_finite())
+            || c.trace
+                .windows(2)
+                .any(|p| p[0].time_s >= p[1].time_s || !(p[1].time_s - p[0].time_s).is_finite())
+            || c.outputs.iter().any(|o| {
+                !o.direct_gain.is_finite()
+                    || o.poles.len() > 64
+                    || o.poles
+                        .iter()
+                        .any(|p| !p.gain.is_finite() || !p.tau_s.is_finite() || p.tau_s <= 0.0)
+            })
         {
             return Err(format!("invalid coupling {}", c.name));
         }
