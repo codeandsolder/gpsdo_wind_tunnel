@@ -16,7 +16,7 @@ fn measured_nonmonotonic_dac_is_preserved_and_monotonic_calibration_is_held_out(
     let offset = 8e-9;
     let mut measurements = Vec::new();
     for (sequence, order) in [
-        [-2, -1, 0, 1, 2],
+        [-2_i64, -1, 0, 1, 2],
         [2, 1, 0, -1, -2],
         [-2, -1, 0, 1, 2],
         [2, 1, 0, -1, -2],
@@ -25,9 +25,9 @@ fn measured_nonmonotonic_dac_is_preserved_and_monotonic_calibration_is_held_out(
     .enumerate()
     {
         for code in order {
-            let value = true_values[(code + 2) as usize];
+            let value = true_values[usize::try_from(code + 2).map_err(|e| e.to_string())?];
             measurements.push(Measurement {
-                time_s: measurements.len() as f64,
+                time_s: f64::from(u32::try_from(measurements.len()).map_err(|e| e.to_string())?),
                 code,
                 fractional_frequency: offset + value + if sequence >= 2 { 1e-11 } else { 0.0 },
             });

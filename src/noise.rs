@@ -2,23 +2,29 @@
 //! Model changes do not shift unrelated random streams.
 use std::f64::consts::TAU;
 
-fn mix(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+const fn mix(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
 }
 
+#[must_use = "the returned sample is the deterministic random draw"]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the top 52 bits are exactly representable in f64"
+)]
 pub fn uniform(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
     let x = mix(seed
-        ^ mix(source.wrapping_add(0x9e3779b97f4a7c15))
-        ^ mix(channel.wrapping_add(0x243f6a8885a308d3))
-        ^ mix(sample.wrapping_add(0x13198a2e03707344)));
+        ^ mix(source.wrapping_add(0x9e37_79b9_7f4a_7c15))
+        ^ mix(channel.wrapping_add(0x243f_6a88_85a3_08d3))
+        ^ mix(sample.wrapping_add(0x1319_8a2e_0370_7344)));
     ((x >> 12) as f64 + 0.5) * (1.0 / 4_503_599_627_370_496.0)
 }
 
+#[must_use = "the returned sample is the deterministic Gaussian draw"]
 pub fn normal(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
     let a = uniform(seed, source, channel, sample);
-    let b = uniform(seed, source ^ 0x8000000000000000, channel, sample);
+    let b = uniform(seed, source ^ 0x8000_0000_0000_0000, channel, sample);
     (-2.0 * a.ln()).sqrt() * (TAU * b).cos()
 }
 
@@ -31,13 +37,14 @@ impl Ou {
     pub fn advance(&mut self, sigma: f64, tau: f64, dt: f64, z: f64) -> f64 {
         let a = (-dt / tau).exp();
         let value = self.value.map_or(sigma * z, |v| {
-            a * v + (-(-2.0 * dt / tau).exp_m1()).sqrt() * sigma * z
+            ((-(-2.0 * dt / tau).exp_m1()).sqrt() * sigma).mul_add(z, a * v)
         });
         self.value = Some(value);
         value
     }
 }
 
+#[must_use = "the returned value is the quantized input"]
 pub fn quantize(x: f64, step: f64) -> f64 {
     if step > 0.0 {
         (x / step).round() * step
@@ -61,25 +68,27 @@ pub struct Interval {
 impl IntegratedOu {
     /// Advance from the stationary initial distribution. The independent
     /// standard normals describe initialization, endpoint and bridge.
-    #[must_use]
+    #[must_use = "the returned interval area must be included in phase integration"]
     pub fn advance(&mut self, sigma: f64, tau: f64, dt: f64, z: [f64; 3]) -> Interval {
         let start = *self.endpoint.get_or_insert(sigma * z[0]);
         let coeff = ou_coefficients(dt, tau);
-        let endpoint = coeff.endpoint_gain * start + sigma * coeff.endpoint_std * z[1];
-        let mean =
-            coeff.mean_gain * start + sigma * (coeff.correlated * z[1] + coeff.bridge * z[2]);
+        let endpoint = (sigma * coeff.endpoint_std).mul_add(z[1], coeff.endpoint_gain * start);
+        let mean = sigma.mul_add(
+            coeff.bridge.mul_add(z[2], coeff.correlated * z[1]),
+            coeff.mean_gain * start,
+        );
         self.endpoint = Some(endpoint);
         Interval { endpoint, mean }
     }
 }
 
 /// Exact Brownian frequency endpoint and interval mean.
-#[must_use]
+#[must_use = "the returned endpoint and area are required for exact interval integration"]
 pub fn random_walk_interval(start: f64, diffusion: f64, dt: f64, z: [f64; 2]) -> Interval {
     let increment = diffusion * dt.sqrt();
     Interval {
-        endpoint: start + increment * z[0],
-        mean: start + increment * (0.5 * z[0] + z[1] / 12.0_f64.sqrt()),
+        endpoint: increment.mul_add(z[0], start),
+        mean: increment.mul_add(0.5f64.mul_add(z[0], z[1] / 12.0_f64.sqrt()), start),
     }
 }
 
@@ -107,9 +116,9 @@ pub(crate) fn ou_coefficients(dt: f64, tau: f64) -> OuCoefficients {
     let endpoint_std = endpoint_var.sqrt();
     let mean_gain = decay / ratio;
     let mean_var = if ratio < 0.01 {
-        2.0 * ratio * (1.0 / 3.0 + ratio * (-0.25 + ratio * (7.0 / 60.0 - ratio / 24.0)))
+        2.0 * ratio * ratio.mul_add(ratio.mul_add(7.0 / 60.0 - ratio / 24.0, -0.25), 1.0 / 3.0)
     } else {
-        2.0 * (1.0 - 2.0 * mean_gain + endpoint_var * 0.5 / ratio) / ratio
+        2.0 * (2.0f64.mul_add(-mean_gain, 1.0) + endpoint_var * 0.5 / ratio) / ratio
     };
     let correlated = mean_gain * decay / endpoint_std;
     OuCoefficients {
@@ -117,6 +126,6 @@ pub(crate) fn ou_coefficients(dt: f64, tau: f64) -> OuCoefficients {
         endpoint_std,
         mean_gain,
         correlated,
-        bridge: (mean_var - correlated.powi(2)).max(0.0).sqrt(),
+        bridge: correlated.mul_add(-correlated, mean_var).max(0.0).sqrt(),
     }
 }

@@ -3,37 +3,43 @@ use crate::config::{Site, Sky};
 use std::f64::consts::TAU;
 
 pub const C: f64 = 299_792_458.0;
-const MU: f64 = 3.986004418e14;
-pub(crate) const EARTH_RATE: f64 = 7.2921151467e-5;
+const MU: f64 = 3.986_004_418e14;
+pub(crate) const EARTH_RATE: f64 = 7.292_115_146_7e-5;
 pub type Vec3 = [f64; 3];
 
+#[must_use = "the returned vector is the sum without mutating either input"]
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] + b[i])
 }
+#[must_use = "the returned vector is the difference without mutating either input"]
 pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
     std::array::from_fn(|i| a[i] - b[i])
 }
+#[must_use = "the returned scalar is the inner product"]
 pub fn dot(a: Vec3, b: Vec3) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
+#[must_use = "the returned scalar is the vector magnitude"]
 pub fn norm(a: Vec3) -> f64 {
     dot(a, a).sqrt()
 }
+#[must_use = "the returned vector is scaled without mutating the input"]
 pub fn scale(a: Vec3, s: f64) -> Vec3 {
     a.map(|x| x * s)
 }
 
+#[must_use = "the returned vectors describe the site position and local vertical"]
 pub fn site_ecef(site: &Site) -> (Vec3, Vec3) {
     let (sl, cl) = site.latitude_deg.to_radians().sin_cos();
     let (so, co) = site.longitude_deg.to_radians().sin_cos();
     let a = 6_378_137.0;
-    let e2 = 6.69437999014e-3;
-    let n = a / (1.0 - e2 * sl * sl).sqrt();
+    let e2 = 6.694_379_990_14e-3;
+    let n = a / f64::mul_add(e2 * sl, -sl, 1.0).sqrt();
     (
         [
             (n + site.altitude_m) * cl * co,
             (n + site.altitude_m) * cl * so,
-            (n * (1.0 - e2) + site.altitude_m) * sl,
+            f64::mul_add(n, 1.0 - e2, site.altitude_m) * sl,
         ],
         [cl * co, cl * so, sl],
     )
@@ -41,35 +47,46 @@ pub fn site_ecef(site: &Site) -> (Vec3, Vec3) {
 
 pub(crate) fn rotate_z(v: Vec3, theta: f64) -> Vec3 {
     let (s, c) = theta.sin_cos();
-    [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]]
+    [
+        f64::mul_add(s, -v[1], c * v[0]),
+        f64::mul_add(c, v[1], s * v[0]),
+        v[2],
+    ]
 }
 
-pub fn position(sky: &Sky, id: u32, t: f64) -> Vec3 {
+#[must_use = "the returned vector is the propagated satellite position"]
+pub fn position(sky: &Sky, id: u32, time_s: f64) -> Vec3 {
     let plane = id / sky.satellites_per_plane;
     let slot = id % sky.satellites_per_plane;
-    let a = sky.orbit_radius_m;
-    let n = (MU / a.powi(3)).sqrt();
-    let mean = (sky.orbit_phase_deg.to_radians()
-        + TAU
-            * (f64::from(slot) / f64::from(sky.satellites_per_plane)
-                + f64::from(plane) / f64::from(sky.planes * sky.satellites_per_plane))
-        + n * t)
+    let semi_major = sky.orbit_radius_m;
+    let mean_motion = (MU / semi_major.powi(3)).sqrt();
+    let mean = mean_motion
+        .mul_add(
+            time_s,
+            TAU.mul_add(
+                f64::from(slot) / f64::from(sky.satellites_per_plane)
+                    + f64::from(plane) / f64::from(sky.planes * sky.satellites_per_plane),
+                sky.orbit_phase_deg.to_radians(),
+            ),
+        )
         .rem_euclid(TAU);
-    let e = sky.eccentricity;
+    let eccentricity = sky.eccentricity;
     let mut eccentric = mean;
     for _ in 0..6 {
-        eccentric -= (eccentric - e * eccentric.sin() - mean) / (1.0 - e * eccentric.cos());
+        eccentric -= (eccentricity.mul_add(-eccentric.sin(), eccentric) - mean)
+            / eccentricity.mul_add(-eccentric.cos(), 1.0);
     }
-    let x = a * (eccentric.cos() - e);
-    let y = a * (1.0 - e * e).sqrt() * eccentric.sin();
+    let x = semi_major * (eccentric.cos() - eccentricity);
+    let y = semi_major * eccentricity.mul_add(-eccentricity, 1.0).sqrt() * eccentric.sin();
     let (si, ci) = sky.inclination_deg.to_radians().sin_cos();
     rotate_z(
         [x, y * ci, y * si],
-        TAU * f64::from(plane) / f64::from(sky.planes) - EARTH_RATE * t,
+        EARTH_RATE.mul_add(-time_s, TAU * f64::from(plane) / f64::from(sky.planes)),
     )
 }
 
 /// Iterate transmit time, then rotate the transmit ECEF coordinate into receive ECEF.
+#[must_use = "the returned vector is the reception-frame satellite position"]
 pub fn received_position(sky: &Sky, id: u32, t: f64, receiver: Vec3) -> Vec3 {
     let mut delay = 0.075;
     let mut pos = [0.0; 3];
@@ -81,22 +98,26 @@ pub fn received_position(sky: &Sky, id: u32, t: f64, receiver: Vec3) -> Vec3 {
 }
 
 /// Convert a surveyed WGS84 ECEF station to a scenario site.
-#[must_use]
+#[must_use = "the returned surveyed site is absent for invalid positions"]
 pub fn site_from_ecef(position: Vec3) -> Option<Site> {
     if !position.iter().all(|v| v.is_finite()) || !(6.0e6..7.0e6).contains(&norm(position)) {
         return None;
     }
     let [x, y, z] = position;
-    let p = x.hypot(y);
-    let a = 6_378_137.0;
+    let horizontal = x.hypot(y);
+    let semi_major = 6_378_137.0;
     let e2 = 6.694_379_990_14e-3;
-    let mut latitude = z.atan2(p * (1.0 - e2));
+    let mut latitude = z.atan2(horizontal * (1.0 - e2));
     for _ in 0..8 {
-        let n = a / (1.0 - e2 * latitude.sin().powi(2)).sqrt();
-        latitude = (z + n * e2 * latitude.sin()).atan2(p);
+        let prime_vertical = semi_major / f64::mul_add(e2, -latitude.sin().powi(2), 1.0).sqrt();
+        latitude = f64::mul_add(prime_vertical * e2, latitude.sin(), z).atan2(horizontal);
     }
-    let (s, c) = latitude.sin_cos();
-    let altitude = p * c + z * s - a * (1.0 - e2 * s * s).sqrt();
+    let (sin_lat, cos_lat) = latitude.sin_cos();
+    let altitude = f64::mul_add(
+        semi_major,
+        -f64::mul_add(e2 * sin_lat, -sin_lat, 1.0).sqrt(),
+        f64::mul_add(z, sin_lat, horizontal * cos_lat),
+    );
     Some(Site {
         latitude_deg: latitude.to_degrees(),
         longitude_deg: y.atan2(x).to_degrees(),

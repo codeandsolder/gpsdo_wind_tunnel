@@ -1,4 +1,6 @@
 //! Static tuning calibration from chronological settled bench measurements.
+use crate::numeric::code_f64;
+use crate::numeric::count_f64;
 use crate::{
     actuator::Actuator,
     actuator_curve::{Curve, Point},
@@ -51,12 +53,13 @@ impl Stats {
     fn add(&mut self, v: f64) {
         self.n += 1;
         let d = v - self.mean;
-        self.mean += d / self.n as f64;
-        self.m2 += d * (v - self.mean);
+        self.mean += d / count_f64(self.n);
+        self.m2 = d.mul_add(v - self.mean, self.m2);
     }
     fn rms(self) -> Option<f64> {
         (self.n > 0).then(|| {
-            (self.m2 / self.n as f64 + self.mean.powi(2))
+            self.mean
+                .mul_add(self.mean, self.m2 / count_f64(self.n))
                 .max(0.0)
                 .sqrt()
         })
@@ -65,7 +68,7 @@ impl Stats {
         Summary {
             count: self.n,
             mean: (self.n > 0).then_some(self.mean),
-            centered_rms: (self.n > 0).then(|| (self.m2 / self.n as f64).max(0.0).sqrt()),
+            centered_rms: (self.n > 0).then(|| (self.m2 / count_f64(self.n)).max(0.0).sqrt()),
             rms: self.rms(),
         }
     }
@@ -119,7 +122,7 @@ pub struct Report {
     pub assumptions: Vec<String>,
 }
 
-/// Read unquoted numeric CSV with time_s, code, fractional_frequency.
+/// Read unquoted numeric CSV with `time_s`, code, `fractional_frequency`.
 /// Frequency must be the settled reading, not an instantaneous DAC edge.
 ///
 /// # Errors
@@ -190,8 +193,8 @@ fn monotonic(points: &[Point], weights: &[usize], slope: f64) -> Vec<Point> {
         blocks.push(Block {
             first: i,
             last: i,
-            weight: n as f64,
-            mean: p.fractional_frequency - slope * p.code as f64,
+            weight: count_f64(n),
+            mean: slope.mul_add(-(code_f64(p.code)), p.fractional_frequency),
         });
         while blocks.len() > 1 {
             let j = blocks.len() - 1;
@@ -210,20 +213,17 @@ fn monotonic(points: &[Point], weights: &[usize], slope: f64) -> Vec<Point> {
     let mut calibrated = points.to_vec();
     for b in blocks {
         for p in &mut calibrated[b.first..=b.last] {
-            p.fractional_frequency = b.mean + slope * p.code as f64;
+            p.fractional_frequency = slope.mul_add(code_f64(p.code), b.mean);
         }
     }
     calibrated
 }
 
-/// Fit training-only static transfer and compare chronological held-out
-/// readings. Physical transfer can be nonmonotonic; inverse calibration
-/// must be strictly monotonic and is a constrained approximation.
-///
-/// # Errors
-/// Invalid data, insufficient measured knots or repeat counts, unsupported
-/// rail coverage, or invalid calibration.
-pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+fn validate_training(
+    o: &Oscillator,
+    opt: &Options,
+    measurements: &[Measurement],
+) -> Result<f64, String> {
     Actuator::validate(o, 1.0)?;
     let limit = (o.actuator_range / o.actuator_step).floor();
     if o.actuator_step <= 0.0
@@ -239,11 +239,31 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         || measurements.iter().any(|m| {
             !m.time_s.is_finite()
                 || !m.fractional_frequency.is_finite()
-                || (m.code as f64).abs() > limit
+                || (code_f64(m.code)).abs() > limit
         })
     {
         return Err("invalid static DAC calibration options or measurements".into());
     }
+    Ok(limit)
+}
+
+struct TrainingCurve {
+    cut: usize,
+    zero: f64,
+    points: Vec<Point>,
+    by_code: BTreeMap<i64, CodeStats>,
+    max_gap: u64,
+    physical: Curve,
+    calibrated: Vec<Point>,
+    calibration: Curve,
+    slope: f64,
+}
+fn training_curve(
+    o: &Oscillator,
+    opt: &Options,
+    measurements: &[Measurement],
+) -> Result<TrainingCurve, String> {
+    let limit = validate_training(o, opt, measurements)?;
     let cut = measurements.partition_point(|m| m.time_s < opt.training_end_s);
     if cut == 0 || cut >= measurements.len() {
         return Err("both training and held-out DAC measurements required".into());
@@ -252,10 +272,10 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let mut previous = None;
     let mut direction = 0;
     for m in &measurements[..cut] {
-        if let Some(p) = previous {
-            if m.code != p {
-                direction = if m.code > p { 1 } else { -1 };
-            }
+        if let Some(p) = previous
+            && m.code != p
+        {
+            direction = if m.code > p { 1 } else { -1 };
         }
         previous = Some(m.code);
         let s = by_code.entry(m.code).or_default();
@@ -311,10 +331,43 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let first = points.first().ok_or("missing first DAC point")?;
     let last = points.last().ok_or("missing last DAC point")?;
     let slope =
-        (last.fractional_frequency - first.fractional_frequency) / (last.code - first.code) as f64;
+        (last.fractional_frequency - first.fractional_frequency) / code_f64(last.code - first.code);
     if !slope.is_finite() || slope <= 0.0 {
         return Err("DAC endpoint slope must be positive".into());
     }
+    Ok(TrainingCurve {
+        cut,
+        zero,
+        points,
+        by_code,
+        max_gap,
+        physical,
+        calibrated,
+        calibration,
+        slope,
+    })
+}
+
+/// Fit training-only static transfer and compare chronological held-out
+/// readings. Physical transfer can be nonmonotonic; inverse calibration
+/// must be strictly monotonic and is a constrained approximation.
+///
+/// # Errors
+/// Invalid data, insufficient measured knots or repeat counts, unsupported
+/// rail coverage, or invalid calibration.
+pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+    let TrainingCurve {
+        cut,
+        zero,
+        points,
+        by_code,
+        max_gap,
+        physical,
+        calibrated,
+        calibration,
+        slope,
+    } = training_curve(o, &opt, measurements)?;
+    let first = points.first().ok_or("missing first DAC point")?;
     let mut codes = Vec::new();
     let mut projection = 0.0;
     let mut max_inl = 0.0_f64;
@@ -322,19 +375,22 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let mut hysteresis = None::<f64>;
     for (i, (p, c)) in points.iter().zip(&calibrated).enumerate() {
         let s = by_code.get(&p.code).ok_or("missing code accumulator")?;
-        let line = first.fractional_frequency + slope * (p.code - first.code) as f64;
+        let line = slope.mul_add(code_f64(p.code - first.code), first.fractional_frequency);
         let inl = (p.fractional_frequency - line) / slope;
         max_inl = max_inl.max(inl.abs());
         let dnl = points.get(i + 1).and_then(|next| {
             (next.code - p.code == 1)
-                .then(|| (next.fractional_frequency - p.fractional_frequency) / slope - 1.0)
+                .then_some((next.fractional_frequency - p.fractional_frequency) / slope - 1.0)
         });
         dnls.extend(dnl);
         let difference = (s.up.n > 0 && s.down.n > 0).then_some(s.up.mean - s.down.mean);
         if let Some(v) = difference {
             hysteresis = Some(hysteresis.unwrap_or(0.0).max(v.abs()));
         }
-        projection += s.all.n as f64 * (c.fractional_frequency - p.fractional_frequency).powi(2);
+        projection = (count_f64(s.all.n)).mul_add(
+            (c.fractional_frequency - p.fractional_frequency).powi(2),
+            projection,
+        );
         codes.push(CodeReport {
             code: p.code,
             samples: s.all.n,
@@ -352,9 +408,12 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let mut calibration_error = Stats::default();
     for m in &measurements[cut..] {
         let value = m.fractional_frequency - zero;
-        let code = m.code as f64;
-        linear_error.add(value - code * o.actuator_step);
-        affine_error.add(value - first.fractional_frequency - slope * (code - first.code as f64));
+        let code = code_f64(m.code);
+        linear_error.add(code.mul_add(-o.actuator_step, value));
+        affine_error.add(slope.mul_add(
+            -(code - code_f64(first.code)),
+            value - first.fractional_frequency,
+        ));
         physical_error.add(value - physical.value(code, o.actuator_step));
         calibration_error.add(value - calibration.value(code, o.actuator_step));
     }
@@ -363,7 +422,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         endpoint_gain:slope/o.actuator_step,max_abs_inl_lsb:max_inl,
         adjacent_dnl_count:dnls.len(),min_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::min),
         max_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::max),max_abs_up_down_difference:hysteresis,
-        training_calibration_projection_rms:(projection/cut as f64).sqrt(),
+        training_calibration_projection_rms:(projection/count_f64(cut)).sqrt(),
         heldout_linear_error:linear_error.summary(),heldout_endpoint_affine_error:affine_error.summary(),heldout_measured_transfer_error:physical_error.summary(),heldout_calibration_error:calibration_error.summary(),
         codes,assumptions:vec![
             "Chronological settled fractional-frequency readings. Remove training code-zero offset only when explicitly selected; this is not an automatic oscillator drift correction.".into(),
@@ -374,8 +433,9 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     Ok(report)
 }
 
-/// Apply the known calibration, optionally also using the measured mean
-/// physical transfer as the simulation estimate. Residual actuator_gain
+/// Apply the known calibration.
+///
+/// Optionally use the measured mean physical transfer as the simulation estimate. Residual `actuator_gain`
 /// remains an independent uncertainty, rather than being fitted twice.
 ///
 /// # Errors

@@ -17,6 +17,8 @@ jobs:
       rust-components: "clippy rustfmt"
       strict-suites: |
         [{"name":"all-features","cargo":["--locked","--workspace","--all-targets","--all-features"],"allow-test-panics":true}]
+      plain-test-suites: |
+        [{"name":"native","cargo":["--workspace","--locked","--all-features"],"doctests":["--workspace","--locked","--all-features"]}]
   merge-gate:
     name: CI merge gate
     if: ${{ !cancelled() }}

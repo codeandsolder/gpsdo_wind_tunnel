@@ -7,8 +7,8 @@ GPS day 2026-332 (November 28, 2026). Original compressed RINEX observation file
 The compact reports were generated at 408c31e. Binary built through configured distributed sccache. Run the following in a shell with the archive path and simulator executable defined, using a fresh experiment output directory:
 
 ```sh
-uv run tools/decode_rinex.py "$archive"/WROC*30S_MO.crx.gz | simulator station-observations <(zcat "$archive"/COD0OPSFIN*ORB.SP3.gz) <(zcat "$archive"/COD0OPSFIN*CLK.CLK.gz) <(zcat "$archive"/COD0OPSRAP*OSB.BIA.gz) "$archive/igs20_2444.atx" wroc-daily.json daily -
-uv run tools/decode_rinex.py "$archive"/WROC*01S_MO.crx.gz | simulator station-observations <(zcat "$archive"/COD0OPSFIN*ORB.SP3.gz) <(zcat "$archive"/COD0OPSFIN*CLK.CLK.gz) <(zcat "$archive"/COD0OPSRAP*OSB.BIA.gz) "$archive/igs20_2444.atx" wroc-station.json highrate -
+tools/decode_rinex.sh "$archive"/WROC*30S_MO.crx.gz | simulator station-observations <(zcat "$archive"/COD0OPSFIN*ORB.SP3.gz) <(zcat "$archive"/COD0OPSFIN*CLK.CLK.gz) <(zcat "$archive"/COD0OPSRAP*OSB.BIA.gz) "$archive/igs20_2444.atx" wroc-daily.json daily -
+tools/decode_rinex.sh "$archive"/WROC*01S_MO.crx.gz | simulator station-observations <(zcat "$archive"/COD0OPSFIN*ORB.SP3.gz) <(zcat "$archive"/COD0OPSFIN*CLK.CLK.gz) <(zcat "$archive"/COD0OPSRAP*OSB.BIA.gz) "$archive/igs20_2444.atx" wroc-station.json highrate -
 ```
 
 All variants use matched observations with both code biases and antenna calibration available, 15-degree elevation and 30 dB-Hz weaker-band masks. The first 6 h train relative residual weights and constant comparison offsets. The remaining 18 h are held out. Reference values are used only at exact published CLK station epochs (300 s); learned weights are independent of these reference values, and the final frozen weights are used to estimate the training offset.

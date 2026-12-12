@@ -3,6 +3,7 @@ use gpsdo_wind_tunnel::{
     noise::{IntegratedOu, normal, random_walk_interval},
     noise_fit::{Component, Options, PhaseNoise, apply, identify, read_phase},
 };
+use std::fmt::Write as _;
 
 fn options() -> Options {
     Options {
@@ -36,15 +37,11 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
             + ou[1]
                 .advance(7e-12, 100.0, 1.0, [z(4, 0), z(4, 1), z(4, 2)])
                 .mean;
-        phase += 3e-11 * z(1, 0) + r.mean + y;
-        samples.push(Some(phase + 5e-11 * z(5, 0)));
+        phase += 3e-11f64.mul_add(z(1, 0), r.mean) + y;
+        samples.push(Some(5e-11f64.mul_add(z(5, 0), phase)));
     }
-    for i in 40_000..40_100 {
-        samples[i] = None;
-    }
-    for i in 160_000..160_100 {
-        samples[i] = None;
-    }
+    samples[40_000..40_100].fill(None);
+    samples[160_000..160_100].fill(None);
     let report = identify(&samples, options())?;
     assert!(
         report.converged,
@@ -97,7 +94,6 @@ fn missing_timestamps_are_not_interpolated_and_noiseless_drift_is_removed() -> R
     opt.min_disjoint_intervals = 2;
     opt.remove_linear_frequency_drift = true;
     let mut csv = String::from("time_s,phase_s,unused\n");
-    use std::fmt::Write as _;
     for t in 0..200 {
         if (40..50).contains(&t) || (140..150).contains(&t) {
             continue;
@@ -107,7 +103,7 @@ fn missing_timestamps_are_not_interpolated_and_noiseless_drift_is_removed() -> R
             csv,
             "{},{:.17e},0",
             x + 123.0,
-            1e-8 * x + 0.5 * 2e-13 * x * x
+            f64::mul_add(0.5 * 2e-13 * x, x, 1e-8 * x)
         )
         .map_err(|e| e.to_string())?;
     }

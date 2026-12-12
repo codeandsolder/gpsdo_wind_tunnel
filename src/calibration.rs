@@ -1,10 +1,13 @@
-//! Geometry-free RINEX observation diagnostics. Within uninterrupted carrier
-//! arcs, code-minus-carrier combinations cancel the receiver/satellite clocks,
+//! Geometry-free RINEX observation diagnostics.
+//!
+//! Within uninterrupted carrier arcs, code-minus-carrier combinations cancel the receiver/satellite clocks,
 //! geometry, neutral atmosphere and first-order ionosphere. Their variograms
 //! characterize the remaining code/phase multipath and tracking noise.
 use crate::ephemeris::Epoch;
+use crate::numeric::{count_f64, floor_bin};
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::BufRead;
@@ -16,7 +19,7 @@ pub struct CalibrationConfig {
     pub period_s: f64,
     pub lags: Vec<usize>,
 }
-pub(crate) fn frequency(signal: &str) -> Option<f64> {
+pub(crate) const fn frequency(signal: &str) -> Option<f64> {
     let b = signal.as_bytes();
     if b.len() != 2 || !b[1].is_ascii_uppercase() {
         return None;
@@ -31,7 +34,7 @@ pub(crate) fn frequency(signal: &str) -> Option<f64> {
 
 /// Multipath combinations in metres. Constants contain carrier ambiguities
 /// and code biases, which cancel in the within-arc differences used below.
-#[must_use]
+#[must_use = "the returned combinations are the geometry-free residual measurements"]
 pub fn multipath_combinations(
     code_m: [f64; 2],
     carrier_m: [f64; 2],
@@ -39,7 +42,7 @@ pub fn multipath_combinations(
 ) -> [f64; 2] {
     let a = frequency_hz.map(ionosphere_scale);
     let iono_free = (carrier_m[0] - carrier_m[1]) * 2.0 / (a[0] - a[1]);
-    std::array::from_fn(|i| code_m[i] - carrier_m[i] + a[i] * iono_free)
+    std::array::from_fn(|i| f64::mul_add(a[i], iono_free, code_m[i] - carrier_m[i]))
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -53,15 +56,15 @@ impl Covariance {
         self.n += 1;
         let delta = std::array::from_fn::<_, 2, _>(|i| x[i] - self.mean[i]);
         for (m, d) in self.mean.iter_mut().zip(delta) {
-            *m += d / self.n as f64;
+            *m += d / count_f64(self.n);
         }
-        self.m2[0] += delta[0] * (x[0] - self.mean[0]);
-        self.m2[1] += delta[1] * (x[1] - self.mean[1]);
-        self.m2[2] += delta[0] * (x[1] - self.mean[1]);
+        self.m2[0] = f64::mul_add(delta[0], x[0] - self.mean[0], self.m2[0]);
+        self.m2[1] = f64::mul_add(delta[1], x[1] - self.mean[1], self.m2[1]);
+        self.m2[2] = f64::mul_add(delta[0], x[1] - self.mean[1], self.m2[2]);
     }
     fn summary(&self) -> CovarianceSummary {
         let covariance = if self.n > 1 {
-            Some(self.m2.map(|x| x / (self.n - 1) as f64))
+            Some(self.m2.map(|x| x / count_f64(self.n - 1)))
         } else {
             None
         };
@@ -146,6 +149,10 @@ struct Analyzer {
     half_cycle: u64,
 }
 impl Analyzer {
+    #[expect(
+        clippy::float_cmp,
+        reason = "identical nominal GPS carrier frequencies make the combination singular"
+    )]
     fn new(cfg: CalibrationConfig) -> Result<Self, String> {
         let frequency = [
             frequency(&cfg.signals[0]).ok_or("unsupported first GPS signal suffix")?,
@@ -189,14 +196,13 @@ impl Analyzer {
     fn epoch(&mut self, epoch: Epoch, power_loss: bool) -> Result<i64, String> {
         let origin = *self.origin.get_or_insert(epoch);
         let sample = epoch.relative(origin) / self.cfg.period_s;
-        if !sample.is_finite()
-            || (sample - sample.round()).abs() > 1e-6
-            || sample < 0.0
-            || sample > i64::MAX as f64
-        {
+        if !sample.is_finite() || (sample - sample.round()).abs() > 1e-6 || sample < 0.0 {
             return Err("observation timestamps are not on the requested GPS grid".into());
         }
-        let index = sample.round() as i64;
+        let index = sample
+            .round()
+            .to_i64()
+            .ok_or("observation timestamp exceeds GPS grid index range")?;
         if self.last_epoch.is_some_and(|last| last >= index) {
             return Err("duplicate or unordered RINEX epochs".into());
         }
@@ -247,15 +253,16 @@ impl Analyzer {
                 continue;
             }
             let old = history[history.len() - lag.lag];
-            if index - old.index != lag.lag as i64 {
+            if usize::try_from(index - old.index).ok() != Some(lag.lag) {
                 continue;
             }
             let delta = std::array::from_fn(|i| (mp[i] - old.mp[i]) / 2.0_f64.sqrt());
             lag.aggregate.add(delta);
             if let Some((a, b)) = cn0.zip(old.cn0) {
                 let min = a[0].min(a[1]).min(b[0]).min(b[1]);
-                let bin = (min / 5.0).floor() as i32 * 5;
-                lag.bins.entry(bin).or_default().add(delta);
+                if let Some(bin) = floor_bin(min, 5) {
+                    lag.bins.entry(bin).or_default().add(delta);
+                }
             }
         }
         history.push_back(Point { index, mp, cn0 });
@@ -271,7 +278,7 @@ impl Analyzer {
             .lags
             .into_iter()
             .map(|l| LagStatistics {
-                lag_s: l.lag as f64 * self.cfg.period_s,
+                lag_s: count_f64(l.lag) * self.cfg.period_s,
                 aggregate: l.aggregate.summary(),
                 by_min_cn0_dbhz: l.bins.into_iter().map(|(k, v)| (k, v.summary())).collect(),
             })
@@ -293,6 +300,7 @@ impl Analyzer {
 }
 
 /// Refit existing calibration diagnostics without reading the raw observations.
+///
 /// With no explicit poles, use a small logarithmic grid spanning the measured
 /// lags and one short-time pole for the effective white residual floor.
 ///
@@ -319,7 +327,7 @@ pub fn refit_lags(
     let n = points.len().min(5) - 1;
     let mut taus = vec![low * 0.01];
     for i in 0..n {
-        taus.push(low * (high / low).powf(i as f64 / (n - 1) as f64));
+        taus.push(low * (high / low).powf(count_f64(i) / count_f64(n - 1)));
     }
     crate::variogram::fit(&points, &taus).map(Some)
 }
@@ -350,17 +358,17 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
         for &(t, v) in &points {
             let a = 1.0 / v;
             let b = -(-t / tau).exp_m1() / v;
-            aa += a * a;
-            ab += a * b;
-            bb += b * b;
+            aa = f64::mul_add(a, a, aa);
+            ab = f64::mul_add(a, b, ab);
+            bb = f64::mul_add(b, b, bb);
             ay += a;
             by += b;
         }
-        let determinant = aa * bb - ab * ab;
+        let determinant = f64::mul_add(ab, -ab, aa * bb);
         let mut candidates = vec![(ay / aa, 0.0), (0.0, by / bb)];
         if determinant > 1e-14 * aa * bb {
-            let x = (ay * bb - by * ab) / determinant;
-            let y = (by * aa - ay * ab) / determinant;
+            let x = f64::mul_add(by, -ab, ay * bb) / determinant;
+            let y = f64::mul_add(ay, -ab, by * aa) / determinant;
             if x >= 0.0 && y >= 0.0 {
                 candidates.push((x, y));
             }
@@ -368,10 +376,10 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
         for (white, ou) in candidates {
             let err = (points
                 .iter()
-                .map(|&(t, v)| ((white + ou * -(-t / tau).exp_m1()) / v - 1.0).powi(2))
+                .map(|&(t, v)| (f64::mul_add(ou, -(-t / tau).exp_m1(), white) / v - 1.0).powi(2))
                 .sum::<f64>()
-                / points.len() as f64)
-                .sqrt();
+                / count_f64(points.len()))
+            .sqrt();
             if err.is_finite() && best.as_ref().is_none_or(|b| err < b.relative_rms_error) {
                 best = Some(VariogramFit {
                     white_variance_m2: white,

@@ -39,7 +39,7 @@ pub struct Ephemeris {
 }
 
 impl Ephemeris {
-    #[must_use]
+    #[must_use = "the validity result determines whether this navigation message is usable"]
     pub fn valid(&self) -> bool {
         let fields = [
             self.toc_s,
@@ -70,46 +70,65 @@ impl Ephemeris {
         fields.iter().all(|v| v.is_finite())
             && (0.0..0.2).contains(&self.eccentricity)
             && (4000.0..6000.0).contains(&self.sqrt_a)
-            && (0.0..604800.0).contains(&self.toe_week_s)
+            && (0.0..604_800.0).contains(&self.toe_week_s)
             && self.fit_half_s > 0.0
             && self.fit_half_s <= 86400.0
     }
 
     /// GPS broadcast ECEF position and physical satellite clock. TGD remains
     /// separate: it is a code-signal convention, not a physical clock offset.
-    #[must_use]
+    #[must_use = "the returned state contains the propagated satellite position and clock"]
     pub fn state(&self, time_s: f64) -> SatelliteState {
         let tk = time_s - self.toe_s;
-        let a = self.sqrt_a.powi(2);
-        let mean = self.mean_anomaly_rad + ((MU_GPS / a.powi(3)).sqrt() + self.delta_n_rad_s) * tk;
-        let e = self.eccentricity;
+        let semi_major_m = self.sqrt_a.powi(2);
+        let mean = ((MU_GPS / semi_major_m.powi(3)).sqrt() + self.delta_n_rad_s)
+            .mul_add(tk, self.mean_anomaly_rad);
+        let eccentricity = self.eccentricity;
         let mut eccentric = mean;
         for _ in 0..8 {
-            eccentric -= (eccentric - e * eccentric.sin() - mean) / (1.0 - e * eccentric.cos());
+            eccentric -= (eccentricity.mul_add(-eccentric.sin(), eccentric) - mean)
+                / eccentricity.mul_add(-eccentric.cos(), 1.0);
         }
-        let anomaly = ((1.0 - e * e).sqrt() * eccentric.sin()).atan2(eccentric.cos() - e);
+        let anomaly = (eccentricity.mul_add(-eccentricity, 1.0).sqrt() * eccentric.sin())
+            .atan2(eccentric.cos() - eccentricity);
         let phi = anomaly + self.argument_perigee_rad;
         let (s2, c2) = (2.0 * phi).sin_cos();
-        let u = phi + self.cus_rad * s2 + self.cuc_rad * c2;
-        let r = a * (1.0 - e * eccentric.cos()) + self.crs_m * s2 + self.crc_m * c2;
-        let i = self.inclination_rad
-            + self.inclination_rate_rad_s * tk
-            + self.cis_rad * s2
-            + self.cic_rad * c2;
-        let omega = self.omega0_rad + (self.omega_dot_rad_s - EARTH_RATE) * tk
-            - EARTH_RATE * self.toe_week_s;
-        let (su, cu) = u.sin_cos();
-        let (si, ci) = i.sin_cos();
+        let argument_latitude = self.cuc_rad.mul_add(c2, self.cus_rad.mul_add(s2, phi));
+        let radius_m = self.crc_m.mul_add(
+            c2,
+            self.crs_m.mul_add(
+                s2,
+                semi_major_m * eccentricity.mul_add(-eccentric.cos(), 1.0),
+            ),
+        );
+        let inclination = self.cic_rad.mul_add(
+            c2,
+            self.cis_rad.mul_add(
+                s2,
+                self.inclination_rate_rad_s
+                    .mul_add(tk, self.inclination_rad),
+            ),
+        );
+        let omega = EARTH_RATE.mul_add(
+            -self.toe_week_s,
+            (self.omega_dot_rad_s - EARTH_RATE).mul_add(tk, self.omega0_rad),
+        );
+        let (su, cu) = argument_latitude.sin_cos();
+        let (si, ci) = inclination.sin_cos();
         let (so, co) = omega.sin_cos();
-        let x = r * cu;
-        let y = r * su;
+        let x = radius_m * cu;
+        let y = radius_m * su;
         let dc = time_s - self.toc_s;
         SatelliteState {
-            position_m: [x * co - y * ci * so, x * so + y * ci * co, y * si],
-            clock_s: self.af0_s
-                + self.af1 * dc
-                + self.af2_per_s * dc * dc
-                + RELATIVITY * e * self.sqrt_a * eccentric.sin(),
+            position_m: [
+                (y * ci).mul_add(-so, x * co),
+                (y * ci).mul_add(co, x * so),
+                y * si,
+            ],
+            clock_s: (RELATIVITY * eccentricity * self.sqrt_a).mul_add(
+                eccentric.sin(),
+                (self.af2_per_s * dc).mul_add(dc, self.af1.mul_add(dc, self.af0_s)),
+            ),
             group_delay_s: self.tgd_s,
         }
     }
@@ -117,7 +136,7 @@ impl Ephemeris {
 
 /// Closest valid TOE among healthy messages already available at the cutoff.
 /// The fit interval is enforced on the evaluated transmit time.
-#[must_use]
+#[must_use = "the selected message establishes causal navigation availability"]
 pub fn select(messages: &[Ephemeris], time_s: f64, received_by_s: f64) -> Option<&Ephemeris> {
     messages
         .iter()
@@ -189,7 +208,7 @@ pub(crate) fn parse(
         let toe = origin.week_seconds(week, toe_week);
         let mut tx = origin.week_seconds(week, f(6, 0)?);
         // Message transmission and TOE may lie on opposite sides of week rollover.
-        tx += ((toe - tx) / 604800.0).round() * 604800.0;
+        tx = ((toe - tx) / 604_800.0).round().mul_add(604_800.0, tx);
         let fit = rows[6]
             .get(23..42)
             .map(str::trim)

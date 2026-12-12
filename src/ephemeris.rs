@@ -1,5 +1,6 @@
 //! Recorded ECEF orbit and clock products, with independent sample rates.
 //! All internal times are relative GPS seconds; UTC is not silently accepted.
+use crate::numeric::count_f64;
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -92,7 +93,7 @@ impl ProductTrack {
     }
 
     /// Interpolate orbit and independent clock, without bridging a flagged gap.
-    #[must_use]
+    #[must_use = "the returned satellite state is available only within coverage"]
     pub fn state(&self, time_s: f64) -> Option<SatelliteState> {
         let (position_m, velocity_mps) =
             interpolate_orbit(&self.orbit, time_s, self.max_orbit_gap_s)?;
@@ -118,7 +119,7 @@ impl ProductTrack {
 }
 
 impl Track {
-    #[must_use]
+    #[must_use = "the parsed PRN identifies the GPS satellite"]
     pub fn gps_prn(&self) -> Option<u32> {
         let name = self.name.as_bytes();
         if name.len() != 3 || name[0] != b'G' || !name[1..].iter().all(u8::is_ascii_digit) {
@@ -127,7 +128,7 @@ impl Track {
         let prn = u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0');
         (prn > 0).then_some(prn)
     }
-    #[must_use]
+    #[must_use = "the state may be unavailable at this reception epoch"]
     pub fn model_state(&self, time_s: f64, received_by_s: f64) -> Option<SatelliteState> {
         match &self.model {
             ModelTrack::Truth => self.truth.state(time_s),
@@ -170,7 +171,7 @@ impl RecordedSky {
 
     /// Union coverage across satellites; missing satellites at an epoch are
     /// handled by receiver availability rather than truncating the entire day.
-    #[must_use]
+    #[must_use = "the returned interval bounds valid product interpolation"]
     pub fn coverage(&self) -> Option<(f64, f64)> {
         self.tracks
             .iter()
@@ -196,6 +197,10 @@ pub struct SatelliteState {
     pub group_delay_s: f64,
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "an exact product epoch permits a one-sided interpolation stencil across a gap"
+)]
 fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint]> {
     if points.len() < 2 || !t.is_finite() {
         return None;
@@ -207,18 +212,15 @@ fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint
     let continuous =
         |i: usize| !points[i].break_before && points[i].time_s - points[i - 1].time_s <= max_gap_s;
     let exact = points.get(upper).is_some_and(|p| p.time_s == t);
-    let mut lo;
-    let mut hi;
-    if exact {
-        lo = upper;
-        hi = upper + 1;
+    let mut lo = if exact {
+        upper
     } else {
         if upper == 0 || upper >= points.len() || !continuous(upper) {
             return None;
         }
-        lo = upper - 1;
-        hi = upper + 1;
-    }
+        upper - 1
+    };
+    let mut hi = upper + 1;
     while hi - lo < 9 {
         let left = lo > 0 && continuous(lo);
         let right = hi < points.len() && continuous(hi);
@@ -235,7 +237,7 @@ fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint
 
 /// Local polynomial position and analytic derivative in ECEF. The derivative
 /// is evaluated with the same basis, including at exact sample timestamps.
-#[must_use]
+#[must_use = "the returned orbit state may be unavailable across a gap"]
 pub fn interpolate_orbit(
     points: &[OrbitPoint],
     time_s: f64,
@@ -244,7 +246,7 @@ pub fn interpolate_orbit(
     let points = stencil(points, time_s, max_gap_s)?;
     // Newton divided differences in normalized time, followed by simultaneous
     // Horner evaluation of polynomial and derivative. O(n²), no allocation.
-    let scale = (points.last()?.time_s - points.first()?.time_s) / (points.len() - 1) as f64;
+    let scale = (points.last()?.time_s - points.first()?.time_s) / count_f64(points.len() - 1);
     let mut nodes = [0.0; 9];
     let mut coefficients = [[0.0; 3]; 9];
     let n = points.len();
@@ -265,15 +267,19 @@ pub fn interpolate_orbit(
     let mut derivative = [0.0; 3];
     for i in (0..n - 1).rev() {
         for axis in 0..3 {
-            derivative[axis] = derivative[axis] * (-nodes[i]) + value[axis];
-            value[axis] = value[axis] * (-nodes[i]) + coefficients[i][axis];
+            derivative[axis] = f64::mul_add(derivative[axis], -nodes[i], value[axis]);
+            value[axis] = f64::mul_add(value[axis], -nodes[i], coefficients[i][axis]);
         }
     }
     Some((value, derivative.map(|x| x / scale)))
 }
 
 /// Independent linear clock interpolation with an explicit discontinuity gate.
-#[must_use]
+#[must_use = "the returned clock correction may be unavailable across a gap"]
+#[expect(
+    clippy::float_cmp,
+    reason = "the exact clock sample must be returned without interpolation"
+)]
 pub fn interpolate_clock(points: &[ClockPoint], time_s: f64, max_gap_s: f64) -> Option<f64> {
     let upper = points.partition_point(|p| p.time_s < time_s);
     let b = points.get(upper)?;
@@ -288,7 +294,7 @@ pub fn interpolate_clock(points: &[ClockPoint], time_s: f64, max_gap_s: f64) -> 
         return None;
     }
     let w = (time_s - a.time_s) / (b.time_s - a.time_s);
-    Some(a.clock_s + w * (b.clock_s - a.clock_s))
+    Some(w.mul_add(b.clock_s - a.clock_s, a.clock_s))
 }
 
 /// Evaluate at iterated transmit time, then rotate into receive-time ECEF.
@@ -310,17 +316,17 @@ pub fn receive(
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Epoch {
-    day: i64,
+    day: i32,
     second: f64,
 }
 impl Epoch {
     pub(crate) fn relative(self, origin: Self) -> f64 {
-        (self.day - origin.day) as f64 * 86400.0 + self.second - origin.second
+        f64::from(self.day - origin.day).mul_add(86400.0, self.second) - origin.second
     }
-    pub(crate) fn year_day(year: i64, day: i64, second: f64) -> Result<Self, String> {
+    pub(crate) fn year_day(year: i32, day: i32, second: f64) -> Result<Self, String> {
         let jan = parse_epoch(&format!("{year} 1 1 0 0 0"))?;
         let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        if !(1..=365 + i64::from(leap)).contains(&day) || !(0.0..86400.0).contains(&second) {
+        if !(1..=365 + i32::from(leap)).contains(&day) || !(0.0..86400.0).contains(&second) {
             return Err("invalid year/day GPS epoch".into());
         }
         Ok(Self {
@@ -330,12 +336,14 @@ impl Epoch {
     }
     /// Days since J2000 noon in GPS time (solar orientation approximation).
     pub(crate) fn j2000_days(self, offset_s: f64) -> f64 {
-        // Gregorian day index of 2000-01-01 is 730119.
-        (self.day - 730119) as f64 + (self.second + offset_s) / 86400.0 - 0.5
+        // Gregorian day index of 2000-01-01 is 730_119.
+        f64::from(self.day - 730_119) + (self.second + offset_s) / 86400.0 - 0.5
     }
     pub(crate) fn week_seconds(self, week: f64, sow: f64) -> f64 {
-        // Gregorian day index of GPS epoch 1980-01-06 is 722819.
-        (week * 7.0 - (self.day - 722819) as f64) * 86400.0 + sow - self.second
+        // Gregorian day index of GPS epoch 1980-01-06 is 722_819.
+        week.mul_add(7.0, -f64::from(self.day - 722_819))
+            .mul_add(86400.0, sow)
+            - self.second
     }
 }
 
@@ -346,11 +354,11 @@ pub(crate) fn parse_epoch(fields: &str) -> Result<Epoch, String> {
     }
     let integer = |i: usize| {
         fields[i]
-            .parse::<i64>()
+            .parse::<i32>()
             .map_err(|_| "invalid GPS calendar".to_string())
     };
     let year = integer(0)?;
-    let month = integer(1)?;
+    let month = usize::try_from(integer(1)?).map_err(|_| "invalid GPS calendar month")?;
     let day = integer(2)?;
     let hour = integer(3)?;
     let minute = integer(4)?;
@@ -375,7 +383,7 @@ pub(crate) fn parse_epoch(fields: &str) -> Result<Epoch, String> {
     if !(1900..=2200).contains(&year)
         || !(1..=12).contains(&month)
         || day < 1
-        || day > months[(month - 1) as usize]
+        || day > months[month - 1]
         || !(0..24).contains(&hour)
         || !(0..60).contains(&minute)
         || !(0.0..60.0).contains(&second)
@@ -383,14 +391,11 @@ pub(crate) fn parse_epoch(fields: &str) -> Result<Epoch, String> {
         return Err("unsupported GPS calendar epoch".into());
     }
     let y = year - 1;
-    let days = 365 * y + y / 4 - y / 100
-        + y / 400
-        + months[..(month - 1) as usize].iter().sum::<i64>()
-        + day
-        - 1;
+    let days =
+        365 * y + y / 4 - y / 100 + y / 400 + months[..month - 1].iter().sum::<i32>() + day - 1;
     Ok(Epoch {
         day: days,
-        second: (hour * 3600 + minute * 60) as f64 + second,
+        second: f64::from(hour * 3600 + minute * 60) + second,
     })
 }
 
@@ -400,6 +405,19 @@ struct Product {
     frame: String,
     series: BTreeMap<String, ProductTrack>,
 }
+fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
+    let x = line
+        .get(start..end)
+        .ok_or("truncated SP3 numeric field")?
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "invalid SP3 numeric field")?;
+    if !x.is_finite() {
+        return Err("nonfinite SP3 field".into());
+    }
+    Ok(x)
+}
+
 fn parse_sp3(content: &str) -> Result<Product, String> {
     let mut lines = content.lines();
     let first = lines.next().ok_or("empty SP3 file")?;
@@ -445,24 +463,12 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 .get(1..4)
                 .ok_or("truncated satellite record")?
                 .to_owned();
-            let field = |start: usize, end: usize| -> Result<f64, String> {
-                let x = line
-                    .get(start..end)
-                    .ok_or("truncated SP3 numeric field")?
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| "invalid SP3 numeric field")?;
-                if !x.is_finite() {
-                    return Err("nonfinite SP3 field".into());
-                }
-                Ok(x)
-            };
             let pos = [
-                field(4, 18)? * 1000.0,
-                field(18, 32)? * 1000.0,
-                field(32, 46)? * 1000.0,
+                sp3_field(line, 4, 18)? * 1000.0,
+                sp3_field(line, 18, 32)? * 1000.0,
+                sp3_field(line, 32, 46)? * 1000.0,
             ];
-            let clock = field(46, 60)?;
+            let clock = sp3_field(line, 46, 60)?;
             let flags = line.as_bytes();
             let time_s = epoch.ok_or("SP3 record before epoch")?;
             let track = series.entry(name.clone()).or_insert_with(|| ProductTrack {
@@ -481,7 +487,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
             } else {
                 orbit_break.insert(name.clone());
             }
-            if clock.abs() < 999999.0 {
+            if clock.abs() < 999_999.0 {
                 track.clock.push(ClockPoint {
                     time_s,
                     clock_s: clock * 1e-6,
@@ -579,10 +585,12 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub struct PreciseInput<'a> {
     pub sp3: &'a str,
     pub clock: Option<&'a str>,
 }
+#[derive(Clone, Copy)]
 pub enum ModelInput<'a> {
     Truth,
     Precise(PreciseInput<'a>),

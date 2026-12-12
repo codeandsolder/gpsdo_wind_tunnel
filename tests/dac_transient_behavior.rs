@@ -23,29 +23,43 @@ fn identify_settling_and_signed_rectified_switching_from_heldout_phase_steps() -
     let mut phase = 0.0;
     let mut previous = 0;
     let mut tail = 0.0;
-    let codes = [0, 3, -2, 7, -5, 0, 1, -1, 4, 0];
-    for i in 0..3001 {
+    let codes = [0_i32, 3, -2, 7, -5, 0, 1, -1, 4, 0];
+    for i in 0_u16..3001 {
         let t = f64::from(i) * dt;
-        let code = codes[((i / 13 + i / 79) % 10) as usize];
+        let code = codes[usize::from((i / 13 + i / 79) % 10)];
         samples.push(Measurement {
             time_s: t,
-            code,
+            code: i64::from(code),
             phase_s: phase,
         });
-        let change = (code - previous) as f64;
-        let target = code as f64 * 1e-9;
+        let change = f64::from(code - previous);
+        let target = f64::from(code) * 1e-9;
         let e = (-dt / tau).exp();
         let decay = (-dt / pole_tau).exp();
-        tail += pole_signed * change + pole_absolute * change.abs();
+        tail += f64::mul_add(pole_absolute, change.abs(), pole_signed * change);
         // Closed-form integral of a step and the exponential tail.
-        phase += target * dt
-            + (x - target) * tau * (1.0 - e)
-            + tail * (1.0 - decay)
-            + signed * change
-            + absolute * change.abs()
-            + baseline * dt
-            + drift * dt * (t + dt * 0.5);
-        x = target + (x - target) * e;
+        phase += f64::mul_add(
+            drift * dt,
+            f64::mul_add(dt, 0.5, t),
+            f64::mul_add(
+                baseline,
+                dt,
+                f64::mul_add(
+                    absolute,
+                    change.abs(),
+                    f64::mul_add(
+                        signed,
+                        change,
+                        f64::mul_add(
+                            tail,
+                            1.0 - decay,
+                            ((x - target) * tau).mul_add(1.0 - e, target * dt),
+                        ),
+                    ),
+                ),
+            ),
+        );
+        x = (x - target).mul_add(e, target);
         tail *= decay;
         previous = code;
     }
@@ -83,7 +97,7 @@ fn identify_settling_and_signed_rectified_switching_from_heldout_phase_steps() -
     // impulse response, and must not yield arbitrary coefficients.
     let mut bad = samples;
     for (i, m) in bad.iter_mut().enumerate() {
-        m.code = (i / 300) as i64;
+        m.code = i64::try_from(i / 300).map_err(|e| e.to_string())?;
     }
     assert!(fit(&cfg.oscillator, options, &bad).is_err());
     Ok(())

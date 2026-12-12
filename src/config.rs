@@ -1,4 +1,5 @@
 //! SI units except where a field explicitly specifies a different unit.
+use crate::numeric::count_f64;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,7 +147,7 @@ pub enum ObservationMode {
 }
 
 /// Independent signal tracking parameters for one RF frequency. Shared RF
-/// delay and noise figure remain in Receiver::stages.
+/// delay and noise figure remain in `Receiver::stages`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Signal {
@@ -294,7 +295,7 @@ pub struct Oscillator {
     pub actuator_noise: f64,
 }
 impl Oscillator {
-    #[must_use]
+    #[must_use = "the returned amplitude sets the noise power of this pole"]
     pub fn flicker_amplitude(&self, index: usize) -> f64 {
         self.flicker_fm_per_pole
             * self
@@ -428,119 +429,67 @@ pub struct Outage {
     pub end_s: f64,
 }
 
+fn finite(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+        serde_json::Value::Array(a) => a.iter().all(finite),
+        serde_json::Value::Object(o) => o.values().all(finite),
+        _ => true,
+    }
+}
+
 impl Scenario {
     /// Validate numerical invariants and bound allocations before simulation.
+    ///
+    /// # Errors
+    /// Invalid, nonfinite or mutually inconsistent scenario parameters or workload dimensions.
     pub fn validate(&self) -> Result<(), String> {
-        let v = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        fn finite(v: &serde_json::Value) -> bool {
-            match v {
-                serde_json::Value::Null => false,
-                serde_json::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
-                serde_json::Value::Array(a) => a.iter().all(finite),
-                serde_json::Value::Object(o) => o.values().all(finite),
-                _ => true,
-            }
-        }
-        if !finite(&v) {
+        let serialized = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if !finite(&serialized) {
             return Err("nonfinite configuration value".into());
         }
-        let s = &self.sky;
-        s.recorded.validate()?;
+        let sky = &self.sky;
+        sky.recorded.validate()?;
         crate::coupling::validate(&self.couplings)?;
-        let r = &self.rx;
-        if let crate::replay::ReferenceSource::Replay { trace } = &r.source {
+        let receiver = &self.rx;
+        if let crate::replay::ReferenceSource::Replay { trace } = &receiver.source {
             trace.validate(self.step_s * f64::from(self.receiver_period_steps))?;
             if trace.start_s > self.duration_s
-                || trace.start_s + trace.period_s * ((trace.samples.len() - 1) as f64)
-                    < self.step_s * f64::from(self.receiver_period_steps)
+                || f64::mul_add(
+                    trace.period_s,
+                    count_f64(trace.samples.len() - 1),
+                    trace.start_s,
+                ) < self.step_s * f64::from(self.receiver_period_steps)
             {
                 return Err("empirical replay does not overlap receiver epochs".into());
             }
         }
 
-        let o = &self.oscillator;
-        let t = &self.thermal;
-        let c = &self.controller;
-        let positive = [
-            self.step_s,
-            self.duration_s,
-            s.orbit_radius_m,
-            s.ephemeris_correlation_s,
-            s.satellite_clock_correlation_s,
-            s.common_clock_correlation_s,
-            s.atmosphere_correlation_s,
-            s.ionosphere_shell_height_m,
-            r.acquisition_search_hz,
-            r.tracking_residual_limit_hz,
-            r.tracking_slew_limit_hz_per_s,
-            r.hatch_window_s,
-            o.nominal_hz,
-            o.supply_correlation_s,
-            o.actuator_range,
-            o.actuator_tau_s,
-            t.ambient_noise_correlation_s,
-            t.ambient_period_s,
-            t.oven_tau_s,
-            t.crystal_tau_s,
-            t.heater_k_per_w,
-            c.natural_period_s,
-            c.damping,
-            c.kalman_measurement_floor_s,
-            c.kalman_initial_frequency_sigma,
-            c.kalman_initial_phase_sigma_s,
-        ];
-        let nonnegative = [
-            self.warmup_s,
-            s.ephemeris_sigma_m,
-            s.satellite_clock_sigma_s,
-            s.common_clock_sigma_s,
-            s.ionosphere_sigma_m,
-            s.troposphere_sigma_m,
-            r.acquisition_s,
-            r.nav_decode_latency_s,
-            r.timestamp_resolution_s,
-            r.timestamp_jitter_s,
-            r.interference_loss_db,
-            o.white_fm_1s,
-            o.rw_fm,
-            o.flicker_fm_per_pole,
-            o.supply_noise_v,
-            o.actuator_step,
-            o.actuator_gain,
-            o.actuator_noise,
-            t.ambient_daily_amplitude_k,
-            t.ambient_noise_k,
-            t.heater_step_w,
-            t.sensor_noise_k,
-            t.sensor_resolution_k,
-            t.kp_w_per_k,
-            t.ki_w_per_k_s,
-            c.kalman_frequency_rw,
-            c.kalman_phase_white_fm,
-        ];
+        self.validate_scalar_domains()?;
+        let oscillator = &self.oscillator;
+        let thermal = &self.thermal;
         let epochs = self.duration_s / self.step_s;
-        if positive.iter().any(|&x| x <= 0.0)
-            || nonnegative.iter().any(|&x| x < 0.0)
-            || epochs > 10_000_000.0
+        if epochs > 10_000_000.0
             || epochs < 3.0
             || (epochs - epochs.round()).abs() > 1e-7
-            || self.warmup_s >= self.duration_s - 2.0 * self.step_s
+            || self.warmup_s >= 2.0f64.mul_add(-self.step_s, self.duration_s)
             || self.receiver_period_steps == 0
             || f64::from(self.receiver_period_steps) > epochs
-            || s.planes == 0
-            || s.satellites_per_plane == 0
-            || s.planes.saturating_mul(s.satellites_per_plane) > 256
-            || !(0.0..0.2).contains(&s.eccentricity)
-            || s.orbit_radius_m * (1.0 - s.eccentricity) <= 6.5e6
+            || sky.planes == 0
+            || sky.satellites_per_plane == 0
+            || sky.planes.saturating_mul(sky.satellites_per_plane) > 256
+            || !(0.0..0.2).contains(&sky.eccentricity)
+            || sky.orbit_radius_m * (1.0 - sky.eccentricity) <= 6.5e6
             || self.site.latitude_deg.abs() > 90.0
             || !(0.0..90.0).contains(&self.site.elevation_mask_deg)
-            || r.min_satellites == 0
-            || r.acquisition_cn0_dbhz < r.tracking_cn0_dbhz
-            || r.latency_epochs > 10000
-            || r.stages.len() > 128
-            || r.signals.is_empty()
-            || r.signals.len() > crate::signal::MAX_SIGNALS
-            || r.signals.iter().any(|b| {
+            || receiver.min_satellites == 0
+            || receiver.acquisition_cn0_dbhz < receiver.tracking_cn0_dbhz
+            || receiver.latency_epochs > 10000
+            || receiver.stages.len() > 128
+            || receiver.signals.is_empty()
+            || receiver.signals.len() > crate::signal::MAX_SIGNALS
+            || receiver.signals.iter().any(|b| {
                 !(1e8..=1e10).contains(&b.carrier_hz)
                     || b.code_rms_bandwidth_hz <= 0.0
                     || b.dll_bandwidth_hz <= 0.0
@@ -551,22 +500,26 @@ impl Scenario {
                     || b.cn0_offset_db.abs() > 100.0
                     || b.cycle_slip_rate_per_s < 0.0
             })
-            || r.signals.iter().enumerate().any(|(i, b)| {
-                r.signals[..i]
+            || receiver.signals.iter().enumerate().any(|(i, b)| {
+                receiver.signals[..i]
                     .iter()
                     .any(|a| (a.carrier_hz / b.carrier_hz - 1.0).abs() < 1e-4)
             })
-            || crate::signal::weights(&r.signals, crate::signal::full_mask(r.signals.len()))
-                .is_none()
-            || t.heater_max_w < t.heater_min_w
-            || (!o.flicker_relative_amplitudes.is_empty()
-                && o.flicker_relative_amplitudes.len() != o.flicker_tau_s.len())
-            || o.flicker_relative_amplitudes
+            || crate::signal::weights(
+                &receiver.signals,
+                crate::signal::full_mask(receiver.signals.len()),
+            )
+            .is_none()
+            || thermal.heater_max_w < thermal.heater_min_w
+            || (!oscillator.flicker_relative_amplitudes.is_empty()
+                && oscillator.flicker_relative_amplitudes.len() != oscillator.flicker_tau_s.len())
+            || oscillator
+                .flicker_relative_amplitudes
                 .iter()
-                .any(|&a| a < 0.0 || !(a * o.flicker_fm_per_pole).is_finite())
-            || o.flicker_tau_s.len() > 128
-            || o.flicker_tau_s.iter().any(|&x| x <= 0.0)
-            || r.stages.iter().any(|x| {
+                .any(|&a| a < 0.0 || !(a * oscillator.flicker_fm_per_pole).is_finite())
+            || oscillator.flicker_tau_s.len() > 128
+            || oscillator.flicker_tau_s.iter().any(|&x| x <= 0.0)
+            || receiver.stages.iter().any(|x| {
                 x.noise_figure_db < 0.0
                     || x.implementation_loss_db < 0.0
                     || x.delay_noise_s < 0.0
@@ -581,11 +534,79 @@ impl Scenario {
         {
             return Err("configuration outside supported numerical domain".into());
         }
-        crate::actuator::Actuator::validate(o, self.duration_s)?;
-        for signal in &r.signals {
+        crate::actuator::Actuator::validate(oscillator, self.duration_s)?;
+        for signal in &receiver.signals {
             signal.elevation_gain.validate()?;
         }
-        s.multipath.resolve(&r.signals)?;
+        sky.multipath.resolve(&receiver.signals)?;
+        Ok(())
+    }
+    fn validate_scalar_domains(&self) -> Result<(), String> {
+        let sky = &self.sky;
+        let receiver = &self.rx;
+        let oscillator = &self.oscillator;
+        let thermal = &self.thermal;
+        let controller = &self.controller;
+        let positive = [
+            self.step_s,
+            self.duration_s,
+            sky.orbit_radius_m,
+            sky.ephemeris_correlation_s,
+            sky.satellite_clock_correlation_s,
+            sky.common_clock_correlation_s,
+            sky.atmosphere_correlation_s,
+            sky.ionosphere_shell_height_m,
+            receiver.acquisition_search_hz,
+            receiver.tracking_residual_limit_hz,
+            receiver.tracking_slew_limit_hz_per_s,
+            receiver.hatch_window_s,
+            oscillator.nominal_hz,
+            oscillator.supply_correlation_s,
+            oscillator.actuator_range,
+            oscillator.actuator_tau_s,
+            thermal.ambient_noise_correlation_s,
+            thermal.ambient_period_s,
+            thermal.oven_tau_s,
+            thermal.crystal_tau_s,
+            thermal.heater_k_per_w,
+            controller.natural_period_s,
+            controller.damping,
+            controller.kalman_measurement_floor_s,
+            controller.kalman_initial_frequency_sigma,
+            controller.kalman_initial_phase_sigma_s,
+        ];
+        let nonnegative = [
+            self.warmup_s,
+            sky.ephemeris_sigma_m,
+            sky.satellite_clock_sigma_s,
+            sky.common_clock_sigma_s,
+            sky.ionosphere_sigma_m,
+            sky.troposphere_sigma_m,
+            receiver.acquisition_s,
+            receiver.nav_decode_latency_s,
+            receiver.timestamp_resolution_s,
+            receiver.timestamp_jitter_s,
+            receiver.interference_loss_db,
+            oscillator.white_fm_1s,
+            oscillator.rw_fm,
+            oscillator.flicker_fm_per_pole,
+            oscillator.supply_noise_v,
+            oscillator.actuator_step,
+            oscillator.actuator_gain,
+            oscillator.actuator_noise,
+            thermal.ambient_daily_amplitude_k,
+            thermal.ambient_noise_k,
+            thermal.heater_step_w,
+            thermal.sensor_noise_k,
+            thermal.sensor_resolution_k,
+            thermal.kp_w_per_k,
+            thermal.ki_w_per_k_s,
+            controller.kalman_frequency_rw,
+            controller.kalman_phase_white_fm,
+        ];
+        if positive.iter().any(|&x| x <= 0.0) || nonnegative.iter().any(|&x| x < 0.0) {
+            return Err("configuration outside supported scalar numerical domain".into());
+        }
         Ok(())
     }
 }

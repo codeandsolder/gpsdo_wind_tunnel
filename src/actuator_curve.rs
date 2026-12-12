@@ -1,5 +1,7 @@
 //! Static tuning transfer tables. Measured physical transfer and known
 //! calibration are distinct: only the latter participates in code selection.
+use crate::numeric::code_f64;
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -24,10 +26,14 @@ impl Curve {
         let Self::Table { points } = self else {
             return Ok(());
         };
+        let limit = limit
+            .to_i64()
+            .filter(|n| (1..=(1_i64 << 52)).contains(n))
+            .ok_or("DAC rail exceeds exact coordinate range")?;
         if step <= 0.0
             || !(2..=1_000_000).contains(&points.len())
-            || points.first().is_none_or(|p| p.code as f64 != -limit)
-            || points.last().is_none_or(|p| p.code as f64 != limit)
+            || points.first().is_none_or(|p| p.code != -limit)
+            || points.last().is_none_or(|p| p.code != limit)
             || points.iter().any(|p| !p.fractional_frequency.is_finite())
             || points.windows(2).any(|p| {
                 p[0].code >= p[1].code
@@ -41,11 +47,15 @@ impl Curve {
 
     /// Interpolate between measured integer-code knots. Sparse tables do
     /// not claim to resolve DNL between measured knots.
+    #[expect(
+        clippy::float_cmp,
+        reason = "the exact measured knot must be returned without interpolation rounding"
+    )]
     pub(crate) fn value(&self, code: f64, step: f64) -> f64 {
         match self {
             Self::Linear => code * step,
             Self::Table { points } => {
-                let i = points.partition_point(|p| (p.code as f64) < code);
+                let i = points.partition_point(|p| (code_f64(p.code)) < code);
                 if i == 0 {
                     return points[0].fractional_frequency;
                 }
@@ -53,11 +63,14 @@ impl Curve {
                 let Some(b) = points.get(i) else {
                     return a.fractional_frequency;
                 };
-                if code == b.code as f64 {
+                if code == code_f64(b.code) {
                     return b.fractional_frequency;
                 }
-                let f = (code - a.code as f64) / (b.code - a.code) as f64;
-                a.fractional_frequency + f * (b.fractional_frequency - a.fractional_frequency)
+                let f = (code - code_f64(a.code)) / code_f64(b.code - a.code);
+                f.mul_add(
+                    b.fractional_frequency - a.fractional_frequency,
+                    a.fractional_frequency,
+                )
             }
         }
     }
@@ -77,7 +90,8 @@ impl Curve {
                 let a = points[i - 1];
                 let f = (target - a.fractional_frequency)
                     / (b.fractional_frequency - a.fractional_frequency);
-                (a.code as f64 + f * (b.code - a.code) as f64).clamp(-limit, limit)
+                f.mul_add(code_f64(b.code - a.code), code_f64(a.code))
+                    .clamp(-limit, limit)
             }
         }
     }
@@ -152,15 +166,17 @@ pub(crate) struct Transient {
     remaining_s: f64,
 }
 impl Transient {
-    pub(crate) fn new(pole: SwitchingPole) -> Self {
+    pub(crate) const fn new(pole: SwitchingPole) -> Self {
         Self {
             pole,
             remaining_s: 0.0,
         }
     }
     pub(crate) fn transition(&mut self, change: f64) {
-        self.remaining_s += self.pole.signed_area_s_per_lsb * change
-            + self.pole.absolute_area_s_per_lsb * change.abs();
+        self.remaining_s += self
+            .pole
+            .absolute_area_s_per_lsb
+            .mul_add(change.abs(), self.pole.signed_area_s_per_lsb * change);
     }
     pub(crate) fn integrate(&mut self, dt: f64) -> f64 {
         let phase = self.remaining_s * -(-dt / self.pole.tau_s).exp_m1();

@@ -1,11 +1,14 @@
 //! Isolated, sampled phase-modulation characterization of the tuning path.
+//!
 //! The comparison is an ideal continuous actuator with the same analog gain
 //! and pole. Neither GNSS nor intrinsic oscillator noise enters this test.
+use crate::numeric::count_f64;
 use crate::{
     actuator::{Actuator, Modulation},
     config::Scenario,
     spectrum::{Signal, WelchConfig, welch},
 };
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
@@ -20,6 +23,10 @@ pub struct Options {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "spectral columns explicitly encode their physical units"
+)]
 pub struct SpectralPoint {
     pub frequency_hz: f64,
     pub phase_psd_rad2_per_hz: f64,
@@ -64,20 +71,25 @@ pub struct ResultData {
 
 fn grid_index(time: f64, step: f64) -> Option<usize> {
     let n = time / step;
-    ((0.0..=2_000_000.0).contains(&n) && (n - n.round()).abs() < 1e-7).then(|| n.round() as usize)
+    ((0.0..=2_000_000.0).contains(&n) && (n - n.round()).abs() < 1e-7)
+        .then(|| n.round().to_usize())
+        .flatten()
 }
 
 fn db(power: f64) -> Option<f64> {
     (power.is_finite() && power > 0.0).then(|| 10.0 * power.log10())
 }
 
-/// Characterize a constant requested tuning command at a separately chosen
-/// observation cadence. The analog state is still integrated at exact DAC
-/// events, even when the observation grid is not aligned with them.
-///
-/// # Errors
-/// Invalid experiment dimensions, command, actuator parameters or spectrum.
-pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> {
+struct ProbeTrace {
+    phase_samples: Vec<f64>,
+    freq_samples: Vec<f64>,
+    phase: f64,
+    activity: f64,
+    switching: f64,
+    max_analog: f64,
+}
+
+fn sample_probe(cfg: &Scenario, opt: Options) -> Result<ProbeTrace, String> {
     let o = &cfg.oscillator;
     if !opt.sample_period_s.is_finite()
         || opt.sample_period_s <= 0.0
@@ -122,12 +134,12 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
     let mut max_analog = 0.0_f64;
     let dt = opt.sample_period_s;
     for i in 0..count {
-        let start = i as f64 * dt;
+        let start = count_f64(i) * dt;
         let a = actual.advance(opt.command, start, dt);
         let b = ideal.advance(opt.command, start, dt);
         let error = a.mean - b.mean;
         if i >= warmup {
-            phase += error * dt;
+            phase = error.mul_add(dt, phase);
             phase_samples.push(phase);
             freq_samples.push(error);
             activity += a.code_activity;
@@ -135,19 +147,66 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
             max_analog = max_analog.max((a.endpoint - b.endpoint).abs());
         }
     }
-    let span = n as f64 * dt;
+    Ok(ProbeTrace {
+        phase_samples,
+        freq_samples,
+        phase,
+        activity,
+        switching,
+        max_analog,
+    })
+}
+
+fn strongest_peaks(points: &[SpectralPoint]) -> Vec<SpectralPoint> {
+    let mut peaks: Vec<_> = points
+        .windows(3)
+        .filter(|&p| {
+            p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
+                && p[1].phase_psd_rad2_per_hz >= p[2].phase_psd_rad2_per_hz
+                && p[1].phase_psd_rad2_per_hz > 0.0
+        })
+        .map(|p| p[1].clone())
+        .collect();
+    peaks.sort_by(|a, b| b.phase_psd_rad2_per_hz.total_cmp(&a.phase_psd_rad2_per_hz));
+    peaks.truncate(10);
+    peaks
+}
+
+/// Characterize a constant requested tuning command.
+///
+/// Choose the observation cadence independently. The analog state is integrated at exact DAC
+/// events, even when the observation grid is not aligned with them.
+///
+/// # Errors
+/// Invalid experiment dimensions, command, actuator parameters or spectrum.
+pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> {
+    let o = &cfg.oscillator;
+    let ProbeTrace {
+        phase_samples,
+        freq_samples,
+        phase,
+        activity,
+        switching,
+        max_analog,
+    } = sample_probe(cfg, opt)?;
+    let dt = opt.sample_period_s;
+    let n = phase_samples.len();
+    let span = count_f64(n) * dt;
     let bias = phase / span;
-    let freq_rms = (freq_samples.iter().map(|x| (x - bias).powi(2)).sum::<f64>() / n as f64).sqrt();
+    let freq_rms =
+        (freq_samples.iter().map(|x| (x - bias).powi(2)).sum::<f64>() / count_f64(n)).sqrt();
     // Remove the mean frequency offset separately. A DC tuning bias is not
     // phase modulation around the actual offset carrier.
     let mut residual: Vec<_> = phase_samples
         .iter()
         .enumerate()
-        .map(|(i, x)| x - bias * (i + 1) as f64 * dt)
+        .map(|(i, x)| x - bias * count_f64(i + 1) * dt)
         .collect();
-    let mean = residual.iter().sum::<f64>() / n as f64;
-    residual.iter_mut().for_each(|x| *x -= mean);
-    let rms = (residual.iter().map(|x| x * x).sum::<f64>() / n as f64).sqrt();
+    let mean = residual.iter().sum::<f64>() / count_f64(n);
+    for x in &mut residual {
+        *x -= mean;
+    }
+    let rms = (residual.iter().map(|x| x * x).sum::<f64>() / count_f64(n)).sqrt();
     let (lo, hi) = residual
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
@@ -187,17 +246,7 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
             },
         })
         .collect();
-    let mut peaks: Vec<_> = points
-        .windows(3)
-        .filter_map(|p| {
-            (p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
-                && p[1].phase_psd_rad2_per_hz >= p[2].phase_psd_rad2_per_hz
-                && p[1].phase_psd_rad2_per_hz > 0.0)
-                .then(|| p[1].clone())
-        })
-        .collect();
-    peaks.sort_by(|a, b| b.phase_psd_rad2_per_hz.total_cmp(&a.phase_psd_rad2_per_hz));
-    peaks.truncate(10);
+    let peaks = strongest_peaks(&points);
     let radians = rms * conversion;
     let report=Report{
         options:opt,modulation:o.actuator_modulation,carrier_hz:o.nominal_hz,

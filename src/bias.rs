@@ -12,7 +12,7 @@ struct Entry {
     bias_m: f64,
 }
 #[derive(Debug, Clone)]
-pub(crate) struct BiasTable {
+pub struct BiasTable {
     entries: BTreeMap<(String, String), Vec<Entry>>,
     pub clock_reference: [String; 2],
     pub antenna_model: String,
@@ -52,9 +52,9 @@ impl BiasTable {
             match fields.as_slice() {
                 ["BIAS_MODE", "ABSOLUTE"] => absolute = true,
                 ["TIME_SYSTEM", "G" | "GPS"] => gps = true,
-                ["APC_MODEL", v] => model = (*v).to_owned(),
+                ["APC_MODEL", v] => (*v).clone_into(&mut model),
                 ["SATELLITE_CLOCK_REFERENCE_OBSERVABLES", "G", a, b] => {
-                    clock_reference = Some([(*a).to_owned(), (*b).to_owned()])
+                    clock_reference = Some([(*a).to_owned(), (*b).to_owned()]);
                 }
                 ["+BIAS/SOLUTION"] => section = true,
                 ["-BIAS/SOLUTION"] => section = false,
@@ -95,10 +95,7 @@ impl BiasTable {
             }
             // Constant biases are supported. Refuse nonzero slope records
             // until the time-dependent product convention is implemented.
-            if fields
-                .get(9)
-                .is_some_and(|s| s.parse::<f64>().map_or(true, |v| v != 0.0))
-            {
+            if fields.get(9).is_some_and(|s| s.parse::<f64>() != Ok(0.0)) {
                 return Err("nonconstant code OSB slope is unsupported".into());
             }
             entries

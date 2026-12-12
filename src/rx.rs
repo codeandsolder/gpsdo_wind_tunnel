@@ -7,11 +7,16 @@ use crate::signal::{self, MAX_SIGNALS};
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "all RF budget quantities explicitly use decibels"
+)]
 pub struct RfBudget {
     pub gain_db: f64,
     pub noise_figure_db: f64,
     pub implementation_loss_db: f64,
 }
+#[must_use = "the returned cascade budget determines receiver sensitivity"]
 pub fn rf_budget(rx: &Receiver) -> RfBudget {
     let mut gain = 1.0;
     let mut factor = 1.0;
@@ -77,7 +82,7 @@ impl Channel {
             hatch_age: 0.0,
         }
     }
-    fn reset_arc(&mut self) {
+    const fn reset_arc(&mut self) {
         self.mask = 0;
         self.hatch = None;
         self.hatch_age = 0.0;
@@ -100,6 +105,15 @@ struct BandMeasurement {
     cn0_dbhz: f64,
 }
 
+#[derive(Clone, Copy)]
+struct BandInput {
+    seed: u64,
+    key: u64,
+    cn0_dbhz: f64,
+    code: f64,
+    carrier: f64,
+}
+
 /// Track a single physical band independently. Satellite/model and common
 /// clock errors are supplied by the caller in nondispersive metres.
 fn track_band(
@@ -107,12 +121,15 @@ fn track_band(
     signal: &Signal,
     rx: &Receiver,
     epoch: ReceiverEpoch,
-    seed: u64,
-    key: u64,
-    cn0_dbhz: f64,
-    code: f64,
-    carrier: f64,
+    input: BandInput,
 ) -> Option<BandMeasurement> {
+    let BandInput {
+        seed,
+        key,
+        cn0_dbhz,
+        code,
+        carrier,
+    } = input;
     let dt = epoch.dt;
     if cn0_dbhz < rx.tracking_cn0_dbhz || (!band.locked && cn0_dbhz < rx.acquisition_cn0_dbhz) {
         band.lose_lock();
@@ -153,7 +170,7 @@ fn track_band(
     let dll_tau = 1.0 / (4.0 * signal.dll_bandwidth_hz);
     let pll_tau = 1.0 / (4.0 * signal.pll_bandwidth_hz);
     let track = |prev: Option<f64>, target: f64, tau: f64| {
-        prev.map_or(target, |v| v + -(-dt / tau).exp_m1() * (target - v))
+        prev.map_or(target, |v| (-(-dt / tau).exp_m1()).mul_add(target - v, v))
     };
     let code_track = track(band.code_track, code, dll_tau);
     let carrier_track = track(band.carrier_track, carrier, pll_tau);
@@ -247,30 +264,36 @@ impl ReceiverFrontEnd {
     pub(crate) fn delay(&mut self, cfg: &Scenario, epoch: ReceiverEpoch) -> f64 {
         let mut delay = epoch.extra_delay_s - cfg.rx.calibrated_delay_s;
         for (i, (state, stage)) in self.states.iter_mut().zip(&cfg.rx.stages).enumerate() {
-            delay += stage.delay_s
-                + stage.delay_tempco_s_per_k * (epoch.temperature_c - cfg.thermal.ambient_c)
-                + state.advance(
-                    stage.delay_noise_s,
-                    stage.delay_correlation_s,
-                    epoch.dt,
-                    normal(cfg.seed, 4, i as u64, epoch.sample),
-                );
+            delay += f64::mul_add(
+                stage.delay_tempco_s_per_k,
+                epoch.temperature_c - cfg.thermal.ambient_c,
+                stage.delay_s,
+            ) + state.advance(
+                stage.delay_noise_s,
+                stage.delay_correlation_s,
+                epoch.dt,
+                normal(cfg.seed, 4, i as u64, epoch.sample),
+            );
         }
         delay
     }
-    pub(crate) fn timestamp(&self, cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
+    pub(crate) fn timestamp(cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
         quantize(
-            phase + cfg.rx.timestamp_jitter_s * normal(cfg.seed, 18, 0, epoch.sample),
+            cfg.rx
+                .timestamp_jitter_s
+                .mul_add(normal(cfg.seed, 18, 0, epoch.sample), phase),
             cfg.rx.timestamp_resolution_s,
         )
     }
-    pub(crate) fn variance(&self, rx: &Receiver, dt: f64) -> (f64, f64) {
-        let phase = rx.timestamp_jitter_s.powi(2)
-            + rx.timestamp_resolution_s.powi(2) / 12.0
-            + rx.stages
-                .iter()
-                .map(|s| s.delay_noise_s.powi(2))
-                .sum::<f64>();
+    pub(crate) fn variance(rx: &Receiver, dt: f64) -> (f64, f64) {
+        let phase = rx.timestamp_jitter_s.mul_add(
+            rx.timestamp_jitter_s,
+            rx.timestamp_resolution_s.powi(2) / 12.0,
+        ) + rx
+            .stages
+            .iter()
+            .map(|s| s.delay_noise_s.powi(2))
+            .sum::<f64>();
         let rate = 2.0
             * rx.stages
                 .iter()
@@ -297,7 +320,309 @@ pub struct GnssReceiver<'a> {
     queue: VecDeque<Option<Fix>>,
 }
 
+struct ChannelContext<'a> {
+    cfg: &'a Scenario,
+    site: Vec3,
+    assumed_site: Vec3,
+    up: Vec3,
+    budget: RfBudget,
+    multipath: &'a crate::multipath::Resolved,
+    epoch: ReceiverEpoch,
+    iono: f64,
+    tropo: f64,
+    common: f64,
+    delay: f64,
+}
+
+struct ChannelGeometry {
+    id: u32,
+    key: u64,
+    mp: crate::multipath::Measurement,
+    los: Vec3,
+    sin_el: f64,
+    iono_mapping: f64,
+    tropo_mapping: f64,
+    nondispersive: f64,
+    cn0_dbhz: f64,
+}
+
+impl ChannelContext<'_> {
+    fn satellite_positions(&self, i: usize, id: u32) -> Option<(Vec3, Vec3, f64)> {
+        let s = &self.cfg.sky;
+        let r = &self.cfg.rx;
+        let time_s = self.epoch.time_s;
+        let result = if let Some(track) = self.cfg.sky.recorded.tracks.get(i) {
+            let epoch = time_s + s.recorded.start_offset_s;
+            let truth = crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t));
+            let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
+                track.model_state(t, epoch - r.nav_decode_latency_s)
+            });
+            let (truth, predicted) = truth.zip(predicted)?;
+            (
+                predicted.position_m,
+                truth.position_m,
+                truth.clock_s - predicted.clock_s,
+            )
+        } else {
+            {
+                let nominal = orbit::received_position(s, id, time_s, self.site);
+                let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
+                    nominal
+                } else {
+                    orbit::received_position(s, id, time_s, self.assumed_site)
+                };
+                (predicted, nominal, 0.0)
+            }
+        };
+        Some(result)
+    }
+
+    fn geometry(&self, ch: &mut Channel, i: usize) -> Option<ChannelGeometry> {
+        let ReceiverEpoch {
+            phase_s,
+            sample,
+            dt,
+            outage,
+            ..
+        } = self.epoch;
+        let s = &self.cfg.sky;
+        let r = &self.cfg.rx;
+        let seed = self.cfg.seed;
+        let z = |source, channel| normal(seed, source, channel, sample);
+        let Self {
+            tropo,
+            common,
+            delay,
+            ..
+        } = *self;
+        let recorded = s.recorded.tracks.get(i);
+        let id = if let Some(track) = recorded {
+            // Recorded GPS tracks are validated before construction.
+            let Some(prn) = track.gps_prn() else {
+                ch.lose_lock();
+                return None;
+            };
+            prn
+        } else {
+            let Ok(id) = u32::try_from(i) else {
+                ch.lose_lock();
+                return None;
+            };
+            id
+        };
+        let key = u64::from(id) | if recorded.is_some() { 1 << 32 } else { 0 };
+        let error = std::array::from_fn(|axis| {
+            ch.orbit[axis].advance(
+                s.ephemeris_sigma_m,
+                s.ephemeris_correlation_s,
+                dt,
+                z(10 + axis as u64, key),
+            )
+        });
+        let clock = ch.clock.advance(
+            s.satellite_clock_sigma_s,
+            s.satellite_clock_correlation_s,
+            dt,
+            z(13, key),
+        );
+        let mp = ch.multipath.advance(self.multipath, seed, key, sample, dt);
+        let Some((predicted, truth, clock_residual)) = self.satellite_positions(i, id) else {
+            ch.lose_lock();
+            return None;
+        };
+        let actual = add(truth, error);
+        let true_vector = sub(actual, self.site);
+        let true_distance = norm(true_vector);
+        let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up).clamp(-1.0, 1.0);
+        if outage || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
+            ch.lose_lock();
+            return None;
+        }
+        let cn0_dbhz = s.zenith_cn0_dbhz
+            - self.budget.noise_figure_db
+            - self.budget.implementation_loss_db
+            - r.interference_loss_db;
+        let estimated_vector = sub(predicted, self.assumed_site);
+        let los = scale(estimated_vector, 1.0 / norm(estimated_vector));
+        // Exact stable range difference: (|a|^2-|b|^2)/(|a|+|b|).
+        let geometric = dot(
+            sub(true_vector, estimated_vector),
+            add(true_vector, estimated_vector),
+        ) / (true_distance + norm(estimated_vector));
+        let iono_mapping = signal::ionosphere_mapping(sin_el, s.ionosphere_shell_height_m);
+        let tropo_mapping = signal::troposphere_mapping(sin_el);
+        let nondispersive = tropo.mul_add(
+            tropo_mapping,
+            C.mul_add(phase_s - clock - clock_residual - common + delay, geometric),
+        );
+        Some(ChannelGeometry {
+            id,
+            key,
+            mp,
+            los,
+            sin_el,
+            iono_mapping,
+            tropo_mapping,
+            nondispersive,
+            cn0_dbhz,
+        })
+    }
+
+    fn track_bands(
+        &self,
+        ch: &mut Channel,
+        geometry: &ChannelGeometry,
+    ) -> ([Option<BandMeasurement>; MAX_SIGNALS], u16) {
+        let ChannelGeometry {
+            key,
+            mp,
+            sin_el,
+            iono_mapping,
+            nondispersive,
+            cn0_dbhz,
+            ..
+        } = *geometry;
+        let epoch = self.epoch;
+        let seed = self.cfg.seed;
+        let r = &self.cfg.rx;
+        let iono = self.iono;
+        let mut bands: [Option<BandMeasurement>; MAX_SIGNALS] = [None; MAX_SIGNALS];
+        let mut mask = 0_u16;
+        for (b, (state, signal)) in ch.bands.iter_mut().zip(&r.signals).enumerate() {
+            let dispersive = iono * iono_mapping * signal::ionosphere_scale(signal.carrier_hz);
+            bands[b] = track_band(
+                state,
+                signal,
+                r,
+                epoch,
+                BandInput {
+                    seed,
+                    key: key ^ signal.carrier_hz.to_bits().rotate_left(17),
+                    cn0_dbhz: cn0_dbhz
+                        + signal.cn0_offset_db
+                        + signal.elevation_gain.relative_db(sin_el),
+                    code: C.mul_add(
+                        signal.code_bias_s,
+                        nondispersive + dispersive + mp.code_m[b] / sin_el,
+                    ),
+                    carrier: C.mul_add(
+                        signal.carrier_bias_s,
+                        nondispersive - dispersive + mp.carrier_m[b] / sin_el,
+                    ),
+                },
+            );
+            if bands[b].is_some() {
+                mask |= 1 << b;
+            }
+        }
+        (bands, mask)
+    }
+
+    fn observe(&self, ch: &mut Channel, i: usize) -> Option<Observation> {
+        let geometry = self.geometry(ch, i)?;
+        let ChannelGeometry {
+            id,
+            los,
+            sin_el,
+            iono_mapping,
+            tropo_mapping,
+            ..
+        } = geometry;
+        let epoch = self.epoch;
+        let dt = epoch.dt;
+        let s = &self.cfg.sky;
+        let r = &self.cfg.rx;
+        let (bands, mask) = self.track_bands(ch, &geometry);
+        let Some(weights) = signal::weights(&r.signals, mask) else {
+            ch.reset_arc();
+            return None;
+        };
+        let mut raw_code = 0.0;
+        let mut raw_carrier = 0.0;
+        let mut delta = Some(0.0);
+        let mut code_var = 0.0;
+        let mut carrier_var = 0.0;
+        let mut dispersive_gain = 0.0;
+        let mut cn0_dbhz = f64::INFINITY;
+        for (b, band) in bands.iter().enumerate() {
+            let Some(band) = band else {
+                continue;
+            };
+            let w = weights[b];
+            raw_code = f64::mul_add(w, band.code, raw_code);
+            raw_carrier = f64::mul_add(w, band.carrier, raw_carrier);
+            delta = delta.zip(band.delta).map(|(a, d)| f64::mul_add(w, d, a));
+            code_var += (w * band.code_sigma).powi(2);
+            // OU tracking noise: adjacent differences are correlated.
+            carrier_var = f64::mul_add(
+                2.0 * (w * band.carrier_sigma).powi(2),
+                -(-4.0 * r.signals[b].pll_bandwidth_hz * dt).exp_m1(),
+                carrier_var,
+            );
+            dispersive_gain = f64::mul_add(
+                w,
+                signal::ionosphere_scale(r.signals[b].carrier_hz),
+                dispersive_gain,
+            );
+            cn0_dbhz = cn0_dbhz.min(band.cn0_dbhz);
+        }
+        // A slipped individual band may reacquire at the same epoch.
+        // Any missing increment invalidates the combined carrier arc.
+        if ch.mask != mask || delta.is_none() {
+            ch.reset_arc();
+            delta = None;
+        }
+        ch.mask = mask;
+        let rate = delta.map(|d| d / dt);
+        let code_residual = match r.measurement_mode {
+            ObservationMode::Code => raw_code,
+            ObservationMode::CarrierSmoothedCode => {
+                ch.hatch_age = (ch.hatch_age + dt).min(r.hatch_window_s);
+                let alpha = (dt / ch.hatch_age).min(1.0);
+                ch.hatch.zip(delta).map_or(raw_code, |(old, d)| {
+                    f64::mul_add(1.0 - alpha, old + d, alpha * raw_code)
+                })
+            }
+        };
+        ch.hatch = Some(code_residual);
+        // Shared atmosphere is accounted for in the joint covariance
+        // rather than being incorrectly averaged as independent noise.
+        let mp_variance = self.multipath.combination_variance(weights, dt, sin_el);
+        let sigma = ((C * s.satellite_clock_sigma_s).mul_add(
+            C * s.satellite_clock_sigma_s,
+            s.ephemeris_sigma_m.mul_add(s.ephemeris_sigma_m, code_var),
+        ) + mp_variance.code_m2)
+            .sqrt()
+            .max(1e-6);
+        let rate_sigma = ((2.0 * (C * s.satellite_clock_sigma_s).powi(2)).mul_add(
+            -(-dt / s.satellite_clock_correlation_s).exp_m1(),
+            (2.0 * s.ephemeris_sigma_m.powi(2))
+                .mul_add(-(-dt / s.ephemeris_correlation_s).exp_m1(), carrier_var),
+        ) + mp_variance.carrier_difference_m2)
+            .sqrt()
+            / dt;
+        Some(Observation {
+            sat_id: id,
+            elevation_deg: sin_el.asin().to_degrees(),
+            cn0_dbhz,
+            line_of_sight: los,
+            code_residual_m: code_residual,
+            carrier_residual_m: raw_carrier,
+            range_rate_residual_mps: rate,
+            code_sigma_m: sigma,
+            rate_sigma_mps: rate_sigma.max(1e-9),
+            ionosphere_mapping: dispersive_gain * iono_mapping,
+            troposphere_mapping: tropo_mapping,
+            signal_mask: mask,
+        })
+    }
+}
+
 impl<'a> GnssReceiver<'a> {
+    /// Construct the receiver and its independent channel states.
+    ///
+    /// # Errors
+    /// Invalid receiver or scenario configuration.
     pub fn new(cfg: &'a Scenario) -> Result<Self, String> {
         let (site, up) = orbit::site_ecef(&cfg.site);
         let count = if cfg.sky.recorded.tracks.is_empty() {
@@ -325,18 +650,14 @@ impl<'a> GnssReceiver<'a> {
         })
     }
 
+    #[must_use = "the returned slice contains the most recent receiver observations"]
     pub fn observations(&self) -> &[Observation] {
         &self.observations
     }
 
     fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
         let ReceiverEpoch {
-            phase_s,
-            sample,
-            time_s,
-            dt,
-            outage,
-            ..
+            sample, time_s, dt, ..
         } = epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
@@ -362,183 +683,25 @@ impl<'a> GnssReceiver<'a> {
         );
         let delay = self.front_end.delay(self.cfg, epoch);
         self.observations.clear();
-        for (i, ch) in self.channels.iter_mut().enumerate() {
-            let recorded = s.recorded.tracks.get(i);
-            let id = if let Some(track) = recorded {
-                // Recorded GPS tracks are validated before construction.
-                let Some(prn) = track.gps_prn() else {
-                    ch.lose_lock();
-                    continue;
-                };
-                prn
-            } else {
-                i as u32
-            };
-            let key = u64::from(id) | if recorded.is_some() { 1 << 32 } else { 0 };
-            let error = std::array::from_fn(|axis| {
-                ch.orbit[axis].advance(
-                    s.ephemeris_sigma_m,
-                    s.ephemeris_correlation_s,
-                    dt,
-                    z(10 + axis as u64, key),
-                )
-            });
-            let clock = ch.clock.advance(
-                s.satellite_clock_sigma_s,
-                s.satellite_clock_correlation_s,
-                dt,
-                z(13, key),
-            );
-            let mp = ch.multipath.advance(&self.multipath, seed, key, sample, dt);
-            let (predicted, truth, clock_residual) = if let Some(track) = recorded {
-                let epoch = time_s + s.recorded.start_offset_s;
-                let truth = crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t));
-                let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
-                    track.model_state(t, epoch - r.nav_decode_latency_s)
-                });
-                let Some((truth, predicted)) = truth.zip(predicted) else {
-                    ch.lose_lock();
-                    continue;
-                };
-                (
-                    predicted.position_m,
-                    truth.position_m,
-                    truth.clock_s - predicted.clock_s,
-                )
-            } else {
-                {
-                    let nominal = orbit::received_position(s, id, time_s, self.site);
-                    let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
-                        nominal
-                    } else {
-                        orbit::received_position(s, id, time_s, self.assumed_site)
-                    };
-                    (predicted, nominal, 0.0)
-                }
-            };
-            let actual = add(truth, error);
-            let true_vector = sub(actual, self.site);
-            let true_distance = norm(true_vector);
-            let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up).clamp(-1.0, 1.0);
-            if outage || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
-                ch.lose_lock();
-                continue;
-            }
-            let cn0_dbhz = s.zenith_cn0_dbhz
-                - self.budget.noise_figure_db
-                - self.budget.implementation_loss_db
-                - r.interference_loss_db;
-            let estimated_vector = sub(predicted, self.assumed_site);
-            let los = scale(estimated_vector, 1.0 / norm(estimated_vector));
-            // Exact stable range difference: (|a|^2-|b|^2)/(|a|+|b|).
-            let geometric = dot(
-                sub(true_vector, estimated_vector),
-                add(true_vector, estimated_vector),
-            ) / (true_distance + norm(estimated_vector));
-            let iono_mapping = signal::ionosphere_mapping(sin_el, s.ionosphere_shell_height_m);
-            let tropo_mapping = signal::troposphere_mapping(sin_el);
-            let nondispersive = geometric
-                + C * (phase_s - clock - clock_residual - common + delay)
-                + tropo * tropo_mapping;
-            let mut bands: [Option<BandMeasurement>; MAX_SIGNALS] = [None; MAX_SIGNALS];
-            let mut mask = 0_u16;
-            for (b, (state, signal)) in ch.bands.iter_mut().zip(&r.signals).enumerate() {
-                let dispersive = iono * iono_mapping * signal::ionosphere_scale(signal.carrier_hz);
-                bands[b] = track_band(
-                    state,
-                    signal,
-                    r,
-                    epoch,
-                    seed,
-                    key ^ signal.carrier_hz.to_bits().rotate_left(17),
-                    cn0_dbhz + signal.cn0_offset_db + signal.elevation_gain.relative_db(sin_el),
-                    nondispersive + dispersive + mp.code_m[b] / sin_el + C * signal.code_bias_s,
-                    nondispersive - dispersive
-                        + mp.carrier_m[b] / sin_el
-                        + C * signal.carrier_bias_s,
-                );
-                if bands[b].is_some() {
-                    mask |= 1 << b;
-                }
-            }
-            let Some(weights) = signal::weights(&r.signals, mask) else {
-                ch.reset_arc();
-                continue;
-            };
-            let mut raw_code = 0.0;
-            let mut raw_carrier = 0.0;
-            let mut delta = Some(0.0);
-            let mut code_var = 0.0;
-            let mut carrier_var = 0.0;
-            let mut dispersive_gain = 0.0;
-            let mut cn0_dbhz = f64::INFINITY;
-            for (b, band) in bands.iter().enumerate() {
-                let Some(band) = band else {
-                    continue;
-                };
-                let w = weights[b];
-                raw_code += w * band.code;
-                raw_carrier += w * band.carrier;
-                delta = delta.zip(band.delta).map(|(a, d)| a + w * d);
-                code_var += (w * band.code_sigma).powi(2);
-                // OU tracking noise: adjacent differences are correlated.
-                carrier_var += 2.0
-                    * (w * band.carrier_sigma).powi(2)
-                    * -(-4.0 * r.signals[b].pll_bandwidth_hz * dt).exp_m1();
-                dispersive_gain += w * signal::ionosphere_scale(r.signals[b].carrier_hz);
-                cn0_dbhz = cn0_dbhz.min(band.cn0_dbhz);
-            }
-            // A slipped individual band may reacquire at the same epoch.
-            // Any missing increment invalidates the combined carrier arc.
-            if ch.mask != mask || delta.is_none() {
-                ch.reset_arc();
-                delta = None;
-            }
-            ch.mask = mask;
-            let rate = delta.map(|d| d / dt);
-            let code_residual = match r.measurement_mode {
-                ObservationMode::Code => raw_code,
-                ObservationMode::CarrierSmoothedCode => {
-                    ch.hatch_age = (ch.hatch_age + dt).min(r.hatch_window_s);
-                    let alpha = (dt / ch.hatch_age).min(1.0);
-                    ch.hatch.zip(delta).map_or(raw_code, |(old, d)| {
-                        alpha * raw_code + (1.0 - alpha) * (old + d)
-                    })
-                }
-            };
-            ch.hatch = Some(code_residual);
-            // Shared atmosphere is accounted for in the joint covariance
-            // rather than being incorrectly averaged as independent noise.
-            let mp_variance = self.multipath.combination_variance(weights, dt, sin_el);
-            let sigma = (code_var
-                + s.ephemeris_sigma_m.powi(2)
-                + (C * s.satellite_clock_sigma_s).powi(2)
-                + mp_variance.code_m2)
-                .sqrt()
-                .max(1e-6);
-            let rate_sigma = (carrier_var
-                + 2.0 * s.ephemeris_sigma_m.powi(2) * -(-dt / s.ephemeris_correlation_s).exp_m1()
-                + 2.0
-                    * (C * s.satellite_clock_sigma_s).powi(2)
-                    * -(-dt / s.satellite_clock_correlation_s).exp_m1()
-                + mp_variance.carrier_difference_m2)
-                .sqrt()
-                / dt;
-            self.observations.push(Observation {
-                sat_id: id,
-                elevation_deg: sin_el.asin().to_degrees(),
-                cn0_dbhz,
-                line_of_sight: los,
-                code_residual_m: code_residual,
-                carrier_residual_m: raw_carrier,
-                range_rate_residual_mps: rate,
-                code_sigma_m: sigma,
-                rate_sigma_mps: rate_sigma.max(1e-9),
-                ionosphere_mapping: dispersive_gain * iono_mapping,
-                troposphere_mapping: tropo_mapping,
-                signal_mask: mask,
-            });
-        }
+        let context = ChannelContext {
+            cfg: self.cfg,
+            site: self.site,
+            assumed_site: self.assumed_site,
+            up: self.up,
+            budget: self.budget,
+            multipath: &self.multipath,
+            epoch,
+            iono,
+            tropo,
+            common,
+            delay,
+        };
+        self.observations.extend(
+            self.channels
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(i, ch)| context.observe(ch, i)),
+        );
         if self.observations.len() < r.min_satellites as usize {
             return None;
         }
@@ -561,13 +724,15 @@ impl<'a> GnssReceiver<'a> {
         } else {
             None
         };
-        let (phase_var, rate_var) = self.front_end.variance(r, dt);
-        let common_phase_var = s.common_clock_sigma_s.powi(2) + phase_var;
+        let (phase_var, rate_var) = ReceiverFrontEnd::variance(r, dt);
+        let common_phase_var = s
+            .common_clock_sigma_s
+            .mul_add(s.common_clock_sigma_s, phase_var);
         let common_rate_var =
             2.0 * s.common_clock_sigma_s.powi(2) * -(-dt / s.common_clock_correlation_s).exp_m1()
                 / dt.powi(2)
                 + rate_var;
-        let phase = self.front_end.timestamp(self.cfg, epoch, solution[0] / C);
+        let phase = ReceiverFrontEnd::timestamp(self.cfg, epoch, solution[0] / C);
         Some(Fix {
             time_s,
             phase_s: phase,
@@ -612,18 +777,19 @@ fn qr_row(
         r[k][k] = norm;
         for j in k + 1..=MAX_COLUMNS {
             let old = r[k][j];
-            r[k][j] = c * old + s * row[j];
-            row[j] = c * row[j] - s * old;
+            r[k][j] = s.mul_add(row[j], c * old);
+            row[j] = s.mul_add(-old, c * row[j]);
         }
     }
 }
 
-/// Generalized least squares for diagonal independent noise plus two shared
-/// Gaussian zenith atmosphere modes. Marginalize those modes by solving the
+/// Solve the generalized least-squares observation model.
+///
+/// Diagonal independent noise and two shared Gaussian zenith atmosphere modes are modeled. Marginalize those modes by solving the
 /// augmented least-squares system with their Gaussian priors. For carrier
 /// increments, the caller supplies the corresponding rate-domain sigmas.
 /// A zero prior sigma disables the mode rather than creating infinite weight.
-#[must_use]
+#[must_use = "the returned solution contains the estimated receiver clock and position"]
 pub fn solve(
     obs: &[Observation],
     position: bool,

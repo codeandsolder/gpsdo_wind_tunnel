@@ -6,9 +6,9 @@ Observation data: WROC, GPS day 2026-332 (2026-11-28). The archive is on Asus at
 
 Initial reports were generated at 987637b with the following commands (simulator denotes its Cargo-built binary). Files are passed in chronological order.
 
-    uv run tools/decode_rinex.py "$archive"/WROC*30S_MO.crx.gz | simulator calibrate-rinex 1C 2W 30 1,2,5,10,20,40 daily-l1-l2.json -
-    uv run tools/decode_rinex.py "$archive"/WROC*01S_MO.crx.gz | simulator calibrate-rinex 1C 2W 1 1,2,5,10,30,60,120,300 highrate-l1-l2.json -
-    uv run tools/decode_rinex.py "$archive"/WROC*01S_MO.crx.gz | simulator calibrate-rinex 1C 5Q 1 1,2,5,10,30,60,120,300 highrate-l1-l5.json -
+    tools/decode_rinex.sh "$archive"/WROC*30S_MO.crx.gz | simulator calibrate-rinex 1C 2W 30 1,2,5,10,20,40 daily-l1-l2.json -
+    tools/decode_rinex.sh "$archive"/WROC*01S_MO.crx.gz | simulator calibrate-rinex 1C 2W 1 1,2,5,10,30,60,120,300 highrate-l1-l2.json -
+    tools/decode_rinex.sh "$archive"/WROC*01S_MO.crx.gz | simulator calibrate-rinex 1C 5Q 1 1,2,5,10,30,60,120,300 highrate-l1-l5.json -
 
 The 1 Hz input contains 96 files; file boundaries intentionally terminate arcs. The L1/L2 and L1/L5 reports use different matched subsets. Their mean secondary-minus-primary C/N0 offsets are -1.60 and +2.86 dB respectively. The covariance combines code noise, carrier contributions and multipath over mixed elevations; it is not a direct measurement of antenna-specific zenith multipath. The high-rate single-OU fits hit the 3000 s upper limit; long poles are poorly identifiable from 300 s lags.
 
@@ -16,7 +16,7 @@ The 1 Hz input contains 96 files; file boundaries intentionally terminate arcs. 
 
 The archive already contains matched reference reductions (NPZ). For each mode broadcast, rapid, rts, dual_broadcast, dual_rts:
 
-    uv run tools/export_wroc_reference.py "$archive" "$mode-trace.json" --mode "$mode"
+    simulator export-wroc-reference "$archive" "$mode-trace.json" "$mode"
     simulator import-replay "$mode-trace.json" "$mode-scenario.json"
     simulator run "$mode-scenario.json" "$mode-run"
 

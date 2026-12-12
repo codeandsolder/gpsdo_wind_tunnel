@@ -2,6 +2,7 @@
 use crate::actuator_curve::{Curve, Transient};
 use crate::config::Oscillator;
 use crate::noise::uniform;
+use crate::numeric::count_f64;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
@@ -19,7 +20,7 @@ pub enum Modulation {
     Stochastic { update_period_s: f64 },
 }
 impl Modulation {
-    fn period(self) -> Option<f64> {
+    const fn period(self) -> Option<f64> {
         match self {
             Self::Nearest => None,
             Self::ErrorFeedback { update_period_s }
@@ -41,14 +42,13 @@ impl Modulation {
                     .into(),
             );
         }
-        if let Some(period) = self.period() {
-            if o.actuator_step <= 0.0
+        if let Some(period) = self.period()
+            && (o.actuator_step <= 0.0
                 || !period.is_finite()
                 || period <= 0.0
-                || !(0.0..=100_000_000.0).contains(&(duration_s / period))
-            {
-                return Err("fractional DAC requires positive code step and update period, at most 100 million updates per simulation".into());
-            }
+                || !(0.0..=100_000_000.0).contains(&(duration_s / period)))
+        {
+            return Err("fractional DAC requires positive code step and update period, at most 100 million updates per simulation".into());
         }
         Ok(())
     }
@@ -126,7 +126,7 @@ impl Actuator {
 
     /// Achievable calibrated command interval, also limited by the
     /// configured requested tuning range. Call after validation.
-    #[must_use]
+    #[must_use = "the controller must respect these physical actuator rails"]
     pub fn command_bounds(o: &Oscillator) -> [f64; 2] {
         if o.actuator_step == 0.0 {
             return [-o.actuator_range, o.actuator_range];
@@ -143,7 +143,7 @@ impl Actuator {
     }
 
     /// Construct physical tuning path; scenario validation precedes simulation.
-    #[must_use]
+    #[must_use = "the constructed actuator owns the modulation state"]
     pub fn new(o: &Oscillator, seed: u64) -> Self {
         Self {
             range: o.actuator_range,
@@ -171,7 +171,7 @@ impl Actuator {
 
     /// Known digital commands and calibrated dynamics, without access to
     /// the simulated physical transfer, gain error or actual switching response.
-    #[must_use]
+    #[must_use = "the returned actuator models the nominal controller response"]
     pub(crate) fn nominal(o: &Oscillator, seed: u64) -> Self {
         let mut a = Self::new(o, seed);
         a.gain = 1.0;
@@ -195,11 +195,16 @@ impl Actuator {
         lo + f64::from(u8::from(draw < desired - lo))
     }
 
+    #[expect(
+        clippy::float_cmp,
+        reason = "integral DAC coordinates and exact half-code ties specify the rounding rule"
+    )]
     fn update_code(&mut self, command: f64) -> f64 {
         let limit = (self.range / self.step).floor();
         let code = if matches!(self.calibration, Curve::Linear) {
             let wanted = (command / self.step).clamp(-limit, limit);
-            let code = match self.modulation {
+
+            match self.modulation {
                 Modulation::Nearest => wanted.round(),
                 Modulation::ErrorFeedback { .. } | Modulation::DitheredFeedback { .. } => {
                     let adjusted = wanted + self.residual;
@@ -213,8 +218,7 @@ impl Actuator {
                     code
                 }
                 Modulation::Stochastic { .. } => self.stochastic_code(wanted),
-            };
-            code
+            }
         } else {
             // Residual in calibrated fractional-frequency units, not code
             // units: code-area conservation alone is insufficient with DNL.
@@ -285,7 +289,11 @@ impl Actuator {
     /// arbitrary alignment with the plant grid is supported. Tick at the
     /// right endpoint belongs to the following interval. All subinterval
     /// analog responses are integrated, never replaced by a mean DAC code.
-    #[must_use]
+    #[must_use = "the returned phase area and switching activity are required to integrate the plant"]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the cursor is assigned the exact selected interval endpoint"
+    )]
     pub fn advance(&mut self, command: f64, start_s: f64, dt: f64) -> Output {
         let mut activity = 0.0;
         let mut integral = 0.0;
@@ -298,12 +306,13 @@ impl Actuator {
             let tolerance = (8.0 * f64::EPSILON * end.abs().max(period)).min(period * 1e-5);
             let mut cursor = start_s;
             loop {
-                let next = self.tick as f64 * period;
+                let next = count_f64(self.tick) * period;
                 if next <= cursor + tolerance {
                     let change = self.update_code(command);
                     activity += change.abs();
-                    switching_phase_s +=
-                        self.switch_phase * change.abs() + self.switch_signed_phase * change;
+                    switching_phase_s += self
+                        .switch_signed_phase
+                        .mul_add(change, self.switch_phase * change.abs());
                     self.tick += 1;
                     continue;
                 }
@@ -320,8 +329,9 @@ impl Actuator {
             let change = self.update_code(command);
             activity = change.abs();
             integral = self.integrate(self.target(), dt);
-            switching_phase_s = self.switch_phase * activity
-                + self.switch_signed_phase * change
+            switching_phase_s = self
+                .switch_signed_phase
+                .mul_add(change, self.switch_phase * activity)
                 + self.switching_integral(dt);
         }
 

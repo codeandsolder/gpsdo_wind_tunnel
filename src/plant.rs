@@ -42,6 +42,7 @@ pub struct Plant<'a> {
     actuator: crate::actuator::Actuator,
 }
 impl<'a> Plant<'a> {
+    #[must_use = "the returned plant owns the oscillator and thermal state"]
     pub fn new(cfg: &'a Scenario) -> Self {
         let o = &cfg.oscillator;
         let t = &cfg.thermal;
@@ -72,6 +73,77 @@ impl<'a> Plant<'a> {
     }
 }
 
+struct ThermalStep {
+    ambient: f64,
+    heater: f64,
+    oven: f64,
+    crystal: f64,
+    crystal0: f64,
+}
+
+impl Plant<'_> {
+    fn advance_thermal(
+        &mut self,
+        sample: u64,
+        time_s: f64,
+        dt: f64,
+        effects: crate::coupling::Effects,
+    ) -> ThermalStep {
+        let t = &self.cfg.thermal;
+        let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
+        let ambient = t.ambient_daily_amplitude_k.mul_add(
+            (TAU * time_s / t.ambient_period_s).sin(),
+            t.ambient_c + effects.ambient_k,
+        ) + self.ambient.advance(
+            t.ambient_noise_k,
+            t.ambient_noise_correlation_s,
+            dt,
+            z(100, 0),
+        );
+        let sensed = quantize(
+            t.sensor_noise_k.mul_add(
+                z(101, 0),
+                self.state.oven_c + t.sensor_bias_k + effects.sensor_k,
+            ),
+            t.sensor_resolution_k,
+        );
+        let error = t.setpoint_c - sensed;
+        let candidate = (t.ki_w_per_k_s * dt).mul_add(error, self.heater_integral);
+        let output = t.kp_w_per_k.mul_add(error, candidate);
+        if (output >= t.heater_min_w && output <= t.heater_max_w)
+            || (output > t.heater_max_w && error < 0.0)
+            || (output < t.heater_min_w && error > 0.0)
+        {
+            self.heater_integral = candidate;
+        }
+        let heater = quantize(
+            t.kp_w_per_k
+                .mul_add(error, self.heater_integral)
+                .clamp(t.heater_min_w, t.heater_max_w),
+            t.heater_step_w,
+        )
+        .clamp(t.heater_min_w, t.heater_max_w);
+        // Exact solution of two cascaded first-order poles for piecewise constant
+        // ambient and heater power, including the coincident-pole limit.
+        let target = t.heater_k_per_w.mul_add(heater + effects.heater_w, ambient);
+        let oven0 = self.state.oven_c;
+        let crystal0 = self.state.crystal_c;
+        let [oven, crystal] = crate::dynamics::cascade(
+            [oven0, crystal0],
+            target,
+            dt,
+            [t.oven_tau_s, t.crystal_tau_s],
+        );
+        ThermalStep {
+            ambient,
+            heater,
+            oven,
+            crystal,
+            crystal0,
+        }
+    }
+}
+
 impl ClockPlant for Plant<'_> {
     fn state(&self) -> PlantSample {
         self.state
@@ -85,47 +157,15 @@ impl ClockPlant for Plant<'_> {
         dt: f64,
         effects: crate::coupling::Effects,
     ) -> PlantSample {
-        let t = &self.cfg.thermal;
         let o = &self.cfg.oscillator;
         let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
-        let ambient = t.ambient_c
-            + effects.ambient_k
-            + t.ambient_daily_amplitude_k * (TAU * time_s / t.ambient_period_s).sin()
-            + self.ambient.advance(
-                t.ambient_noise_k,
-                t.ambient_noise_correlation_s,
-                dt,
-                z(100, 0),
-            );
-        let sensed = quantize(
-            self.state.oven_c + t.sensor_bias_k + effects.sensor_k + t.sensor_noise_k * z(101, 0),
-            t.sensor_resolution_k,
-        );
-        let error = t.setpoint_c - sensed;
-        let candidate = self.heater_integral + t.ki_w_per_k_s * dt * error;
-        let output = candidate + t.kp_w_per_k * error;
-        if (output >= t.heater_min_w && output <= t.heater_max_w)
-            || (output > t.heater_max_w && error < 0.0)
-            || (output < t.heater_min_w && error > 0.0)
-        {
-            self.heater_integral = candidate;
-        }
-        let heater = quantize(
-            (self.heater_integral + t.kp_w_per_k * error).clamp(t.heater_min_w, t.heater_max_w),
-            t.heater_step_w,
-        )
-        .clamp(t.heater_min_w, t.heater_max_w);
-        // Exact solution of two cascaded first-order poles for piecewise constant
-        // ambient and heater power, including the coincident-pole limit.
-        let target = ambient + t.heater_k_per_w * (heater + effects.heater_w);
-        let oven0 = self.state.oven_c;
-        let crystal0 = self.state.crystal_c;
-        let [oven, crystal] = crate::dynamics::cascade(
-            [oven0, crystal0],
-            target,
-            dt,
-            [t.oven_tau_s, t.crystal_tau_s],
-        );
+        let ThermalStep {
+            ambient,
+            heater,
+            oven,
+            crystal,
+            crystal0,
+        } = self.advance_thermal(sample, time_s, dt, effects);
         let rw = random_walk_interval(self.rw, o.rw_fm, dt, [z(102, 0), z(107, 0)]);
         self.rw = rw.endpoint;
         let flicker: f64 = self
@@ -150,23 +190,29 @@ impl ClockPlant for Plant<'_> {
             dt,
             [z(110, 0), z(104, 0), z(111, 0)],
         );
-        let temp = 0.5 * (crystal0 + crystal) - o.turnover_c;
-        let free = o.initial_fractional_frequency
-            + o.aging_per_s * (time_s + 0.5 * dt)
-            + o.white_fm_1s / dt.sqrt() * z(105, 0)
-            + rw.mean
-            + flicker
-            + o.linear_tempco_per_k * temp
-            + o.quadratic_tempco_per_k2 * temp.powi(2)
-            + o.cubic_tempco_per_k3 * temp.powi(3)
-            + o.supply_tempco_per_v * (supply.mean + effects.supply_v)
-            + effects.oscillator_frequency;
+        let temp = 0.5f64.mul_add(crystal0 + crystal, -o.turnover_c);
+        let free = o.supply_tempco_per_v.mul_add(
+            supply.mean + effects.supply_v,
+            o.cubic_tempco_per_k3.mul_add(
+                temp.powi(3),
+                o.quadratic_tempco_per_k2.mul_add(
+                    temp.powi(2),
+                    o.linear_tempco_per_k.mul_add(
+                        temp,
+                        o.aging_per_s
+                            .mul_add(0.5_f64.mul_add(dt, time_s), o.initial_fractional_frequency)
+                            + (o.white_fm_1s / dt.sqrt()).mul_add(z(105, 0), rw.mean)
+                            + flicker,
+                    ),
+                ),
+            ),
+        ) + effects.oscillator_frequency;
         let actuation = self.actuator.advance(command, time_s, dt);
-        let applied =
-            actuation.mean + o.actuator_noise / dt.sqrt() * z(106, 0) + effects.actuator_frequency;
+        let applied = (o.actuator_noise / dt.sqrt()).mul_add(z(106, 0), actuation.mean)
+            + effects.actuator_frequency;
         let frequency = free + applied;
         self.state = PlantSample {
-            phase_s: self.state.phase_s + frequency * dt,
+            phase_s: frequency.mul_add(dt, self.state.phase_s),
             fractional_frequency: frequency,
             free_frequency: free,
             applied_frequency: applied,

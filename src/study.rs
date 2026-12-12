@@ -2,7 +2,9 @@
 //! Results are signed changes in physical metrics, not additive noise shares.
 use crate::config::Scenario;
 use crate::metrics::{Metrics, default_taus, summarize};
+use crate::numeric::count_f64;
 use crate::sim::run;
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,6 +126,10 @@ impl Default for Study {
         }
     }
 }
+/// Apply validated typed JSON-pointer interventions to a scenario.
+///
+/// # Errors
+/// Invalid pointers, incompatible values, nonexact integer scaling or invalid resulting scenario.
 pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
     let mut value = serde_json::to_value(base).map_err(|e| e.to_string())?;
     for change in changes {
@@ -145,7 +151,10 @@ pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
                     .ok_or_else(|| format!("parameter is not numeric: {path}"))?;
                 if entry.is_u64() || entry.is_i64() {
                     let scaled = original * factor;
-                    if original.abs() > 2_f64.powi(53)
+                    if entry.as_u64().is_some_and(|n| n > (1_u64 << 53))
+                        || entry
+                            .as_i64()
+                            .is_some_and(|n| n.unsigned_abs() > (1_u64 << 53))
                         || scaled.fract() != 0.0
                         || scaled.abs() > 2_f64.powi(53)
                     {
@@ -154,9 +163,13 @@ pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
                         ));
                     }
                     if scaled < 0.0 {
-                        *entry = serde_json::Value::from(scaled as i64);
+                        *entry = serde_json::Value::from(
+                            scaled.to_i64().ok_or("scaled integer out of range")?,
+                        );
                     } else {
-                        *entry = serde_json::Value::from(scaled as u64);
+                        *entry = serde_json::Value::from(
+                            scaled.to_u64().ok_or("scaled integer out of range")?,
+                        );
                     }
                 } else {
                     *entry = serde_json::Value::from(original * factor);
@@ -310,7 +323,7 @@ fn pareto(
                         .ok_or_else(|| format!("unknown Pareto metric {key}"))
                 })
                 .sum::<Result<f64, String>>()?;
-            values.push((key.clone(), sum / metrics.len() as f64));
+            values.push((key.clone(), sum / count_f64(metrics.len())));
         }
         points.push(ParetoPoint {
             name: name.into(),
@@ -366,7 +379,7 @@ fn compare(a: &[Vec<(String, f64)>], b: &[Vec<(String, f64)>]) -> Vec<Effect> {
     let Some(first) = a.first() else {
         return vec![];
     };
-    let n = a.len() as f64;
+    let n = count_f64(a.len());
     first
         .iter()
         .enumerate()
@@ -404,7 +417,7 @@ fn compare(a: &[Vec<(String, f64)>], b: &[Vec<(String, f64)>]) -> Vec<Effect> {
 fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>, String> {
     // Parallel independent seeds without relying on process-global RNG state.
     let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
+        .map_or(1, std::num::NonZero::get)
         .min(seeds.len())
         .min(4);
     let chunk = seeds.len().div_ceil(workers);
@@ -442,6 +455,14 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
         Ok(out)
     })
 }
+/// Evaluate paired interventions over the requested seeds and design grid.
+///
+/// # Errors
+/// Invalid scenario, study definition, intervention or simulation failure.
+#[expect(
+    clippy::float_cmp,
+    reason = "paired studies must preserve the identical simulation time grid, not approximately equal grids"
+)]
 pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     cfg.validate()?;
     if study.seeds.is_empty() || study.seeds.len() > 1024 {

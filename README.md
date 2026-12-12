@@ -36,14 +36,15 @@ See [model equations and limitations](docs/model.md). The defaults are illustrat
 Use `import-products TRUTH.sp3 SCENARIO.json --truth-clock TRUTH.clk --broadcast NAV.rnx --site-ecef X Y Z` for causal GPS LNAV model replay against precise truth, or `--model-orbit MODEL.sp3 --model-clock MODEL.clk` for retrospective precise-product comparisons. Clock and orbit files can have independent sample rates. Precise products must use GPS time and matching reference frames. The convenience `import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json` uses embedded SP3 clocks. See `examples/coupled.json` for one measured disturbance driving several transfer functions, and `examples/interactions.json` for paired factorial studies.
 
 ## Multi-frequency receiver and observation calibration
+The decoding helper requires gzip and the upstream RNXCMP crx2rnx executable on PATH.
 
 `rx.signals` lists independent signal chains by carrier frequency; the default is L1. Two or more configured frequencies use an ionosphere-free combination of simultaneously tracked bands (at least two); no single-frequency fallback. `sky.multipath` describes signed code/carrier loadings on independent OU modes. It can describe bands absent from a receiver design, permitting paired comparisons with identical environmental disturbances. See `examples/multiband.json` and `examples/signal-grid.json`.
 
 ```sh
 cargo run --release --locked -- study examples/multiband.json examples/signal-grid.json results/signal-grid
-uv run tools/decode_rinex.py /path/to/observations/*.crx.gz | cargo run --release --locked -- calibrate-rinex 1C 2W 1 1,2,5,10,30,60,120,300 calibration.json -
+tools/decode_rinex.sh /path/to/observations/*.crx.gz | cargo run --release --locked -- calibrate-rinex 1C 2W 1 1,2,5,10,30,60,120,300 calibration.json -
 cargo run --release --locked -- fit-variogram calibration.json auto fit.json
-uv run tools/export_wroc_reference.py /path/to/wroc-archive reference.json --mode dual_rts
+cargo run --release --locked -- export-wroc-reference /path/to/wroc-archive reference.json dual_rts
 cargo run --release --locked -- import-replay reference.json scenario.json
 cargo run --release --locked -- run scenario.json results/replay
 ```

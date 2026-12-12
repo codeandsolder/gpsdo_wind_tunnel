@@ -1,6 +1,9 @@
-//! Identify tuning-pole settling and switching phase response from observed
-//! code/phase step sequences. All columns are integrated over the actual
+//! Identify tuning-pole settling and switching phase response.
+//!
+//! Observed code/phase step sequences supply the regression data. All columns are integrated over the actual
 //! measurement intervals; no sample-rate approximation of the poles.
+use crate::numeric::code_f64;
+use crate::numeric::count_f64;
 use crate::regression::Qr;
 use crate::{
     actuator::Actuator,
@@ -71,6 +74,10 @@ pub struct Report {
     pub assumptions: Vec<String>,
 }
 
+/// Read chronological DAC code and measured phase observations from CSV.
+///
+/// # Errors
+/// Malformed header or measurements, nonfinite or unordered data, or excessive input.
 pub fn read_measurements(reader: impl BufRead) -> Result<Vec<Measurement>, String> {
     let mut lines = reader.lines();
     let header = lines
@@ -195,27 +202,24 @@ fn compare(
         let error = intervals[i].observed_phase_s - predicted;
         accumulated += error;
         total_dt += intervals[i].dt;
-        increment_ss += error * error;
-        phase_ss += accumulated * accumulated;
+        increment_ss = error.mul_add(error, increment_ss);
+        phase_ss = f64::mul_add(accumulated, accumulated, phase_ss);
     }
     let count = end - start;
     Validation {
         intervals: count,
-        phase_increment_rms_s: (increment_ss / count as f64).sqrt(),
+        phase_increment_rms_s: (increment_ss / count_f64(count)).sqrt(),
         mean_frequency_error: accumulated / total_dt,
         accumulated_phase_error_s: accumulated,
-        accumulated_phase_rms_s: (phase_ss / count as f64).sqrt(),
+        accumulated_phase_rms_s: (phase_ss / count_f64(count)).sqrt(),
     }
 }
 
-/// Identify analog time constant and linear switching response coefficients
-/// from the training portion of a continuous, fully logged DAC sequence.
-/// The first code is assumed settled, with no pending switching tail.
-///
-/// # Errors
-/// Invalid inputs, unexcited/rank-deficient design, excessive workload, or
-/// nonfinite fitted coefficients.
-pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+fn prepare_features(
+    o: &Oscillator,
+    opt: &Options,
+    measurements: &[Measurement],
+) -> Result<(Vec<Feature>, usize), String> {
     Actuator::validate(o, 1.0)?;
     let limit = (o.actuator_range / o.actuator_step).floor();
     if o.actuator_step <= 0.0
@@ -242,7 +246,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         || !(4..=1_000_001).contains(&measurements.len())
         || measurements.windows(2).any(|p| p[0].time_s >= p[1].time_s)
         || measurements.iter().any(|m| {
-            !m.time_s.is_finite() || !m.phase_s.is_finite() || (m.code as f64).abs() > limit
+            !m.time_s.is_finite() || !m.phase_s.is_finite() || (code_f64(m.code)).abs() > limit
         })
     {
         return Err("invalid transient options or chronological code/phase record".into());
@@ -287,10 +291,18 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     {
         return Err("training contains no DAC transition".into());
     }
+    Ok((features, cut))
+}
+
+fn build_intervals(
+    o: &Oscillator,
+    measurements: &[Measurement],
+    cut: usize,
+) -> Result<(Vec<Interval>, f64, f64), String> {
     let time0 = measurements[0].time_s;
-    let center = time0 + (measurements[cut].time_s - time0) * 0.5;
+    let center = (measurements[cut].time_s - time0).mul_add(0.5, time0);
     let target =
-        |code: i64| o.actuator_gain * o.actuator_transfer.value(code as f64, o.actuator_step);
+        |code: i64| o.actuator_gain * o.actuator_transfer.value(code_f64(code), o.actuator_step);
     let mut previous = measurements[0].code;
     let intervals: Vec<_> = measurements
         .windows(2)
@@ -298,11 +310,11 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             let a = p[0];
             let b = p[1];
             let dt = b.time_s - a.time_s;
-            let change = (a.code - previous) as f64;
+            let change = code_f64(a.code - previous);
             previous = a.code;
             Interval {
                 dt,
-                centered_midpoint: a.time_s - center + 0.5 * dt,
+                centered_midpoint: 0.5f64.mul_add(dt, a.time_s - center),
                 change,
                 target: target(a.code),
                 observed_phase_s: b.phase_s - a.phase_s,
@@ -322,9 +334,23 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     }) {
         return Err("nonfinite transient interval".into());
     }
+    Ok((intervals, center, target(measurements[0].code)))
+}
+
+/// Identify the analog time constant and switching response.
+///
+/// Fit linear coefficients from the training portion of a continuous, fully logged DAC sequence.
+/// The first code is assumed settled, with no pending switching tail.
+///
+/// # Errors
+/// Invalid inputs, unexcited/rank-deficient design, excessive workload, or
+/// nonfinite fitted coefficients.
+pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+    let (features, cut) = prepare_features(o, &opt, measurements)?;
+    let count = measurements.len() - 1;
+    let (intervals, center, initial) = build_intervals(o, measurements, cut)?;
     let columns = feature_columns(&intervals, &features, &opt.switching_poles);
     let qr = Qr::new(&columns, cut)?;
-    let initial = target(measurements[0].code);
     let mut best = None::<(f64, f64, Vec<f64>, Vec<f64>)>;
     let mut candidates = Vec::new();
     for &tau in &opt.actuator_tau_candidates_s {
@@ -404,7 +430,9 @@ pub fn apply(mut cfg: Scenario, report: &Report) -> Result<Scenario, String> {
         cfg.oscillator.actuator_tau_s = report.actuator_tau_s;
         cfg.oscillator.actuator_switch_signed_phase_s_per_lsb = report.signed_impulse_s_per_lsb;
         cfg.oscillator.actuator_switch_phase_s_per_lsb = report.absolute_impulse_s_per_lsb;
-        cfg.oscillator.actuator_switching_poles = report.switching_poles.clone();
+        cfg.oscillator
+            .actuator_switching_poles
+            .clone_from(&report.switching_poles);
     }
     cfg.validate()?;
     Ok(cfg)

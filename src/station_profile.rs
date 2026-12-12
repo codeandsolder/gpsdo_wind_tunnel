@@ -3,6 +3,7 @@
 use crate::calibration::frequency;
 use crate::config::Scenario;
 use crate::elevation::{Gain, GainPoint};
+use crate::numeric::count_f64;
 use crate::rx::rf_budget;
 use crate::station::ProfileBin;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,10 @@ pub struct ProfileValidation {
     pub assumption: String,
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "bin centers are exact half-decade integer elevations"
+)]
 fn points(bins: &[ProfileBin], band: usize, min_count: u64) -> Result<(f64, Gain), String> {
     let mut values = Vec::new();
     for bin in bins {
@@ -66,8 +71,9 @@ fn points(bins: &[ProfileBin], band: usize, min_count: u64) -> Result<(f64, Gain
     Ok((reference, gain))
 }
 
-/// Apply training-only measured band profiles to a base scenario. The
-/// inferred common zenith input compensates the base RF cascade so the
+/// Apply training-only measured band profiles to a base scenario.
+///
+/// The inferred common zenith input compensates the base RF cascade so the
 /// post-cascade nominal C/N0 matches the observed reference. Relative band
 /// gains are measured, and the tracking loop and multipath parameters remain
 /// untouched. Each configured band must have an explicit measured profile.
@@ -129,8 +135,8 @@ pub fn apply(
                 + gain.relative_db((f64::from(bin.elevation_min_deg) + 5.0).to_radians().sin());
             let e = pred - observed;
             count += s.count;
-            sum += e * s.count as f64;
-            square += e * e * s.count as f64;
+            sum = f64::mul_add(e, count_f64(s.count), sum);
+            square = f64::mul_add(e * e, count_f64(s.count), square);
             bins += 1;
         }
         let train = profile
@@ -146,8 +152,8 @@ pub fn apply(
             training_bins: train,
             heldout_bins: bins,
             heldout_count: count,
-            heldout_mean_error_db: (count > 0).then(|| sum / count as f64),
-            heldout_rms_error_db: (count > 0).then(|| (square / count as f64).sqrt()),
+            heldout_mean_error_db: (count > 0).then_some(sum / count_f64(count)),
+            heldout_rms_error_db: (count > 0).then(|| (square / count_f64(count)).sqrt()),
         });
     }
     cfg.validate()?;

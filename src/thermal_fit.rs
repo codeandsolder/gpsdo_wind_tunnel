@@ -1,6 +1,8 @@
-//! Identify the exact two-node thermal plant from logged ambient, heater
-//! power and temperature observations. Heater gain and optional sensor
+//! Identify the exact two-node thermal plant.
+//!
+//! Logged ambient, heater power and temperature observations are used. Heater gain and optional sensor
 //! offsets are linear parameters at each candidate time-constant pair.
+use crate::numeric::count_f64;
 use crate::{config::Scenario, dynamics::cascade, regression::Qr};
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
@@ -23,7 +25,7 @@ pub struct Options {
 #[derive(Debug, Clone, Copy)]
 pub struct Measurement {
     pub time_s: f64,
-    /// Inputs held over [time_s,next timestamp).
+    /// Inputs held over [`time_s,next` timestamp).
     pub ambient_c: f64,
     pub heater_w: f64,
     pub oven_c: Option<f64>,
@@ -183,13 +185,13 @@ impl Stats {
     fn add(&mut self, v: f64) {
         self.n += 1;
         self.sum += v;
-        self.square += v * v;
+        self.square = v.mul_add(v, self.square);
     }
     fn result(self) -> Option<SensorError> {
         (self.n > 0).then(|| SensorError {
             count: self.n,
-            bias_k: self.sum / self.n as f64,
-            rms_k: (self.square / self.n as f64).sqrt(),
+            bias_k: self.sum / count_f64(self.n),
+            rms_k: (self.square / count_f64(self.n)).sqrt(),
         })
     }
 }
@@ -218,7 +220,7 @@ fn compare(
     Ok(Validation {
         oven: s[0].result().ok_or("missing oven observations")?,
         crystal: s[1].result(),
-        normalized_rms: (normalized / obs.len() as f64).sqrt(),
+        normalized_rms: (normalized / count_f64(obs.len())).sqrt(),
     })
 }
 struct Fit {
@@ -267,13 +269,7 @@ fn fit_candidate(
     })
 }
 
-/// Fit the two-node oven/crystal model. Chronological training selects
-/// the time constants; held-out observations only evaluate the chosen fit.
-///
-/// # Errors
-/// Invalid measurement record, missing initial temperatures, inadequate
-/// excitation, invalid grid, excessive work or no physical candidate.
-pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report, String> {
+fn validate_measurements(opt: &Options, rows: &[Measurement]) -> Result<bool, String> {
     let crystal = !opt.crystal_tau_candidates_s.is_empty();
     let grid_ok = |g: &[f64]| {
         g.len() <= 128
@@ -306,6 +302,19 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
     {
         return Err("invalid thermal fit data or options".into());
     }
+    Ok(crystal)
+}
+
+struct PreparedFit {
+    crystal: bool,
+    initial: [f64; 2],
+    basis: Vec<Basis>,
+    training: Vec<Observation>,
+    heldout: Vec<Observation>,
+    crystal_grid: Vec<f64>,
+}
+fn prepare_fit(cfg: &Scenario, opt: &Options, rows: &[Measurement]) -> Result<PreparedFit, String> {
+    let crystal = validate_measurements(opt, rows)?;
     let initial_oven = rows[0].oven_c.ok_or("initial oven measurement missing")?;
     let initial_crystal = if crystal {
         rows[0]
@@ -338,15 +347,13 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
                 weight: 1.0 / opt.oven_measurement_sigma_k,
             });
         }
-        if crystal {
-            if let Some(value) = row.crystal_c {
-                dst.push(Observation {
-                    index: i,
-                    sensor: 1,
-                    value,
-                    weight: 1.0 / opt.crystal_measurement_sigma_k,
-                });
-            }
+        if crystal && let Some(value) = row.crystal_c {
+            dst.push(Observation {
+                index: i,
+                sensor: 1,
+                value,
+                weight: 1.0 / opt.crystal_measurement_sigma_k,
+            });
         }
     }
     for data in [&training, &heldout] {
@@ -370,6 +377,32 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
     {
         return Err("thermal candidate workload exceeds limit".into());
     }
+    Ok(PreparedFit {
+        crystal,
+        initial,
+        basis,
+        training,
+        heldout,
+        crystal_grid,
+    })
+}
+
+/// Fit the two-node oven/crystal model. Chronological training selects
+/// the time constants; held-out observations only evaluate the chosen fit.
+///
+/// # Errors
+/// Invalid measurement record, missing initial temperatures, inadequate
+/// excitation, invalid grid, excessive work or no physical candidate.
+pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report, String> {
+    let PreparedFit {
+        crystal,
+        initial,
+        basis,
+        training,
+        heldout,
+        crystal_grid,
+    } = prepare_fit(cfg, &opt, rows)?;
+    let [initial_oven, initial_crystal] = initial;
     let last_training = training.last().ok_or("missing training temperature")?.index;
     let training_rows = &rows[..=last_training];
     let mut best = None::<Fit>;

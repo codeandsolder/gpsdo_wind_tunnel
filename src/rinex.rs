@@ -3,7 +3,7 @@ use crate::ephemeris::{Epoch, parse_epoch};
 use std::io::BufRead;
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Metadata {
+pub struct Metadata {
     pub marker: String,
     pub marker_number: String,
     pub antenna_serial: String,
@@ -13,14 +13,14 @@ pub(crate) struct Metadata {
     pub clock_offsets_applied: Option<u8>,
 }
 #[derive(Debug, Clone)]
-pub(crate) struct SatelliteObservation {
+pub struct SatelliteObservation {
     pub satellite: String,
     pub code_m: [Option<f64>; 2],
     pub phase_cycles: [Option<f64>; 2],
     pub lli: [u8; 2],
     pub cn0_dbhz: [Option<f64>; 2],
 }
-pub(crate) enum Event {
+pub enum Event {
     Header(Metadata),
     Break,
     Epoch {
@@ -85,6 +85,31 @@ struct Header {
     phase: [Option<usize>; 2],
     cn0: [Option<usize>; 2],
 }
+fn select_observables(
+    metadata: Metadata,
+    types: &[String],
+    signals: &[String; 2],
+    dbhz: bool,
+) -> Result<Header, String> {
+    let lookup = |prefix: char, s: &str| types.iter().position(|v| *v == format!("{prefix}{s}"));
+    let code = [lookup('C', &signals[0]), lookup('C', &signals[1])];
+    let phase = [lookup('L', &signals[0]), lookup('L', &signals[1])];
+    if code.iter().any(Option::is_none) || phase.iter().any(Option::is_none) {
+        return Err("selected GPS code/carrier observables absent from header".into());
+    }
+    let cn0 = if dbhz {
+        [lookup('S', &signals[0]), lookup('S', &signals[1])]
+    } else {
+        [None; 2]
+    };
+    Ok(Header {
+        metadata,
+        code,
+        phase,
+        cn0,
+    })
+}
+
 fn header(
     first: &str,
     lines: &mut impl Iterator<Item = std::io::Result<String>>,
@@ -136,16 +161,16 @@ fn header(
                     );
                 }
             }
-            "MARKER NAME" => metadata.marker = data.trim().to_owned(),
-            "MARKER NUMBER" => metadata.marker_number = data.trim().to_owned(),
+            "MARKER NAME" => data.trim().clone_into(&mut metadata.marker),
+            "MARKER NUMBER" => data.trim().clone_into(&mut metadata.marker_number),
             "ANT # / TYPE" => {
-                metadata.antenna_serial = data
-                    .get(..20)
+                data.get(..20)
                     .ok_or("truncated antenna serial")?
                     .trim()
-                    .to_owned();
-                metadata.antenna_type =
-                    data.get(20..40).ok_or("truncated antenna type")?.to_owned();
+                    .clone_into(&mut metadata.antenna_serial);
+                data.get(20..40)
+                    .ok_or("truncated antenna type")?
+                    .clone_into(&mut metadata.antenna_type);
             }
             "ANTENNA: DELTA H/E/N" => {
                 let v = parse_triple(data)?;
@@ -157,7 +182,7 @@ fn header(
                     data.trim()
                         .parse::<u8>()
                         .map_err(|_| "invalid clock offset flag")?,
-                )
+                );
             }
             "TIME OF FIRST OBS" => gps = data.split_whitespace().last() == Some("GPS"),
             "SIGNAL STRENGTH UNIT" => dbhz = data.trim() == "DBHZ",
@@ -172,24 +197,7 @@ fn header(
                 if !gps || count != Some(types.len()) || types.len() > 128 {
                     return Err("missing GPS time or inconsistent observation types".into());
                 }
-                let lookup =
-                    |prefix: char, s: &str| types.iter().position(|v| *v == format!("{prefix}{s}"));
-                let code = [lookup('C', &signals[0]), lookup('C', &signals[1])];
-                let phase = [lookup('L', &signals[0]), lookup('L', &signals[1])];
-                if code.iter().any(Option::is_none) || phase.iter().any(Option::is_none) {
-                    return Err("selected GPS code/carrier observables absent from header".into());
-                }
-                let cn0 = if dbhz {
-                    [lookup('S', &signals[0]), lookup('S', &signals[1])]
-                } else {
-                    [None; 2]
-                };
-                return Ok(Header {
-                    code,
-                    phase,
-                    cn0,
-                    metadata,
-                });
+                return select_observables(metadata, &types, signals, dbhz);
             }
             _ => {}
         }
@@ -197,7 +205,7 @@ fn header(
     Err("truncated RINEX header".into())
 }
 
-pub(crate) fn read_observations(
+pub fn read_observations(
     reader: impl BufRead,
     signals: &[String; 2],
     mut event: impl FnMut(Event) -> Result<(), String>,

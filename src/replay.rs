@@ -1,8 +1,12 @@
-//! Empirical receiver-output error replay. Input residuals are relative to an
+//! Empirical receiver-output error replay.
+//!
+//! Input residuals are relative to an
 //! explicitly identified external comparison reference, not absolute clock truth.
 //! A rate record describes the interval ending at its phase epoch.
 use crate::config::Scenario;
+use crate::numeric::count_f64;
 use crate::rx::{Fix, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
+use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -78,7 +82,7 @@ impl ReplayTrace {
                     && rate_error.is_finite()
                     && self.rate_sigma > 0.0 =>
                 {
-                    valid = true
+                    valid = true;
                 }
                 _ => return Err(format!("invalid empirical replay sample {i}")),
             }
@@ -100,13 +104,19 @@ impl ReplayTrace {
     /// Invalid trace metadata or a scenario outside the simulation limits.
     pub fn into_scenario(self) -> Result<Scenario, String> {
         self.validate(self.period_s)?;
-        let mut cfg = Scenario::default();
-        cfg.step_s = self.period_s.min(1.0);
-        let steps = (self.period_s / cfg.step_s).round();
-        cfg.step_s = self.period_s / steps;
-        cfg.receiver_period_steps = steps as u32;
-        cfg.duration_s = self.start_s + self.period_s * (self.samples.len() - 1) as f64;
-        cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
+        let steps = (self.period_s / self.period_s.min(1.0)).round();
+        let duration_s = self
+            .period_s
+            .mul_add(count_f64(self.samples.len() - 1), self.start_s);
+        let mut cfg = Scenario {
+            step_s: self.period_s / steps,
+            receiver_period_steps: steps
+                .to_u32()
+                .ok_or("replay cadence exceeds receiver step range")?,
+            duration_s,
+            warmup_s: 7200.0_f64.min(duration_s / 10.0),
+            ..Scenario::default()
+        };
         cfg.controller.natural_period_s = cfg.controller.natural_period_s.max(20.0 * self.period_s);
         cfg.rx.stages.clear();
         cfg.rx.calibrated_delay_s = 0.0;
@@ -117,18 +127,14 @@ impl ReplayTrace {
         Ok(cfg)
     }
 
-    #[must_use]
+    #[must_use = "the returned sample distinguishes missing measurements from valid replay epochs"]
     pub fn at(&self, time_s: f64) -> Option<ReplaySample> {
         let index = (time_s - self.start_s) / self.period_s;
         let rounded = index.round();
-        if !index.is_finite()
-            || rounded < 0.0
-            || (index - rounded).abs() > 1e-7
-            || rounded >= self.samples.len() as f64
-        {
+        if !index.is_finite() || rounded < 0.0 || (index - rounded).abs() > 1e-7 {
             return None;
         }
-        self.samples.get(rounded as usize).copied()
+        self.samples.get(rounded.to_usize()?).copied()
     }
 }
 
@@ -141,7 +147,7 @@ pub struct ReplayReceiver<'a> {
 }
 
 impl<'a> ReplayReceiver<'a> {
-    #[must_use]
+    #[must_use = "the returned receiver contains the replay state"]
     pub fn new(cfg: &'a Scenario, trace: &'a ReplayTrace) -> Self {
         Self {
             cfg,
@@ -173,14 +179,22 @@ impl<'a> ReplayReceiver<'a> {
             ((epoch.time_s - time - epoch.dt).abs() < epoch.dt * 1e-7)
                 .then_some((phase - last) / epoch.dt + error)
         });
-        let (delay_phase_var, delay_rate_var) = self.front_end.variance(&self.cfg.rx, epoch.dt);
+        let (delay_phase_var, delay_rate_var) = ReceiverFrontEnd::variance(&self.cfg.rx, epoch.dt);
         Some(Fix {
             time_s: epoch.time_s,
-            phase_s: self.front_end.timestamp(self.cfg, epoch, phase + error_s),
+            phase_s: ReceiverFrontEnd::timestamp(self.cfg, epoch, phase + error_s),
             frequency,
-            phase_sigma_s: (self.trace.phase_sigma_s.powi(2) + delay_phase_var).sqrt(),
-            frequency_sigma: frequency
-                .map(|_| (self.trace.rate_sigma.powi(2) + delay_rate_var).sqrt()),
+            phase_sigma_s: self
+                .trace
+                .phase_sigma_s
+                .mul_add(self.trace.phase_sigma_s, delay_phase_var)
+                .sqrt(),
+            frequency_sigma: frequency.map(|_| {
+                self.trace
+                    .rate_sigma
+                    .mul_add(self.trace.rate_sigma, delay_rate_var)
+                    .sqrt()
+            }),
             // Aggregated empirical traces need not identify individual satellites.
             satellites: 0,
             position_delta_m: [0.0; 3],
