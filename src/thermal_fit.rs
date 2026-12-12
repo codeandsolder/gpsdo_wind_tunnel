@@ -76,58 +76,32 @@ pub fn read_measurements(
     reader: impl BufRead,
     fit_crystal: bool,
 ) -> Result<Vec<Measurement>, String> {
-    let mut lines = reader.lines();
-    let header = lines
-        .next()
-        .ok_or("empty thermal CSV")?
-        .map_err(|e| e.to_string())?;
-    let fields: Vec<_> = header.split(',').map(str::trim).collect();
-    let lookup = |name: &str| -> Result<usize, String> {
-        let v: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| (*f == name).then_some(i))
-            .collect();
-        if let [i] = v.as_slice() {
-            Ok(*i)
+    use crate::numeric_csv::{NumericCsv, number, optional_number};
+    let mut csv = NumericCsv::new(reader)?;
+    let oven = csv.column("oven_c")?;
+    let columns = [
+        csv.column("time_s")?,
+        csv.column("ambient_c")?,
+        csv.column("heater_w")?,
+        oven,
+        if fit_crystal {
+            csv.column("crystal_c")?
         } else {
-            Err(format!("expected one CSV column {name}"))
-        }
-    };
-    let ti = lookup("time_s")?;
-    let ai = lookup("ambient_c")?;
-    let hi = lookup("heater_w")?;
-    let oi = lookup("oven_c")?;
-    let ci = if fit_crystal {
-        Some(lookup("crystal_c")?)
-    } else {
-        None
-    };
+            oven
+        },
+    ];
     let mut out = Vec::new();
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let row: Vec<_> = line.split(',').map(str::trim).collect();
-        if row.len() != fields.len() {
-            return Err("thermal CSV row length differs from header".into());
-        }
-        let number = |i: usize| {
-            row[i]
-                .parse::<f64>()
-                .map_err(|_| format!("invalid numeric column {}", fields[i]))
-        };
-        let optional = |i: usize| {
-            if row[i].is_empty() {
-                Ok(None)
-            } else {
-                number(i).map(Some)
-            }
-        };
+    while let Some([time, ambient, heater, oven, crystal]) = csv.next(columns)? {
         out.push(Measurement {
-            time_s: number(ti)?,
-            ambient_c: number(ai)?,
-            heater_w: number(hi)?,
-            oven_c: optional(oi)?,
-            crystal_c: ci.map_or(Ok(None), optional)?,
+            time_s: number(time, "time_s")?,
+            ambient_c: number(ambient, "ambient_c")?,
+            heater_w: number(heater, "heater_w")?,
+            oven_c: optional_number(oven, "oven_c")?,
+            crystal_c: if fit_crystal {
+                optional_number(crystal, "crystal_c")?
+            } else {
+                None
+            },
         });
         if out.len() > 1_000_001 {
             return Err("thermal record exceeds sample limit".into());
@@ -255,7 +229,7 @@ fn fit_candidate(
         .map(|o| (o.value - base[o.index][o.sensor]) * o.weight)
         .collect();
     let qr = Qr::new(&design, training.len())?;
-    let coefficients = qr.solve(&y);
+    let coefficients = qr.solve(&y)?;
     if coefficients.iter().any(|v| !v.is_finite()) || coefficients[0] <= 0.0 {
         return Err("nonpositive heater gain or nonfinite thermal coefficients".into());
     }

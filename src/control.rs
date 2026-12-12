@@ -1,6 +1,6 @@
 //! Disciplined oscillator controller implementations. Only receiver observations
 //! and the controller's own command enter the estimator; simulated truth is private.
-use crate::config::{ControlMode, Controller, Scenario};
+use crate::config::{ControlMode, Controller, ValidatedScenario};
 use crate::rx::Fix;
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -27,7 +27,8 @@ pub struct Loop<'a> {
 }
 impl<'a> Loop<'a> {
     #[must_use = "the returned controller owns its discipline state"]
-    pub fn new(scenario: &'a Scenario) -> Self {
+    pub fn new(validated: ValidatedScenario<'a>) -> Self {
+        let scenario = validated.get();
         let cfg = &scenario.controller;
         let bounds = crate::actuator::Actuator::command_bounds(&scenario.oscillator);
         let receiver_period_s = scenario.step_s * f64::from(scenario.receiver_period_steps);

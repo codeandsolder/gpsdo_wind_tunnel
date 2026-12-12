@@ -1,6 +1,6 @@
 //! Observation-domain GNSS receiver: dynamic geometry, error processes, RF cascade,
 //! tracking-state surrogates and surveyed-position or joint position/clock WLS.
-use crate::config::{ObservationMode, Receiver, Scenario, Signal};
+use crate::config::{ObservationMode, Receiver, Scenario, Signal, ValidatedScenario};
 use crate::noise::{Ou, normal, quantize, uniform};
 use crate::orbit::{self, C, Vec3, add, dot, norm, scale, sub};
 use crate::signal::{self, MAX_SIGNALS};
@@ -18,17 +18,29 @@ pub struct RfBudget {
 }
 #[must_use = "the returned cascade budget determines receiver sensitivity"]
 pub fn rf_budget(rx: &Receiver) -> RfBudget {
-    let mut gain = 1.0;
-    let mut factor = 1.0;
+    // Friis in the log domain: a long cascade can exceed f64's linear
+    // dynamic range even though its dB representation is perfectly finite.
+    const DB_TO_NEPER: f64 = std::f64::consts::LN_10 / 10.0;
+    let mut gain_db = 0.0;
+    let mut log_factor = 0.0_f64;
     let mut loss = 0.0;
     for stage in &rx.stages {
-        factor += (10.0_f64.powf(stage.noise_figure_db / 10.0) - 1.0) / gain;
-        gain *= 10.0_f64.powf(stage.gain_db / 10.0);
+        if stage.noise_figure_db > 0.0 {
+            let term = f64::mul_add(
+                gain_db,
+                -DB_TO_NEPER,
+                (stage.noise_figure_db * DB_TO_NEPER).exp_m1().ln(),
+            );
+            let high = log_factor.max(term);
+            let low = log_factor.min(term);
+            log_factor = high + (low - high).exp().ln_1p();
+        }
+        gain_db += stage.gain_db;
         loss += stage.implementation_loss_db;
     }
     RfBudget {
-        gain_db: 10.0 * gain.log10(),
-        noise_figure_db: 10.0 * factor.log10(),
+        gain_db,
+        noise_figure_db: log_factor / DB_TO_NEPER,
         implementation_loss_db: loss,
     }
 }
@@ -249,6 +261,30 @@ pub trait TimingReceiver {
     fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix>;
 }
 
+/// Delay both successful and missing observations by the same number of epochs.
+pub(crate) struct FixLatency {
+    epochs: usize,
+    queue: VecDeque<Option<Fix>>,
+}
+
+impl FixLatency {
+    pub(crate) const fn new(epochs: u32) -> Self {
+        Self {
+            epochs: epochs as usize,
+            queue: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, fix: Option<Fix>) -> Option<Fix> {
+        self.queue.push_back(fix);
+        if self.queue.len() > self.epochs {
+            self.queue.pop_front().flatten()
+        } else {
+            None
+        }
+    }
+}
+
 /// Shared physical timing path, applied before phase quantization and
 /// timestamp jitter. Replay inputs are already corrected for their original
 /// receiver, so these parameters represent *additional* simulated effects.
@@ -317,7 +353,7 @@ pub struct GnssReceiver<'a> {
     front_end: ReceiverFrontEnd,
     multipath: crate::multipath::Resolved,
     observations: Vec<Observation>,
-    queue: VecDeque<Option<Fix>>,
+    latency: FixLatency,
 }
 
 struct ChannelContext<'a> {
@@ -624,6 +660,11 @@ impl<'a> GnssReceiver<'a> {
     /// # Errors
     /// Invalid receiver or scenario configuration.
     pub fn new(cfg: &'a Scenario) -> Result<Self, String> {
+        Self::from_validated(ValidatedScenario::new(cfg)?)
+    }
+
+    pub(crate) fn from_validated(validated: ValidatedScenario<'a>) -> Result<Self, String> {
+        let cfg = validated.get();
         let (site, up) = orbit::site_ecef(&cfg.site);
         let count = if cfg.sky.recorded.tracks.is_empty() {
             (cfg.sky.planes * cfg.sky.satellites_per_plane) as usize
@@ -646,7 +687,7 @@ impl<'a> GnssReceiver<'a> {
             front_end: ReceiverFrontEnd::new(&cfg.rx),
             multipath,
             observations: Vec::with_capacity(count),
-            queue: VecDeque::new(),
+            latency: FixLatency::new(cfg.rx.latency_epochs),
         })
     }
 
@@ -748,12 +789,7 @@ impl<'a> GnssReceiver<'a> {
 impl TimingReceiver for GnssReceiver<'_> {
     fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
         let fix = self.measure(epoch);
-        self.queue.push_back(fix);
-        if self.queue.len() > self.cfg.rx.latency_epochs as usize {
-            self.queue.pop_front().flatten()
-        } else {
-            None
-        }
+        self.latency.push(fix)
     }
 }
 

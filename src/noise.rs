@@ -35,9 +35,10 @@ pub struct Ou {
 }
 impl Ou {
     pub fn advance(&mut self, sigma: f64, tau: f64, dt: f64, z: f64) -> f64 {
-        let a = (-dt / tau).exp();
+        let ratio = dt / tau;
+        let a = (-ratio).exp();
         let value = self.value.map_or(sigma * z, |v| {
-            ((-(-2.0 * dt / tau).exp_m1()).sqrt() * sigma).mul_add(z, a * v)
+            ((-(-2.0 * ratio).exp_m1()).sqrt() * sigma).mul_add(z, a * v)
         });
         self.value = Some(value);
         value

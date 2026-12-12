@@ -1,6 +1,7 @@
 //! Convert exact-reference station comparisons into simulator error traces.
 //! Do not reconstruct a 1 Hz absolute reference from sparse published clocks.
 use crate::numeric::count_f64;
+use crate::numeric_csv::{NumericCsv, number, optional_number};
 use crate::replay::{ReplaySample, ReplayTrace};
 use crate::station::Report;
 use num_traits::ToPrimitive;
@@ -52,19 +53,6 @@ pub struct ExportReport {
     pub end_product_s: f64,
 }
 
-fn number(text: &str) -> Result<Option<f64>, String> {
-    if text.is_empty() {
-        return Ok(None);
-    }
-    let x = text
-        .parse::<f64>()
-        .map_err(|_| "invalid station CSV number")?;
-    if !x.is_finite() {
-        return Err("nonfinite station CSV number".into());
-    }
-    Ok(Some(x))
-}
-
 fn read_epochs(
     reader: impl BufRead,
     variant: &str,
@@ -79,23 +67,12 @@ fn read_epochs(
         "learned_weights_wet_prior" => "learned_wet_clock_s",
         _ => return Err("unknown station replay variant".into()),
     };
-    let mut lines = reader.lines();
-    let header = lines
-        .next()
-        .ok_or("empty station CSV")?
-        .map_err(|e| e.to_string())?;
-    let fields: Vec<_> = header.split(',').collect();
-    let lookup = |name: &str| {
-        fields
-            .iter()
-            .position(|v| *v == name)
-            .ok_or_else(|| format!("station CSV lacks {name}"))
-    };
-    let indices = [
-        lookup("time_s")?,
-        lookup(column)?,
-        lookup("reference_clock_s")?,
-        lookup("carrier_rate")?,
+    let mut csv = NumericCsv::new(reader)?;
+    let columns = [
+        csv.column("time_s")?,
+        csv.column(column)?,
+        csv.column("reference_clock_s")?,
+        csv.column("carrier_rate")?,
     ];
     let mut output = Vec::new();
     let mut previous_time = None;
@@ -103,17 +80,12 @@ fn read_epochs(
     let mut reference_origin = None;
     let mut integral = 0.0;
     let mut complete = false;
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let values: Vec<_> = line.split(',').collect();
-        if values.len() != fields.len() {
-            return Err("station CSV row has different column count".into());
-        }
+    while let Some([time, phase, reference, rate]) = csv.next(columns)? {
         let row = Row {
-            t: number(values[indices[0]])?.ok_or("station timestamp missing")?,
-            phase: number(values[indices[1]])?,
-            reference: number(values[indices[2]])?,
-            rate: number(values[indices[3]])?,
+            t: number(time, "time_s")?,
+            phase: optional_number(phase, column)?,
+            reference: optional_number(reference, "reference_clock_s")?,
+            rate: optional_number(rate, "carrier_rate")?,
         };
         if previous_time.is_some_and(|p| row.t <= p) {
             return Err("unordered station CSV epochs".into());

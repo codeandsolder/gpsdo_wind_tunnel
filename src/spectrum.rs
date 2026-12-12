@@ -161,6 +161,56 @@ fn validate_welch(
     Ok((n, hop, candidates, bins))
 }
 
+fn cross_spectra(
+    signals: &[Signal<'_>],
+    auto: &[Vec<f64>],
+    pairs: &[(usize, usize)],
+    cross: Vec<Vec<Complex<f64>>>,
+    accepted: usize,
+    scale: impl Fn(usize) -> f64,
+) -> Result<Vec<CrossSpectrum>, String> {
+    let mut cross_spectra = Vec::with_capacity(pairs.len());
+    for (&(i, j), values) in pairs.iter().zip(cross) {
+        let bins = values.len();
+        let mut s = CrossSpectrum {
+            input: signals[i].name.into(),
+            output: signals[j].name.into(),
+            real: Vec::with_capacity(bins),
+            imaginary: Vec::with_capacity(bins),
+            coherence: Vec::with_capacity(bins),
+            transfer_real: Vec::with_capacity(bins),
+            transfer_imaginary: Vec::with_capacity(bins),
+        };
+        for (k, value) in values.into_iter().enumerate() {
+            let v = value * scale(k);
+            if !v.re.is_finite() || !v.im.is_finite() {
+                return Err("nonfinite cross spectral density".into());
+            }
+            let xx = auto[i][k];
+            let yy = auto[j][k];
+            s.real.push(v.re);
+            s.imaginary.push(v.im);
+            s.coherence.push(if xx > 0.0 && yy > 0.0 && accepted > 1 {
+                Some((v.norm() / xx.sqrt() / yy.sqrt()).powi(2).clamp(0.0, 1.0))
+            } else {
+                None
+            });
+            let transfer = |part: f64| {
+                if xx > 0.0 {
+                    let ratio = part / xx;
+                    ratio.is_finite().then_some(ratio)
+                } else {
+                    None
+                }
+            };
+            s.transfer_real.push(transfer(v.re));
+            s.transfer_imaginary.push(transfer(v.im));
+        }
+        cross_spectra.push(s);
+    }
+    Ok(cross_spectra)
+}
+
 /// Periodic Hann window, per-segment mean removal, one-sided normalization.
 ///
 /// Every accepted segment must contain finite values for every signal.
@@ -188,6 +238,9 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         accepted,
     } = accumulate(signals, cfg, &window)?;
     let density_scale = cfg.step_s / (energy * count_f64(accepted));
+    if !density_scale.is_finite() || density_scale <= 0.0 {
+        return Err("unrepresentable Welch normalization".into());
+    }
     let scale = |k: usize| {
         if k == 0 || k == n / 2 {
             density_scale
@@ -198,36 +251,22 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
     for density in &mut auto {
         for (k, v) in density.iter_mut().enumerate() {
             *v *= scale(k);
+            if !v.is_finite() {
+                return Err("nonfinite auto spectral density".into());
+            }
         }
     }
-    let mut cross_spectra = Vec::with_capacity(pairs.len());
-    for (&(i, j), values) in pairs.iter().zip(cross) {
-        let mut s = CrossSpectrum {
-            input: signals[i].name.into(),
-            output: signals[j].name.into(),
-            real: Vec::with_capacity(bins),
-            imaginary: Vec::with_capacity(bins),
-            coherence: Vec::with_capacity(bins),
-            transfer_real: Vec::with_capacity(bins),
-            transfer_imaginary: Vec::with_capacity(bins),
-        };
-        for (k, value) in values.into_iter().enumerate() {
-            let v = value * scale(k);
-            let xx = auto[i][k];
-            let yy = auto[j][k];
-            s.real.push(v.re);
-            s.imaginary.push(v.im);
-            s.coherence.push(if xx > 0.0 && yy > 0.0 && accepted > 1 {
-                Some((v.norm() / xx.sqrt() / yy.sqrt()).powi(2).clamp(0.0, 1.0))
-            } else {
-                None
-            });
-            s.transfer_real.push((xx > 0.0).then_some(v.re / xx));
-            s.transfer_imaginary.push((xx > 0.0).then_some(v.im / xx));
-        }
-        cross_spectra.push(s);
-    }
+    let cross_spectra = cross_spectra(signals, &auto, &pairs, cross, accepted, scale)?;
     let resolution = 1.0 / (count_f64(n) * cfg.step_s);
+    let bandwidth = energy / (weight_sum.powi(2) * cfg.step_s);
+    if !resolution.is_finite()
+        || resolution <= 0.0
+        || !bandwidth.is_finite()
+        || bandwidth <= 0.0
+        || !(count_f64(bins - 1) * resolution).is_finite()
+    {
+        return Err("unrepresentable Welch frequency grid".into());
+    }
     let autos = signals
         .iter()
         .zip(auto)
@@ -244,7 +283,7 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         candidate_segments: candidates,
         accepted_segments: accepted,
         resolution_hz: resolution,
-        equivalent_noise_bandwidth_hz: energy / (weight_sum.powi(2) * cfg.step_s),
+        equivalent_noise_bandwidth_hz: bandwidth,
         frequencies_hz: (0..bins).map(|k| count_f64(k) * resolution).collect(),
         auto: autos,
         cross: cross_spectra,
@@ -272,6 +311,8 @@ pub fn analyze_trace(
     cfg: &crate::config::Scenario,
     segment_samples: usize,
 ) -> Result<TraceSpectra, String> {
+    cfg.validate()?;
+    crate::metrics::validate_grid(rows, cfg.step_s)?;
     let first = rows.partition_point(|r| r.time_s < cfg.warmup_s || r.time_s == 0.0);
     let after = &rows[first..];
     let definitions: [TraceChannel; 10] = [

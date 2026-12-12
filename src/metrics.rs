@@ -23,6 +23,9 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
         return None;
     }
     let tau = count_f64(m) * dt;
+    if !tau.is_finite() || phase.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
     let terms = phase.len() - 2 * m;
     let mut sum = 0.0;
     let mut diffs = Vec::with_capacity(terms);
@@ -68,11 +71,19 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
             }
         }
     }
+    let tdev = mdev.map(|a| tau * a / 3.0_f64.sqrt());
+    if !adev.is_finite()
+        || !mtie.is_finite()
+        || mdev.is_some_and(|x| !x.is_finite())
+        || tdev.is_some_and(|x| !x.is_finite())
+    {
+        return None;
+    }
     Some(Stability {
         tau_s: tau,
         overlapping_adev: adev,
         modified_adev: mdev,
-        tdev_s: mdev.map(|a| tau * a / 3.0_f64.sqrt()),
+        tdev_s: tdev,
         mtie_s: mtie,
         adev_terms: terms,
     })
@@ -87,32 +98,32 @@ pub struct Metrics {
     pub frequency_rms: f64,
     pub crystal_rms_k: f64,
     pub fix_availability: f64,
+    /// Longest interval without a newly delivered fix, clipped to the analysis window.
+    /// Includes ordinary inter-fix intervals, even when no outage occurs.
     pub max_holdover_s: f64,
     pub saturation_fraction: f64,
     pub actuator_code_activity_per_s: f64,
     pub actuator_switching_phase_rate: f64,
     pub stability: Vec<Stability>,
 }
-/// Compute clock, thermal, availability and stability metrics after warmup.
-///
-/// # Errors
-/// Insufficient samples or invalid averaging intervals.
-pub fn summarize(
-    rows: &[Sample],
-    dt: f64,
-    warmup_s: f64,
-    taus: &[f64],
-    bounds: [f64; 2],
-    setpoint: f64,
-) -> Result<Metrics, String> {
-    let first = rows.partition_point(|s| s.time_s < warmup_s);
-    let rows = &rows[first..];
-    if rows.len() < 3 {
-        return Err("insufficient post-warmup samples".into());
+pub(crate) fn validate_grid(rows: &[Sample], dt: f64) -> Result<(), String> {
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err("invalid sample interval".into());
     }
-    let n = count_f64(rows.len());
-    let phase: Vec<_> = rows.iter().map(|s| s.phase_s).collect();
-    let mut hold = 0.0_f64;
+    let origin = rows.first().ok_or("no simulation samples")?.time_s;
+    for (i, row) in rows.iter().enumerate() {
+        row.validate()?;
+        if ((row.time_s - origin) / dt - count_f64(i)).abs() > 1e-7
+            || (row.fix_phase_s.is_some() && !row.receiver_epoch)
+        {
+            return Err(format!("invalid metric sample grid or fix at index {i}"));
+        }
+    }
+    Ok(())
+}
+
+fn availability(rows: &[Sample]) -> (f64, f64) {
+    let mut last_update = rows[0].time_s;
     let mut max_hold = 0.0_f64;
     let mut fixes = 0_u64;
     let mut epochs = 0_u64;
@@ -120,16 +131,23 @@ pub fn summarize(
         if row.receiver_epoch {
             epochs += 1;
         }
+        // The command is held until the next fix arrives, including the
+        // interval ending at that fix. Clip the first gap to the analysis window.
+        max_hold = max_hold.max(row.time_s - last_update);
         if row.fix_phase_s.is_some() {
             fixes += 1;
-            hold = 0.0;
-        } else {
-            hold += dt;
-            max_hold = max_hold.max(hold);
+            last_update = row.time_s;
         }
     }
-    let frequency_rows = &rows[1..];
-    let nf = count_f64(frequency_rows.len());
+    let fraction = if epochs == 0 {
+        0.0
+    } else {
+        count_f64(fixes) / count_f64(epochs)
+    };
+    (fraction, max_hold)
+}
+
+fn stability_series(phase: &[f64], dt: f64, taus: &[f64]) -> Result<Vec<Stability>, String> {
     let mut out = Vec::new();
     for &tau in taus {
         if !tau.is_finite() || tau < dt {
@@ -144,11 +162,50 @@ pub fn summarize(
                 "averaging interval {tau} is not a multiple of {dt}"
             ));
         }
-        if let Some(s) = stability(&phase, dt, m) {
-            out.push(s);
+        if m <= (phase.len() - 1) / 2 {
+            out.push(
+                stability(phase, dt, m).ok_or_else(|| format!("nonfinite stability at {tau} s"))?,
+            );
         }
     }
-    Ok(Metrics {
+    Ok(out)
+}
+
+/// Compute clock, thermal, availability and stability metrics after warmup.
+///
+/// # Errors
+/// Insufficient samples or invalid averaging intervals.
+pub fn summarize(
+    rows: &[Sample],
+    dt: f64,
+    warmup_s: f64,
+    taus: &[f64],
+    bounds: [f64; 2],
+    setpoint: f64,
+) -> Result<Metrics, String> {
+    if !dt.is_finite()
+        || dt <= 0.0
+        || !warmup_s.is_finite()
+        || warmup_s < 0.0
+        || !setpoint.is_finite()
+        || !bounds.iter().all(|v| v.is_finite())
+        || bounds[0] > bounds[1]
+    {
+        return Err("invalid metric time grid, setpoint or command bounds".into());
+    }
+    validate_grid(rows, dt)?;
+    let first = rows.partition_point(|s| s.time_s < warmup_s);
+    let rows = &rows[first..];
+    if rows.len() < 3 {
+        return Err("insufficient post-warmup samples".into());
+    }
+    let n = count_f64(rows.len());
+    let phase: Vec<_> = rows.iter().map(|s| s.phase_s).collect();
+    let (fix_availability, max_hold) = availability(rows);
+    let frequency_rows = &rows[1..];
+    let nf = count_f64(frequency_rows.len());
+    let out = stability_series(&phase, dt, taus)?;
+    let metrics = Metrics {
         phase_rms_s: (phase.iter().map(|x| x * x).sum::<f64>() / n).sqrt(),
         phase_mean_s: phase.iter().sum::<f64>() / n,
         phase_peak_abs_s: phase.iter().map(|x| x.abs()).fold(0.0, f64::max),
@@ -169,11 +226,7 @@ pub fn summarize(
             .sum::<f64>()
             / n)
             .sqrt(),
-        fix_availability: if epochs == 0 {
-            0.0
-        } else {
-            count_f64(fixes) / count_f64(epochs)
-        },
+        fix_availability,
         max_holdover_s: max_hold,
         saturation_fraction: count_f64(
             rows.iter()
@@ -191,7 +244,27 @@ pub fn summarize(
             .sum::<f64>()
             / (nf * dt),
         stability: out,
-    })
+    };
+    if [
+        metrics.phase_rms_s,
+        metrics.phase_mean_s,
+        metrics.phase_peak_abs_s,
+        metrics.frequency_mean,
+        metrics.frequency_rms,
+        metrics.crystal_rms_k,
+        metrics.fix_availability,
+        metrics.max_holdover_s,
+        metrics.saturation_fraction,
+        metrics.actuator_code_activity_per_s,
+        metrics.actuator_switching_phase_rate,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+    {
+        Ok(metrics)
+    } else {
+        Err("nonfinite metric result".into())
+    }
 }
 
 #[must_use = "the returned averaging intervals define the stability analysis"]

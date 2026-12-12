@@ -29,6 +29,14 @@ pub fn cascade_coupling(dt: f64, tau: [f64; 2]) -> f64 {
     let [to, tc] = tau;
     let ro = dt / to;
     let rc = dt / tc;
+    // A positive but subnormal time constant can make the ratio overflow.
+    // These are the exact instantaneous-pole limits.
+    if ro.is_infinite() {
+        return 0.0;
+    }
+    if rc.is_infinite() {
+        return (-ro).exp();
+    }
     let d = rc - ro;
     if d == 0.0 {
         return rc * (-rc).exp();

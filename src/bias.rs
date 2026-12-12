@@ -13,7 +13,7 @@ struct Entry {
 }
 #[derive(Debug, Clone)]
 pub struct BiasTable {
-    entries: BTreeMap<(String, String), Vec<Entry>>,
+    entries: BTreeMap<String, BTreeMap<String, Vec<Entry>>>,
     pub clock_reference: [String; 2],
     pub antenna_model: String,
 }
@@ -46,7 +46,7 @@ impl BiasTable {
         let mut model = String::new();
         let mut clock_reference = None;
         let mut section = false;
-        let mut entries = BTreeMap::<(String, String), Vec<Entry>>::new();
+        let mut entries = BTreeMap::<String, BTreeMap<String, Vec<Entry>>>::new();
         for line in text.lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
             match fields.as_slice() {
@@ -99,7 +99,9 @@ impl BiasTable {
                 return Err("nonconstant code OSB slope is unsupported".into());
             }
             entries
-                .entry((sat.to_owned(), signal.to_owned()))
+                .entry(sat.to_owned())
+                .or_default()
+                .entry(signal.to_owned())
                 .or_default()
                 .push(Entry {
                     start_s: start,
@@ -114,7 +116,7 @@ impl BiasTable {
         }
         let clock_reference =
             clock_reference.ok_or("GPS code clock datum missing from Bias-SINEX")?;
-        for series in entries.values_mut() {
+        for series in entries.values_mut().flat_map(BTreeMap::values_mut) {
             series.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
             if series.windows(2).any(|p| p[0].end_s > p[1].start_s) {
                 return Err("overlapping GPS code OSB intervals".into());
@@ -128,7 +130,7 @@ impl BiasTable {
     }
 
     pub(crate) fn code_m(&self, sat: &str, signal: &str, time_s: f64) -> Option<f64> {
-        let series = self.entries.get(&(sat.to_owned(), signal.to_owned()))?;
+        let series = self.entries.get(sat)?.get(signal)?;
         let end = series.partition_point(|v| v.start_s <= time_s);
         let entry = series.get(end.checked_sub(1)?)?;
         (time_s < entry.end_s).then_some(entry.bias_m)

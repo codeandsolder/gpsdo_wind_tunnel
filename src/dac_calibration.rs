@@ -128,48 +128,19 @@ pub struct Report {
 /// # Errors
 /// Invalid header, malformed or nonfinite measurement, excessive rows.
 pub fn read_measurements(reader: impl BufRead) -> Result<Vec<Measurement>, String> {
-    let mut lines = reader.lines();
-    let header = lines
-        .next()
-        .ok_or("empty DAC CSV")?
-        .map_err(|e| e.to_string())?;
-    let fields: Vec<_> = header.split(',').map(str::trim).collect();
-    let lookup = |name: &str| -> Result<usize, String> {
-        let indices: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| (*f == name).then_some(i))
-            .collect();
-        if let [i] = indices.as_slice() {
-            Ok(*i)
-        } else {
-            Err(format!("expected one CSV column {name}"))
-        }
-    };
-    let ti = lookup("time_s")?;
-    let ci = lookup("code")?;
-    let fi = lookup("fractional_frequency")?;
+    use crate::numeric_csv::{NumericCsv, number};
+    let mut csv = NumericCsv::new(reader)?;
+    let columns = [
+        csv.column("time_s")?,
+        csv.column("code")?,
+        csv.column("fractional_frequency")?,
+    ];
     let mut out = Vec::new();
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let row: Vec<_> = line.split(',').map(str::trim).collect();
-        if row.len() != fields.len() {
-            return Err("DAC CSV row length differs from header".into());
-        }
-        let time_s = row[ti]
-            .parse::<f64>()
-            .map_err(|_| "invalid DAC timestamp")?;
-        let code = row[ci].parse::<i64>().map_err(|_| "invalid DAC code")?;
-        let fractional_frequency = row[fi]
-            .parse::<f64>()
-            .map_err(|_| "invalid DAC fractional frequency")?;
-        if !time_s.is_finite() || !fractional_frequency.is_finite() {
-            return Err("nonfinite DAC measurement".into());
-        }
+    while let Some([time, code, frequency]) = csv.next(columns)? {
         out.push(Measurement {
-            time_s,
-            code,
-            fractional_frequency,
+            time_s: number(time, "time_s")?,
+            code: code.parse().map_err(|_| "invalid DAC code")?,
+            fractional_frequency: number(frequency, "fractional_frequency")?,
         });
         if out.len() > 10_000_000 {
             return Err("DAC measurement count exceeds limit".into());

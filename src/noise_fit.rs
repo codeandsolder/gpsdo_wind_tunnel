@@ -4,6 +4,7 @@
 //! the interval-integrated processes used by the simulator.
 use crate::config::Scenario;
 use crate::numeric::count_f64;
+use crate::numeric_csv::{NumericCsv, number, optional_number};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
@@ -154,40 +155,12 @@ impl Options {
 /// Invalid header, grid, timestamps or nonfinite measurements.
 pub fn read_phase(reader: impl BufRead, opt: &Options) -> Result<Vec<Option<f64>>, String> {
     opt.validate()?;
-    let mut lines = reader.lines();
-    let header = lines
-        .next()
-        .ok_or("empty phase CSV")?
-        .map_err(|e| e.to_string())?;
-    let fields: Vec<_> = header.split(',').map(str::trim).collect();
-    let unique = |name: &str| -> Result<usize, String> {
-        let indices: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| (*f == name).then_some(i))
-            .collect();
-        if let [i] = indices.as_slice() {
-            Ok(*i)
-        } else {
-            Err(format!("expected one CSV column {name}"))
-        }
-    };
-    let ti = unique("time_s")?;
-    let xi = unique(&opt.phase_column)?;
+    let mut csv = NumericCsv::new(reader)?;
+    let columns = [csv.column("time_s")?, csv.column(&opt.phase_column)?];
     let mut origin = None;
     let mut samples = Vec::new();
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let row: Vec<_> = line.split(',').map(str::trim).collect();
-        if row.len() != fields.len() {
-            return Err("phase CSV row length differs from header".into());
-        }
-        let time = row[ti]
-            .parse::<f64>()
-            .map_err(|_| "invalid phase timestamp")?;
-        if !time.is_finite() {
-            return Err("nonfinite phase timestamp".into());
-        }
+    while let Some([time, phase]) = csv.next(columns)? {
+        let time = number(time, "time_s")?;
         let first = *origin.get_or_insert(time);
         let index = grid_index(time - first, opt.sample_period_s)
             .ok_or("phase timestamp off grid or record exceeds limit")?;
@@ -195,16 +168,7 @@ pub fn read_phase(reader: impl BufRead, opt: &Options) -> Result<Vec<Option<f64>
             return Err("unordered or duplicate phase timestamps".into());
         }
         samples.resize(index, None);
-        let phase = if row[xi].is_empty() {
-            None
-        } else {
-            let v = row[xi].parse::<f64>().map_err(|_| "invalid phase value")?;
-            if !v.is_finite() {
-                return Err("nonfinite phase value".into());
-            }
-            Some(v)
-        };
-        samples.push(phase);
+        samples.push(optional_number(phase, &opt.phase_column)?);
     }
     Ok(samples)
 }
@@ -294,7 +258,17 @@ fn residual(columns: &[Vec<f64>], x: &[f64], y: &[f64]) -> Vec<f64> {
 /// Column normalization makes amplitudes in different units comparable.
 /// Return squared amplitudes, convergence, iteration count and kernel cosine.
 fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64), String> {
-    let scale: Vec<_> = columns.iter().map(|c| dot(c, c).sqrt()).collect();
+    if y.iter().any(|v| !v.is_finite())
+        || columns
+            .iter()
+            .any(|c| c.len() != y.len() || c.iter().any(|v| !v.is_finite()))
+    {
+        return Err("invalid Allan least-squares system".into());
+    }
+    let scale: Vec<_> = columns
+        .iter()
+        .map(|c| c.iter().copied().fold(0.0, f64::hypot))
+        .collect();
     if scale.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err("unresolved Allan kernel column".into());
     }
@@ -333,12 +307,18 @@ fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64),
         let mut next = step(&accelerated);
         let mut residuals = residual(&normalized, &next, y);
         let mut cost = dot(&residuals, &residuals);
+        if !cost.is_finite() {
+            return Err("nonfinite Allan fit objective".into());
+        }
         if cost > objective * (1.0 + 1e-13) {
             momentum = 1.0;
             accelerated.clone_from(&solution);
             next = step(&accelerated);
             residuals = residual(&normalized, &next, y);
             cost = dot(&residuals, &residuals);
+            if !cost.is_finite() {
+                return Err("nonfinite Allan fit objective after restart".into());
+            }
         }
         // Check the projected gradient at the actual iterate, rather than
         // mistaking a small accelerated step for optimality.
@@ -420,27 +400,23 @@ fn fit_components(
             )
         })
         .collect();
+    let scale = weights.iter().copied().fold(0.0_f64, f64::max);
     let columns: Vec<Vec<_>> = components
         .iter()
         .map(|c| {
             observations
                 .iter()
                 .zip(&weights)
-                .map(|((tau, _, _), w)| w * c.kernel(*tau))
+                .map(|((tau, _, _), w)| (w / scale) * c.kernel(*tau))
                 .collect()
         })
         .collect();
     let (vars, converged, iterations, max_cos) = if max_var == 0.0 && known == 0.0 {
         (vec![0.0; components.len()], true, 0, 0.0)
     } else {
-        // Rescale columns before the normalizer to avoid overflow in dot
-        // products for very small measured phase errors.
-        let scale = weights.iter().copied().fold(0.0_f64, f64::max);
-        let scaled: Vec<Vec<_>> = columns
-            .iter()
-            .map(|c| c.iter().map(|v| v / scale).collect())
-            .collect();
-        let (x, converged, iterations, max_cos) = nnls(&scaled, &y)?;
+        // Normalize the weights before multiplying by kernels, not afterwards:
+        // the unnormalized products can overflow for small measured errors.
+        let (x, converged, iterations, max_cos) = nnls(&columns, &y)?;
         (
             x.into_iter().map(|v| v / scale).collect(),
             converged,
