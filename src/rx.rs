@@ -246,6 +246,29 @@ pub struct Fix {
     pub position_delta_m: Vec3,
 }
 
+impl Fix {
+    pub(crate) fn validate(self, arrival_s: f64, previous_s: Option<f64>) -> Result<(), String> {
+        if !self.time_s.is_finite()
+            || !(0.0..=arrival_s).contains(&self.time_s)
+            || previous_s.is_some_and(|previous| self.time_s <= previous)
+            || !self.phase_s.is_finite()
+            || !self.phase_sigma_s.is_finite()
+            || self.phase_sigma_s < 0.0
+            || !self.position_delta_m.iter().all(|v| v.is_finite())
+            || match (self.frequency, self.frequency_sigma) {
+                (None, None) => false,
+                (Some(f), Some(sigma)) => !f.is_finite() || !sigma.is_finite() || sigma < 0.0,
+                _ => true,
+            }
+        {
+            return Err(format!(
+                "invalid or out-of-order receiver fix at {arrival_s} s"
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ReceiverEpoch {
     pub phase_s: f64,

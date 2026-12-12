@@ -19,6 +19,31 @@ pub struct PlantSample {
     pub supply_v: f64,
 }
 
+impl PlantSample {
+    pub(crate) fn validate(self) -> Result<(), String> {
+        if [
+            self.phase_s,
+            self.fractional_frequency,
+            self.free_frequency,
+            self.applied_frequency,
+            self.actuator_code_activity,
+            self.actuator_switching_phase_s,
+            self.ambient_c,
+            self.oven_c,
+            self.crystal_c,
+            self.heater_w,
+            self.supply_v,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            Ok(())
+        } else {
+            Err("nonfinite plant state".into())
+        }
+    }
+}
+
 pub trait ClockPlant {
     fn state(&self) -> PlantSample;
     fn advance(
@@ -28,7 +53,7 @@ pub trait ClockPlant {
         time_s: f64,
         dt: f64,
         effects: crate::coupling::Effects,
-    ) -> PlantSample;
+    ) -> Result<PlantSample, String>;
 }
 
 pub struct Plant<'a> {
@@ -69,7 +94,7 @@ impl<'a> Plant<'a> {
             flicker: vec![IntegratedOu::default(); o.flicker_tau_s.len()],
             rw: 0.0,
             heater_integral: initial_heater,
-            actuator: crate::actuator::Actuator::new(o, cfg.seed),
+            actuator: crate::actuator::Actuator::from_validated(validated),
         }
     }
 }
@@ -157,7 +182,9 @@ impl ClockPlant for Plant<'_> {
         time_s: f64,
         dt: f64,
         effects: crate::coupling::Effects,
-    ) -> PlantSample {
+    ) -> Result<PlantSample, String> {
+        effects.validate(time_s)?;
+        let actuation = self.actuator.advance(command, time_s, dt)?;
         let o = &self.cfg.oscillator;
         let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
         let ThermalStep {
@@ -208,7 +235,6 @@ impl ClockPlant for Plant<'_> {
                 ),
             ),
         ) + effects.oscillator_frequency;
-        let actuation = self.actuator.advance(command, time_s, dt);
         let applied = (o.actuator_noise / dt.sqrt()).mul_add(z(106, 0), actuation.mean)
             + effects.actuator_frequency;
         let frequency = free + applied;
@@ -225,6 +251,7 @@ impl ClockPlant for Plant<'_> {
             heater_w: heater + effects.heater_w,
             supply_v: supply.endpoint + effects.supply_v,
         };
-        self.state
+        self.state.validate()?;
+        Ok(self.state)
     }
 }

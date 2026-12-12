@@ -87,8 +87,15 @@ impl ClockPlant for SyntheticPlant {
         self.initial
     }
 
-    fn advance(&mut self, _: f64, _: u64, _: f64, _: f64, _: Effects) -> PlantSample {
-        self.initial
+    fn advance(
+        &mut self,
+        _: f64,
+        _: u64,
+        _: f64,
+        _: f64,
+        _: Effects,
+    ) -> Result<PlantSample, String> {
+        Ok(self.initial)
     }
 }
 struct SyntheticReceiver;
@@ -107,8 +114,8 @@ impl TimingReceiver for SyntheticReceiver {
 }
 struct FreeRunning;
 impl Discipline for FreeRunning {
-    fn advance(&mut self, _: Option<Fix>, _: f64, _: f64) -> f64 {
-        0.0
+    fn advance(&mut self, _: Option<Fix>, _: f64, _: f64) -> Result<f64, String> {
+        Ok(0.0)
     }
 }
 
@@ -256,5 +263,83 @@ fn welch_rejects_overflow_and_trace_analysis_rejects_invalid_cadence() -> Result
     let rows = run(&scenario)?;
     scenario.receiver_period_steps = 0;
     assert!(analyze_trace(&rows, &scenario, 8).is_err());
+    Ok(())
+}
+
+#[test]
+fn actuator_rejects_bad_calibration_and_invalid_intervals() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        actuator::{Actuator, Modulation},
+        actuator_curve::Curve,
+    };
+    let mut cfg = short_scenario();
+    cfg.oscillator.actuator_calibration = Curve::Table { points: vec![] };
+    assert!(Actuator::new(&cfg.oscillator, 1, 8.0).is_err());
+    assert!(Actuator::command_bounds(&cfg.oscillator).is_err());
+    cfg.oscillator.actuator_calibration = Curve::Linear;
+    cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
+        update_period_s: 0.0,
+    };
+    assert!(Actuator::new(&cfg.oscillator, 1, 8.0).is_err());
+    cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
+        update_period_s: 0.25,
+    };
+    let mut actuator = Actuator::new(&cfg.oscillator, 1, 8.0)?;
+    assert!(actuator.advance(0.0, 0.0, 0.0).is_err());
+    assert!(actuator.advance(f64::NAN, 0.0, 1.0).is_err());
+    assert!(actuator.advance(0.0, 1.0, 1.0).is_err());
+    let first = actuator.advance(cfg.oscillator.actuator_step, 0.0, 1.0)?;
+    assert!(first.endpoint > 0.0);
+    assert!(actuator.advance(0.0, 0.5, 1.0).is_err());
+    assert!(actuator.advance(0.0, 1.0, 8.0).is_err());
+    let last = actuator.advance(0.0, 1.0, 7.0)?;
+    assert!(last.endpoint < first.endpoint);
+    Ok(())
+}
+
+struct RepeatedFix;
+impl TimingReceiver for RepeatedFix {
+    fn observe(&mut self, _: ReceiverEpoch) -> Option<Fix> {
+        Some(Fix {
+            time_s: 1.0,
+            phase_s: 0.0,
+            frequency: None,
+            phase_sigma_s: 1e-9,
+            frequency_sigma: None,
+            satellites: 4,
+            position_delta_m: [0.0; 3],
+        })
+    }
+}
+
+#[test]
+fn duplicate_receiver_measurements_are_rejected_before_custom_discipline() -> Result<(), String> {
+    let cfg = short_scenario();
+    let validated = gpsdo_wind_tunnel::config::ValidatedScenario::new(&cfg)?;
+    let mut plant = gpsdo_wind_tunnel::plant::Plant::new(validated);
+    assert!(simulate(&cfg, &mut plant, &mut RepeatedFix, &mut FreeRunning).is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_kalman_innovation_is_not_silently_discarded() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{config::ValidatedScenario, control::Loop};
+    let mut cfg = short_scenario();
+    cfg.controller.mode = ControlMode::Kalman;
+    let mut controller = Loop::new(ValidatedScenario::new(&cfg)?);
+    let mut fix = RepeatedFix
+        .observe(ReceiverEpoch {
+            phase_s: 0.0,
+            fractional_frequency: 0.0,
+            temperature_c: 20.0,
+            extra_delay_s: 0.0,
+            sample: 1,
+            time_s: 1.0,
+            dt: 1.0,
+            outage: false,
+        })
+        .ok_or("missing synthetic fix")?;
+    fix.phase_sigma_s = f64::MAX;
+    assert!(controller.advance(Some(fix), 1.0, 1.0).is_err());
     Ok(())
 }
