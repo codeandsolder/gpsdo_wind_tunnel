@@ -2,7 +2,7 @@ use gpsdo_wind_tunnel::{
     config::{ControlMode, ObservationMode, Outage, Receiver, RfStage, Scenario},
     metrics::{stability, summarize},
     noise::{Ou, normal},
-    orbit::{norm, position, site_ecef},
+    orbit::{Constellation, norm, site_ecef},
     response::analyze,
     rx::{Observation, rf_budget, solve},
     sim::run,
@@ -187,16 +187,23 @@ fn friis_rejects_downstream_noise_after_lna() {
 }
 
 #[test]
-fn orbit_radius_and_wgs84_geometry() {
+fn orbit_radius_and_wgs84_geometry() -> Result<(), String> {
     let c = Scenario::default();
+    let constellation = Constellation::new(&c.sky)?;
     for t in [0.0, 1000.0, 10000.0, 80000.0] {
-        let r = norm(position(&c.sky, 0, t));
+        let r = norm(constellation.position(0, t).ok_or("missing orbit")?);
         assert!(r >= f64::mul_add(c.sky.orbit_radius_m, 1.0 - c.sky.eccentricity, -1e-6));
         assert!(r <= f64::mul_add(c.sky.orbit_radius_m, 1.0 + c.sky.eccentricity, 1e-6));
     }
     let (p, u) = site_ecef(&c.site);
     assert!((norm(u) - 1.0).abs() < 1e-12);
     assert!((6.35e6..6.39e6).contains(&norm(p)));
+    assert!(constellation.position(u32::MAX, 0.0).is_none());
+    assert!(constellation.position(0, f64::NAN).is_none());
+    let mut invalid = c.sky;
+    invalid.satellites_per_plane = 0;
+    assert!(Constellation::new(&invalid).is_err());
+    Ok(())
 }
 
 #[test]
@@ -1251,7 +1258,7 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     let mut rate = 0.0;
     let mut previous = None;
     for i in 0..100_000 {
-        let m = state.advance(&resolved, 71, 1, i, 1.0);
+        let m = state.advance(71, 1, i, 1.0);
         sum += 2.0f64.mul_add(m.code_m[0], -m.code_m[1]).powi(2);
         let y = 2.0f64.mul_add(m.carrier_m[0], -m.carrier_m[1]);
         if let Some(last) = previous {
@@ -1268,8 +1275,8 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     let mut state_a = resolved.state();
     let mut state_b = reverse.state();
     for i in 0..10 {
-        let a = state_a.advance(&resolved, 71, 1, i, 1.0);
-        let b = state_b.advance(&reverse, 71, 1, i, 1.0);
+        let a = state_a.advance(71, 1, i, 1.0);
+        let b = state_b.advance(71, 1, i, 1.0);
         assert_eq!(a.code_m[0], b.code_m[1]);
         assert_eq!(a.carrier_m[1], b.carrier_m[0]);
     }
@@ -1350,8 +1357,8 @@ fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result
     let mut single_state = single.state();
     let mut dual_state = dual.state();
     for i in 0..50 {
-        let a = single_state.advance(&single, 1, 1, i, 1.0);
-        let b = dual_state.advance(&dual, 1, 1, i, 1.0);
+        let a = single_state.advance(1, 1, i, 1.0);
+        let b = dual_state.advance(1, 1, i, 1.0);
         assert_eq!(a.code_m[0], b.code_m[0]);
     }
     let fit = gpsdo_wind_tunnel::variogram::fit(

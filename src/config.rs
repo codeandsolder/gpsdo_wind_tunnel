@@ -550,11 +550,6 @@ impl Scenario {
             || self.warmup_s >= 2.0f64.mul_add(-self.step_s, self.duration_s)
             || self.receiver_period_steps == 0
             || f64::from(self.receiver_period_steps) > epochs
-            || sky.planes == 0
-            || sky.satellites_per_plane == 0
-            || sky.planes.saturating_mul(sky.satellites_per_plane) > 256
-            || !(0.0..0.2).contains(&sky.eccentricity)
-            || sky.orbit_radius_m * (1.0 - sky.eccentricity) <= 6.5e6
             || self.site.latitude_deg.abs() > 90.0
             || !(0.0..90.0).contains(&self.site.elevation_mask_deg)
             || thermal.heater_max_w < thermal.heater_min_w
@@ -578,6 +573,7 @@ impl Scenario {
         {
             return Err("configuration outside supported numerical domain".into());
         }
+        crate::orbit::validate(sky)?;
         crate::actuator::Actuator::validate(oscillator, self.duration_s)?;
         receiver.validate(self.step_s * f64::from(self.receiver_period_steps))?;
         sky.multipath.resolve(&receiver.signals)?;

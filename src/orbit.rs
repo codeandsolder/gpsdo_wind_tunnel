@@ -59,47 +59,128 @@ pub(crate) fn rotate_z(v: Vec3, theta: f64) -> Vec3 {
     ]
 }
 
-#[must_use = "the returned vector is the propagated satellite position"]
-pub fn position(sky: &Sky, id: u32, time_s: f64) -> Vec3 {
-    let plane = id / sky.satellites_per_plane;
-    let slot = id % sky.satellites_per_plane;
-    let semi_major = sky.orbit_radius_m;
-    let mean_motion = (MU / semi_major.powi(3)).sqrt();
-    let mean = mean_motion
-        .mul_add(
-            time_s,
-            TAU.mul_add(
-                f64::from(slot) / f64::from(sky.satellites_per_plane)
-                    + f64::from(plane) / f64::from(sky.planes * sky.satellites_per_plane),
-                sky.orbit_phase_deg.to_radians(),
-            ),
-        )
-        .rem_euclid(TAU);
-    let eccentricity = sky.eccentricity;
-    let mut eccentric = mean;
-    for _ in 0..6 {
-        eccentric -= (eccentricity.mul_add(-eccentric.sin(), eccentric) - mean)
-            / eccentricity.mul_add(-eccentric.cos(), 1.0);
+pub(crate) fn validate(sky: &Sky) -> Result<(), String> {
+    if sky.planes == 0
+        || sky.satellites_per_plane == 0
+        || sky.planes.saturating_mul(sky.satellites_per_plane) > 256
+        || !(0.0..0.2).contains(&sky.eccentricity)
+        || !sky.orbit_radius_m.is_finite()
+        || sky.orbit_radius_m * (1.0 - sky.eccentricity) <= 6.5e6
+        || !(sky.orbit_radius_m * (1.0 + sky.eccentricity)).is_finite()
+        || !sky.inclination_deg.is_finite()
+        || !sky.orbit_phase_deg.is_finite()
+    {
+        return Err("invalid synthetic constellation".into());
     }
-    let x = semi_major * (eccentric.cos() - eccentricity);
-    let y = semi_major * eccentricity.mul_add(-eccentricity, 1.0).sqrt() * eccentric.sin();
-    let (si, ci) = sky.inclination_deg.to_radians().sin_cos();
-    rotate_z(
-        [x, y * ci, y * si],
-        EARTH_RATE.mul_add(-time_s, TAU * f64::from(plane) / f64::from(sky.planes)),
-    )
+    Ok(())
 }
 
-/// Iterate transmit time, then rotate the transmit ECEF coordinate into receive ECEF.
-#[must_use = "the returned vector is the reception-frame satellite position"]
-pub fn received_position(sky: &Sky, id: u32, t: f64, receiver: Vec3) -> Vec3 {
-    let mut delay = 0.075;
-    let mut pos = [0.0; 3];
-    for _ in 0..3 {
-        pos = rotate_z(position(sky, id, t - delay), -EARTH_RATE * delay);
-        delay = norm(sub(pos, receiver)) / C;
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    mean_phase: f64,
+    ascending_node: f64,
+}
+
+/// Validated synthetic constellation with immutable, precomputed orbital
+/// parameters. Each propagation evaluates only time-dependent quantities.
+pub struct Constellation {
+    semi_major: f64,
+    eccentricity: f64,
+    mean_motion: f64,
+    transverse_radius: f64,
+    inclination: [f64; 2],
+    slots: Vec<Slot>,
+}
+
+impl Constellation {
+    /// Resolve the configured circular or low-eccentricity orbital planes.
+    ///
+    /// # Errors
+    /// Invalid constellation size, geometry or orbital elements.
+    pub fn new(sky: &Sky) -> Result<Self, String> {
+        validate(sky)?;
+        Ok(Self::construct(sky))
     }
-    pos
+
+    pub(crate) fn from_validated(scenario: crate::config::ValidatedScenario<'_>) -> Self {
+        Self::construct(&scenario.get().sky)
+    }
+
+    fn construct(sky: &Sky) -> Self {
+        let semi_major = sky.orbit_radius_m;
+        let eccentricity = sky.eccentricity;
+        let count = sky.planes * sky.satellites_per_plane;
+        let (si, ci) = sky.inclination_deg.to_radians().sin_cos();
+        let phase = sky.orbit_phase_deg.to_radians().rem_euclid(TAU);
+        let slots = (0..count)
+            .map(|id| {
+                let plane = id / sky.satellites_per_plane;
+                let slot = id % sky.satellites_per_plane;
+                Slot {
+                    mean_phase: TAU.mul_add(
+                        f64::from(slot) / f64::from(sky.satellites_per_plane)
+                            + f64::from(plane) / f64::from(count),
+                        phase,
+                    ),
+                    ascending_node: TAU * f64::from(plane) / f64::from(sky.planes),
+                }
+            })
+            .collect();
+        Self {
+            semi_major,
+            eccentricity,
+            mean_motion: (MU / semi_major).sqrt() / semi_major,
+            transverse_radius: semi_major * eccentricity.mul_add(-eccentricity, 1.0).sqrt(),
+            inclination: [si, ci],
+            slots,
+        }
+    }
+
+    /// Propagated satellite position, absent for an invalid index or time.
+    #[must_use]
+    pub fn position(&self, id: u32, time_s: f64) -> Option<Vec3> {
+        let slot = self.slots.get(id as usize)?;
+        if !time_s.is_finite() {
+            return None;
+        }
+        let mean = self
+            .mean_motion
+            .mul_add(time_s, slot.mean_phase)
+            .rem_euclid(TAU);
+        let e = self.eccentricity;
+        let mut eccentric = mean;
+        for _ in 0..6 {
+            eccentric -=
+                (e.mul_add(-eccentric.sin(), eccentric) - mean) / e.mul_add(-eccentric.cos(), 1.0);
+        }
+        let (sin, cos) = eccentric.sin_cos();
+        let x = self.semi_major * (cos - e);
+        let y = self.transverse_radius * sin;
+        let [si, ci] = self.inclination;
+        let pos = rotate_z(
+            [x, y * ci, y * si],
+            EARTH_RATE.mul_add(-time_s, slot.ascending_node),
+        );
+        pos.into_iter().all(f64::is_finite).then_some(pos)
+    }
+
+    /// Iterate transmit time, then rotate the transmit ECEF coordinate into receive ECEF.
+    #[must_use]
+    pub fn received_position(&self, id: u32, t: f64, receiver: Vec3) -> Option<Vec3> {
+        if !receiver.into_iter().all(f64::is_finite) {
+            return None;
+        }
+        let mut delay = 0.075;
+        let mut pos = [0.0; 3];
+        for _ in 0..3 {
+            pos = rotate_z(self.position(id, t - delay)?, -EARTH_RATE * delay);
+            delay = norm(sub(pos, receiver)) / C;
+            if !delay.is_finite() {
+                return None;
+            }
+        }
+        Some(pos)
+    }
 }
 
 /// Convert a surveyed WGS84 ECEF station to a scenario site.

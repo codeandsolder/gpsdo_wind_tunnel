@@ -8,6 +8,7 @@ use crate::config::Signal;
 use crate::noise::{Ou, normal};
 use crate::signal::MAX_SIGNALS;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -90,7 +91,7 @@ pub struct ResolvedMode {
 }
 #[derive(Debug, Clone)]
 pub struct Resolved {
-    modes: Vec<ResolvedMode>,
+    modes: Arc<[ResolvedMode]>,
     bands: usize,
 }
 impl Model {
@@ -106,6 +107,12 @@ impl Model {
             || self.zenith_scale_m < 0.0
         {
             return Err("invalid multipath model dimensions or amplitude".into());
+        }
+        let mut frequencies = std::collections::HashSet::with_capacity(signals.len());
+        if signals.iter().any(|s| {
+            !(1e8..=1e10).contains(&s.carrier_hz) || !frequencies.insert(s.carrier_hz.to_bits())
+        }) {
+            return Err("invalid or duplicate multipath receiver band".into());
         }
         let mut modes = Vec::with_capacity(self.modes.len());
         for mode in &self.modes {
@@ -127,13 +134,14 @@ impl Model {
             });
         }
         Ok(Resolved {
-            modes,
+            modes: modes.into(),
             bands: signals.len(),
         })
     }
 }
 #[derive(Debug, Clone)]
 pub struct State {
+    model: Resolved,
     modes: Vec<Ou>,
 }
 #[derive(Debug, Clone, Copy, Default)]
@@ -150,6 +158,7 @@ impl Resolved {
     #[must_use = "the returned state contains the current code and carrier residuals"]
     pub fn state(&self) -> State {
         State {
+            model: self.clone(),
             modes: vec![Ou::default(); self.modes.len()],
         }
     }
@@ -164,7 +173,7 @@ impl Resolved {
     ) -> CombinationVariance {
         let mut code = 0.0;
         let mut carrier = 0.0;
-        for m in &self.modes {
+        for m in self.modes.iter() {
             let sum = |g: [f64; MAX_SIGNALS]| {
                 g.into_iter().zip(weights).map(|(x, w)| x * w).sum::<f64>() / sin_el
             };
@@ -200,8 +209,11 @@ impl Resolved {
         {
             return Err("invalid multipath variogram coordinates".into());
         }
+        if lag_s == 0.0 {
+            return Ok([0.0; 3]);
+        }
         let mut out = [0.0; 3];
-        for m in &self.modes {
+        for m in self.modes.iter() {
             let a = m.code[first] / sin_el;
             let b = m.code[second] / sin_el;
             let v = -(-lag_s / m.correlation_s).exp_m1();
@@ -218,16 +230,14 @@ impl Resolved {
 }
 impl State {
     #[must_use = "the returned multipath sample must be applied to observations"]
-    pub fn advance(
-        &mut self,
-        model: &Resolved,
-        seed: u64,
-        key: u64,
-        sample: u64,
-        dt: f64,
-    ) -> Measurement {
+    pub fn advance(&mut self, seed: u64, key: u64, sample: u64, dt: f64) -> Measurement {
         let mut out = Measurement::default();
-        for (i, (state, mode)) in self.modes.iter_mut().zip(&model.modes).enumerate() {
+        for (i, (state, mode)) in self
+            .modes
+            .iter_mut()
+            .zip(self.model.modes.iter())
+            .enumerate()
+        {
             let value = state.advance(
                 1.0,
                 mode.correlation_s,
