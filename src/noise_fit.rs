@@ -1,5 +1,6 @@
-//! Identify a realizable oscillator noise model from uniformly sampled phase
-//! observations. Exact continuous-time Allan variance kernels correspond to
+//! Identify a realizable oscillator noise model.
+//!
+//! Uniformly sampled phase observations determine the noise parameters. Exact continuous-time Allan variance kernels correspond to
 //! the interval-integrated processes used by the simulator.
 use crate::config::Scenario;
 use serde::{Deserialize, Serialize};

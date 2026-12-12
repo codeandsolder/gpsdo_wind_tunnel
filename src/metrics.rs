@@ -91,6 +91,10 @@ pub struct Metrics {
     pub actuator_switching_phase_rate: f64,
     pub stability: Vec<Stability>,
 }
+/// Compute clock, thermal, availability and stability metrics after warmup.
+///
+/// # Errors
+/// Insufficient samples or invalid averaging intervals.
 pub fn summarize(
     rows: &[Sample],
     dt: f64,

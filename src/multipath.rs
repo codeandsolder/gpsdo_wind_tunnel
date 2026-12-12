@@ -1,4 +1,6 @@
-//! Per-satellite multiband residual process. Each independent stationary OU
+//! Per-satellite multiband residual process.
+//!
+//! Each independent stationary OU
 //! mode has a signed loading on code and carrier for every configured signal.
 //! Summing rank-one modes yields positive semidefinite cross-band covariance
 //! with different correlation times and arbitrary signed correlations.
@@ -205,7 +207,7 @@ impl State {
                 normal(
                     seed,
                     14,
-                    key ^ (i as u64).wrapping_mul(0x9e3779b97f4a7c15),
+                    key ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
                     sample,
                 ),
             );

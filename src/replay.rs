@@ -1,4 +1,6 @@
-//! Empirical receiver-output error replay. Input residuals are relative to an
+//! Empirical receiver-output error replay.
+//!
+//! Input residuals are relative to an
 //! explicitly identified external comparison reference, not absolute clock truth.
 //! A rate record describes the interval ending at its phase epoch.
 use crate::config::Scenario;

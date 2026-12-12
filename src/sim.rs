@@ -80,6 +80,10 @@ impl Sample {
     }
 }
 
+/// Run a scenario with its configured plant, receiver and discipline.
+///
+/// # Errors
+/// Invalid scenario or receiver configuration.
 pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
     cfg.validate()?;
     let mut plant = Plant::new(cfg);
@@ -101,6 +105,9 @@ pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
 }
 
 /// Compose arbitrary plant, receiver and discipline implementations with a common clock.
+///
+/// # Errors
+/// Invalid scenario or simulation configuration.
 pub fn simulate(
     cfg: &Scenario,
     plant: &mut impl ClockPlant,

@@ -395,11 +395,14 @@ pub fn local_basis(latitude_deg: f64, longitude_deg: f64) -> Basis {
 pub fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
     let d = origin.j2000_days(time_s);
     let tt = d + 51.184 / 86400.0;
-    let g = 0.9856003f64.mul_add(tt, 357.528).to_radians();
+    let g = 0.985_600_3f64.mul_add(tt, 357.528).to_radians();
     let lon = 0.020f64
-        .mul_add((2.0 * g).sin(), 280.460 + 0.9856474 * tt + 1.915 * g.sin())
+        .mul_add(
+            (2.0 * g).sin(),
+            280.460 + 0.985_647_4 * tt + 1.915 * g.sin(),
+        )
         .to_radians();
-    let obliquity = 0.0000004f64.mul_add(-tt, 23.439).to_radians();
+    let obliquity = 0.000_000_4f64.mul_add(-tt, 23.439).to_radians();
     let r = 149_597_870_700.0 * 0.00014f64.mul_add(-(2.0 * g).cos(), 1.00014 - 0.01671 * g.cos());
     let eci = scale(
         [
@@ -409,8 +412,8 @@ pub fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
         ],
         r,
     );
-    let gmst = 360.98564736629f64
-        .mul_add(d - gps_minus_utc_s / 86400.0, 280.46061837)
+    let gmst = 360.985_647_366_29f64
+        .mul_add(d - gps_minus_utc_s / 86400.0, 280.460_618_37)
         .to_radians();
     rotate_z(eci, -gmst)
 }

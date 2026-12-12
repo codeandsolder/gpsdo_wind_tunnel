@@ -199,7 +199,7 @@ pub(crate) fn parse(
         let toe = origin.week_seconds(week, toe_week);
         let mut tx = origin.week_seconds(week, f(6, 0)?);
         // Message transmission and TOE may lie on opposite sides of week rollover.
-        tx = ((toe - tx) / 604800.0).round().mul_add(604800.0, tx);
+        tx = ((toe - tx) / 604_800.0).round().mul_add(604_800.0, tx);
         let fit = rows[6]
             .get(23..42)
             .map(str::trim)

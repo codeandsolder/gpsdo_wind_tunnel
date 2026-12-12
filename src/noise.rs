@@ -3,24 +3,24 @@
 use std::f64::consts::TAU;
 
 const fn mix(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
 }
 
 #[must_use = "the returned sample is the deterministic random draw"]
 pub fn uniform(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
     let x = mix(seed
-        ^ mix(source.wrapping_add(0x9e3779b97f4a7c15))
-        ^ mix(channel.wrapping_add(0x243f6a8885a308d3))
-        ^ mix(sample.wrapping_add(0x13198a2e03707344)));
+        ^ mix(source.wrapping_add(0x9e37_79b9_7f4a_7c15))
+        ^ mix(channel.wrapping_add(0x243f_6a88_85a3_08d3))
+        ^ mix(sample.wrapping_add(0x1319_8a2e_0370_7344)));
     ((x >> 12) as f64 + 0.5) * (1.0 / 4_503_599_627_370_496.0)
 }
 
 #[must_use = "the returned sample is the deterministic Gaussian draw"]
 pub fn normal(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
     let a = uniform(seed, source, channel, sample);
-    let b = uniform(seed, source ^ 0x8000000000000000, channel, sample);
+    let b = uniform(seed, source ^ 0x8000_0000_0000_0000, channel, sample);
     (-2.0 * a.ln()).sqrt() * (TAU * b).cos()
 }
 

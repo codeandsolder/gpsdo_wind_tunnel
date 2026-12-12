@@ -330,12 +330,12 @@ impl Epoch {
     }
     /// Days since J2000 noon in GPS time (solar orientation approximation).
     pub(crate) fn j2000_days(self, offset_s: f64) -> f64 {
-        // Gregorian day index of 2000-01-01 is 730119.
-        (self.day - 730119) as f64 + (self.second + offset_s) / 86400.0 - 0.5
+        // Gregorian day index of 2000-01-01 is 730_119.
+        (self.day - 730_119) as f64 + (self.second + offset_s) / 86400.0 - 0.5
     }
     pub(crate) fn week_seconds(self, week: f64, sow: f64) -> f64 {
-        // Gregorian day index of GPS epoch 1980-01-06 is 722819.
-        (week * 7.0 - (self.day - 722819) as f64).mul_add(86400.0, sow) - self.second
+        // Gregorian day index of GPS epoch 1980-01-06 is 722_819.
+        (week * 7.0 - (self.day - 722_819) as f64).mul_add(86400.0, sow) - self.second
     }
 }
 
@@ -481,7 +481,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
             } else {
                 orbit_break.insert(name.clone());
             }
-            if clock.abs() < 999999.0 {
+            if clock.abs() < 999_999.0 {
                 track.clock.push(ClockPoint {
                     time_s,
                     clock_s: clock * 1e-6,

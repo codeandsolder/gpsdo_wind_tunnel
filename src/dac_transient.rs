@@ -1,5 +1,6 @@
-//! Identify tuning-pole settling and switching phase response from observed
-//! code/phase step sequences. All columns are integrated over the actual
+//! Identify tuning-pole settling and switching phase response.
+//!
+//! Observed code/phase step sequences supply the regression data. All columns are integrated over the actual
 //! measurement intervals; no sample-rate approximation of the poles.
 use crate::regression::Qr;
 use crate::{
@@ -71,6 +72,10 @@ pub struct Report {
     pub assumptions: Vec<String>,
 }
 
+/// Read chronological DAC code and measured phase observations from CSV.
+///
+/// # Errors
+/// Malformed header or measurements, nonfinite or unordered data, or excessive input.
 pub fn read_measurements(reader: impl BufRead) -> Result<Vec<Measurement>, String> {
     let mut lines = reader.lines();
     let header = lines

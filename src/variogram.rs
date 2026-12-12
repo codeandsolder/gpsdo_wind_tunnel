@@ -1,4 +1,6 @@
-//! Joint positive-semidefinite two-band variogram fitting. Each OU time
+//! Joint positive-semidefinite two-band variogram fitting.
+//!
+//! Each OU time
 //! constant contributes a PSD covariance matrix, so a fitted model can be
 //! realized as independent latent modes with signed frequency loadings.
 use serde::Serialize;

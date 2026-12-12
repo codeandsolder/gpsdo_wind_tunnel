@@ -1,5 +1,6 @@
-//! Identify the exact two-node thermal plant from logged ambient, heater
-//! power and temperature observations. Heater gain and optional sensor
+//! Identify the exact two-node thermal plant.
+//!
+//! Logged ambient, heater power and temperature observations are used. Heater gain and optional sensor
 //! offsets are linear parameters at each candidate time-constant pair.
 use crate::{config::Scenario, dynamics::cascade, regression::Qr};
 use serde::{Deserialize, Serialize};

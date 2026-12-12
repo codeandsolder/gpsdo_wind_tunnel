@@ -83,6 +83,10 @@ impl Default for Coupling {
         }
     }
 }
+/// Validate all disturbance source and transfer definitions.
+///
+/// # Errors
+/// Duplicate names, malformed traces, invalid gains or excessive source/port counts.
 pub fn validate(couplings: &[Coupling]) -> Result<(), String> {
     let mut names = std::collections::HashSet::new();
     if couplings.len() > 256 {

@@ -1,5 +1,6 @@
-//! Geometry-free RINEX observation diagnostics. Within uninterrupted carrier
-//! arcs, code-minus-carrier combinations cancel the receiver/satellite clocks,
+//! Geometry-free RINEX observation diagnostics.
+//!
+//! Within uninterrupted carrier arcs, code-minus-carrier combinations cancel the receiver/satellite clocks,
 //! geometry, neutral atmosphere and first-order ionosphere. Their variograms
 //! characterize the remaining code/phase multipath and tracking noise.
 use crate::ephemeris::Epoch;

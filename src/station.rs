@@ -257,7 +257,7 @@ pub fn neutral_delay(
     wet_m: f64,
     sin_el: f64,
 ) -> (f64, f64) {
-    let zhd = 0.0022768 * pressure_hpa
+    let zhd = 0.002_276_8 * pressure_hpa
         / (0.00028 * altitude_m).mul_add(
             -1e-3,
             1.0 - 0.00266 * (2.0 * latitude_deg.to_radians()).cos(),

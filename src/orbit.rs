@@ -3,8 +3,8 @@ use crate::config::{Site, Sky};
 use std::f64::consts::TAU;
 
 pub const C: f64 = 299_792_458.0;
-const MU: f64 = 3.986004418e14;
-pub(crate) const EARTH_RATE: f64 = 7.2921151467e-5;
+const MU: f64 = 3.986_004_418e14;
+pub(crate) const EARTH_RATE: f64 = 7.292_115_146_7e-5;
 pub type Vec3 = [f64; 3];
 
 #[must_use = "the returned vector is the sum without mutating either input"]
@@ -33,7 +33,7 @@ pub fn site_ecef(site: &Site) -> (Vec3, Vec3) {
     let (sl, cl) = site.latitude_deg.to_radians().sin_cos();
     let (so, co) = site.longitude_deg.to_radians().sin_cos();
     let a = 6_378_137.0;
-    let e2 = 6.69437999014e-3;
+    let e2 = 6.694_379_990_14e-3;
     let n = a / f64::mul_add((e2 * sl), -sl, 1.0).sqrt();
     (
         [

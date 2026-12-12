@@ -124,6 +124,10 @@ impl Default for Study {
         }
     }
 }
+/// Apply validated typed JSON-pointer interventions to a scenario.
+///
+/// # Errors
+/// Invalid pointers, incompatible values, nonexact integer scaling or invalid resulting scenario.
 pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
     let mut value = serde_json::to_value(base).map_err(|e| e.to_string())?;
     for change in changes {
@@ -442,6 +446,10 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
         Ok(out)
     })
 }
+/// Evaluate paired interventions over the requested seeds and design grid.
+///
+/// # Errors
+/// Invalid scenario, study definition, intervention or simulation failure.
 pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     cfg.validate()?;
     if study.seeds.is_empty() || study.seeds.len() > 1024 {

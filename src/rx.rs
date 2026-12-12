@@ -305,6 +305,10 @@ pub struct GnssReceiver<'a> {
 }
 
 impl<'a> GnssReceiver<'a> {
+    /// Construct the receiver and its independent channel states.
+    ///
+    /// # Errors
+    /// Invalid receiver or scenario configuration.
     pub fn new(cfg: &'a Scenario) -> Result<Self, String> {
         let (site, up) = orbit::site_ecef(&cfg.site);
         let count = if cfg.sky.recorded.tracks.is_empty() {

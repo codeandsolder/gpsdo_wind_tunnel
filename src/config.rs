@@ -430,6 +430,9 @@ pub struct Outage {
 
 impl Scenario {
     /// Validate numerical invariants and bound allocations before simulation.
+    ///
+    /// # Errors
+    /// Invalid, nonfinite or mutually inconsistent scenario parameters or workload dimensions.
     pub fn validate(&self) -> Result<(), String> {
         let v = serde_json::to_value(self).map_err(|e| e.to_string())?;
         fn finite(v: &serde_json::Value) -> bool {
