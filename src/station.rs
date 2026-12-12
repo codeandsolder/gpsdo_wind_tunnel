@@ -7,8 +7,9 @@ use crate::bias::BiasTable;
 use crate::calibration::frequency;
 use crate::ephemeris::{
     Epoch, ModelInput, PreciseInput, ProductTrack, RecordedSky, import_products, parse_epoch,
+    parse_epoch_fields,
 };
-use crate::numeric::{count_f64, floor_bin};
+use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, site_from_ecef, sub};
 use crate::rinex::{Event, Metadata, SatelliteObservation, read_observations};
 use crate::signal::ionosphere_scale;
@@ -152,8 +153,7 @@ impl StationClock {
             if fields.next() != Some(name) {
                 continue;
             }
-            let epoch = fields.by_ref().take(6).collect::<Vec<_>>().join(" ");
-            let t = parse_epoch(&epoch)?.relative(origin);
+            let t = parse_epoch_fields(fields.by_ref().take(6))?.relative(origin);
             let count = fields
                 .next()
                 .ok_or("CLK station value count missing")?
@@ -162,15 +162,10 @@ impl StationClock {
             if count == 0 {
                 return Err("empty CLK station record".into());
             }
-            let value = fields
-                .next()
-                .ok_or("CLK station offset missing")?
-                .replace('D', "E")
-                .parse::<f64>()
-                .map_err(|_| "invalid CLK station offset")?;
-            if !value.is_finite() {
-                return Err("nonfinite CLK station offset".into());
-            }
+            let value = fortran_f64(
+                fields.next().ok_or("CLK station offset missing")?,
+                "CLK station offset",
+            )?;
             points.push((t, value));
         }
         if header
@@ -280,34 +275,12 @@ pub fn neutral_delay(
     (wet_m.mul_add(wet, zhd * hydro), wet)
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-struct Stats {
-    n: u64,
-    mean: f64,
-    m2: f64,
-}
-impl Stats {
-    fn add(&mut self, v: f64) {
-        self.n += 1;
-        let d = v - self.mean;
-        self.mean += d / count_f64(self.n);
-        self.m2 = d.mul_add(v - self.mean, self.m2);
-    }
-    fn rms(&self) -> Option<f64> {
-        (self.n > 0).then(|| {
-            self.mean
-                .mul_add(self.mean, self.m2 / count_f64(self.n))
-                .max(0.0)
-                .sqrt()
-        })
-    }
-    fn summary(&self) -> Summary {
-        Summary {
-            count: self.n,
-            mean: (self.n > 0).then_some(self.mean),
-            rms: self.rms(),
-            centered_rms: (self.n > 0).then(|| (self.m2 / count_f64(self.n)).max(0.0).sqrt()),
-        }
+fn summary(stats: Moments) -> Summary {
+    Summary {
+        count: stats.n as u64,
+        mean: (stats.n > 0).then_some(stats.mean()),
+        rms: stats.rms(),
+        centered_rms: stats.centered_rms(),
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -329,6 +302,26 @@ struct Obs {
     rate_mps: Option<f64>,
 }
 impl Obs {
+    fn validate(self) -> Result<Self, String> {
+        if ![
+            self.raw_m,
+            self.bias_m,
+            self.corrected_m,
+            self.elevation_deg,
+            self.cn0_dbhz,
+            self.wet_map,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || self.rate_mps.is_some_and(|v| !v.is_finite())
+        {
+            return Err("nonfinite corrected station observation".into());
+        }
+        Ok(self)
+    }
+}
+
+impl Obs {
     fn sin_el(self) -> f64 {
         self.elevation_deg.to_radians().sin()
     }
@@ -341,12 +334,12 @@ impl Obs {
 }
 #[derive(Debug, Default)]
 struct NoiseModel {
-    all: Stats,
-    elevation: BTreeMap<i32, Stats>,
-    bins: BTreeMap<(i32, i32), Stats>,
+    all: Moments,
+    elevation: BTreeMap<i32, Moments>,
+    bins: BTreeMap<(i32, i32), Moments>,
 }
 impl NoiseModel {
-    fn train(&mut self, obs: &[Obs]) {
+    fn train(&mut self, obs: &[Obs]) -> Result<(), String> {
         let weight = obs.iter().map(|o| o.sin_el().powi(2)).sum::<f64>();
         let sum = obs
             .iter()
@@ -361,15 +354,16 @@ impl NoiseModel {
             // Normalize by the initial sin(elevation) noise assumption.
             let error =
                 (o.corrected_m - f64::mul_add(w, -o.corrected_m, sum) / (weight - w)) * o.sin_el();
-            self.all.add(error);
+            self.all.add(error)?;
             if let Some((el, cn0)) = o.bin() {
-                self.elevation.entry(el).or_default().add(error);
-                self.bins.entry((el, cn0)).or_default().add(error);
+                self.elevation.entry(el).or_default().add(error)?;
+                self.bins.entry((el, cn0)).or_default().add(error)?;
             }
         }
+        Ok(())
     }
     fn variance(&self, o: Obs) -> f64 {
-        let moment = |s: Stats| s.rms().map_or(0.0, |v| v * v);
+        let moment = |s: Moments| s.rms().map_or(0.0, |v| v * v);
         // Shrink sparsely populated joint cells toward elevation and global
         // priors. Training never uses the published station-clock reference.
         let prior = moment(self.all).max(1e-6);
@@ -390,7 +384,7 @@ impl NoiseModel {
             .map(|(&(el, cn0), s)| NoiseBin {
                 elevation_min_deg: el,
                 cn0_min_dbhz: cn0,
-                normalized_leave_one_out_m: s.summary(),
+                normalized_leave_one_out_m: summary(*s),
             })
             .collect()
     }
@@ -407,7 +401,7 @@ struct ProfileAccumulator {
     rows: u64,
     code: [u64; 2],
     phase: [u64; 2],
-    cn0: [Stats; 2],
+    cn0: [Moments; 2],
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileBin {
@@ -420,9 +414,9 @@ pub struct ProfileBin {
 #[derive(Debug, Default)]
 struct SignalProfile(BTreeMap<i32, ProfileAccumulator>);
 impl SignalProfile {
-    fn observe(&mut self, el: f64, o: &SatelliteObservation) {
+    fn observe(&mut self, el: f64, o: &SatelliteObservation) -> Result<(), String> {
         let Some(key) = floor_bin(el, 10).map(|key| key.min(80)) else {
-            return;
+            return Err("invalid elevation for signal profile".into());
         };
         let b = self.0.entry(key).or_default();
         b.rows += 1;
@@ -430,9 +424,10 @@ impl SignalProfile {
             b.code[i] += u64::from(o.code_m[i].is_some());
             b.phase[i] += u64::from(o.phase_cycles[i].is_some() && o.lli[i] & 2 == 0);
             if let Some(v) = o.cn0_dbhz[i] {
-                b.cn0[i].add(v);
+                b.cn0[i].add(v)?;
             }
         }
+        Ok(())
     }
     fn report(&self) -> Vec<ProfileBin> {
         self.0
@@ -442,7 +437,7 @@ impl SignalProfile {
                 observed_rows: b.rows,
                 code_observations: b.code,
                 carrier_observations: b.phase,
-                cn0_dbhz: b.cn0.map(|s| s.summary()),
+                cn0_dbhz: b.cn0.map(summary),
             })
             .collect()
     }
@@ -519,9 +514,9 @@ struct CarrierContext {
 
 #[derive(Debug, Default, Clone, Copy)]
 struct VariantStats {
-    train: Stats,
-    heldout: Stats,
-    calibrated_heldout: Stats,
+    train: Moments,
+    heldout: Moments,
+    calibrated_heldout: Moments,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Comparison {
@@ -595,6 +590,7 @@ struct Processor<'a, W> {
     latitude_deg: f64,
     altitude_m: f64,
     pressure: f64,
+    code_signals: [String; 2],
     frequency: [f64; 2],
     weights: [f64; 2],
     metadata: Option<Metadata>,
@@ -607,7 +603,7 @@ struct Processor<'a, W> {
     heldout_noise: NoiseModel,
     variants: [VariantStats; 5],
     reference_integral: Option<(f64, f64)>,
-    carrier_comparison: Stats,
+    carrier_comparison: Moments,
     last_time: Option<f64>,
     documents: u64,
     epochs: u64,
@@ -647,12 +643,12 @@ impl<W: Write> Processor<'_, W> {
         time_s: f64,
         observation: SatelliteObservation,
         sun: Vec3,
-    ) -> Option<Obs> {
+    ) -> Result<Option<Obs>, String> {
         let old = self.history.remove(&observation.satellite);
         let pseudorange = match observation.code_m {
             [Some(band_a), Some(band_b)] => combination(self.weights, [band_a, band_b]),
             [Some(band_a), None] | [None, Some(band_a)] => band_a,
-            [None, None] => return None,
+            [None, None] => return Ok(None),
         };
         let Some(geometry_state) = self
             .tracks
@@ -660,42 +656,41 @@ impl<W: Write> Processor<'_, W> {
             .and_then(|track| geometry(track, time_s, pseudorange, self.clock.position, sun))
         else {
             self.no_geometry += 1;
-            return None;
+            return Ok(None);
         };
         let sin_el = dot(geometry_state.ray, self.local.z).clamp(-1.0, 1.0);
         let elevation = sin_el.asin().to_degrees();
         if elevation < self.opt.elevation_mask_deg {
-            return None;
+            return Ok(None);
         }
         if time_s < self.opt.training_end_s {
-            self.training_profile.observe(elevation, &observation);
+            self.training_profile.observe(elevation, &observation)?;
         } else {
-            self.heldout_profile.observe(elevation, &observation);
+            self.heldout_profile.observe(elevation, &observation)?;
         }
         let [Some(band_a), Some(band_b)] = observation.code_m else {
-            return None;
+            return Ok(None);
         };
         let [Some(cn0_a), Some(cn0_b)] = observation.cn0_dbhz else {
-            return None;
+            return Ok(None);
         };
         let cn0 = cn0_a.min(cn0_b);
         if cn0 < self.opt.min_cn0_dbhz {
-            return None;
+            return Ok(None);
         }
-        let meta = self.metadata.as_ref()?;
-        let bias_a = self.biases.code_m(
-            &observation.satellite,
-            &format!("C{}", self.opt.signals[0]),
-            time_s,
-        );
-        let bias_b = self.biases.code_m(
-            &observation.satellite,
-            &format!("C{}", self.opt.signals[1]),
-            time_s,
-        );
+        let meta = self
+            .metadata
+            .as_ref()
+            .ok_or("missing observation metadata")?;
+        let bias_a = self
+            .biases
+            .code_m(&observation.satellite, &self.code_signals[0], time_s);
+        let bias_b = self
+            .biases
+            .code_m(&observation.satellite, &self.code_signals[1], time_s);
         let Some(bias_pair) = bias_a.zip(bias_b) else {
             self.no_bias += 1;
-            return None;
+            return Ok(None);
         };
         let Some(ant) = self.antennas.corrections(
             &observation.satellite,
@@ -710,7 +705,7 @@ impl<W: Write> Processor<'_, W> {
             },
         ) else {
             self.no_antenna += 1;
-            return None;
+            return Ok(None);
         };
         let (trop, wet_map) = neutral_delay(
             self.latitude_deg,
@@ -735,8 +730,7 @@ impl<W: Write> Processor<'_, W> {
                 ant,
             },
         );
-        self.selected += 1;
-        Some(Obs {
+        let obs = Obs {
             raw_m: raw,
             bias_m: bias,
             corrected_m: corrected,
@@ -744,7 +738,10 @@ impl<W: Write> Processor<'_, W> {
             cn0_dbhz: cn0,
             wet_map,
             rate_mps: rate,
-        })
+        }
+        .validate()?;
+        self.selected += 1;
+        Ok(Some(obs))
     }
     fn carrier_rate(
         &mut self,
@@ -820,9 +817,9 @@ impl<W: Write> Processor<'_, W> {
         (rate, rate_n)
     }
 
-    fn finalize_training(&mut self) {
+    fn finalize_training(&mut self) -> Result<(), String> {
         if self.training_finalized {
-            return;
+            return Ok(());
         }
         for (reference, obs) in self.training_reference_rows.drain(..) {
             for (value, stats) in solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m)
@@ -830,11 +827,12 @@ impl<W: Write> Processor<'_, W> {
                 .zip(&mut self.variants)
             {
                 if let Some(value) = value {
-                    stats.train.add(value - reference);
+                    stats.train.add(value - reference)?;
                 }
             }
         }
         self.training_finalized = true;
+        Ok(())
     }
     #[expect(
         clippy::float_cmp,
@@ -863,16 +861,18 @@ impl<W: Write> Processor<'_, W> {
         self.last_time = Some(t);
         self.epochs += 1;
         let sun = sun_ecef(self.origin, t, self.clock.gps_minus_utc_s);
-        let obs: Vec<_> = observations
-            .into_iter()
-            .filter_map(|o| self.observation(t, o, sun))
-            .collect();
+        let mut obs = Vec::with_capacity(observations.len());
+        for observation in observations {
+            if let Some(o) = self.observation(t, observation, sun)? {
+                obs.push(o);
+            }
+        }
         // Keep only histories at the latest epoch. Missing satellites
         // cannot reconnect an old carrier ambiguity.
         self.history.retain(|_, p| p.t == t);
         let training = t < self.opt.training_end_s;
         if !training {
-            self.finalize_training();
+            self.finalize_training()?;
         }
         if !training && self.noise.all.n == 0 {
             return Err("no training observations before held-out interval".into());
@@ -881,9 +881,9 @@ impl<W: Write> Processor<'_, W> {
         let reference = self.clock.exact(t);
         if obs.len() >= self.opt.min_satellites {
             if training {
-                self.noise.train(&obs);
+                self.noise.train(&obs)?;
             } else {
-                self.heldout_noise.train(&obs);
+                self.heldout_noise.train(&obs)?;
             }
             fix = solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m);
             if fix.iter().all(Option::is_some) {
@@ -896,9 +896,9 @@ impl<W: Write> Processor<'_, W> {
                     for (value, stats) in fix.iter().zip(&mut self.variants) {
                         if let Some(value) = value {
                             let error = value - reference;
-                            stats.heldout.add(error);
+                            stats.heldout.add(error)?;
                             if stats.train.n > 0 {
-                                stats.calibrated_heldout.add(error - stats.train.mean);
+                                stats.calibrated_heldout.add(error - stats.train.mean())?;
                             }
                         }
                     }
@@ -913,7 +913,7 @@ impl<W: Write> Processor<'_, W> {
                 let remaining = f64::mul_add(rate, self.opt.period_s, expected);
                 if let Some(reference) = reference {
                     if !training && reference_t >= self.opt.training_end_s {
-                        self.carrier_comparison.add(remaining - reference);
+                        self.carrier_comparison.add(remaining - reference)?;
                     }
                     self.reference_integral = Some((t, reference));
                 } else {
@@ -957,8 +957,8 @@ impl<W: Write> Processor<'_, W> {
         Ok(Report{options:self.opt,epoch_label:self.label,station_ecef_m:self.clock.position,pressure_hpa:self.pressure,
             documents:self.documents,epochs:self.epochs,code_fixes:self.fixes,carrier_rate_fixes:self.rates,
             selected_observations:self.selected,missing_geometry:self.no_geometry,missing_bias:self.no_bias,missing_antenna:self.no_antenna,carrier_outliers:self.outliers,
-            comparison:VARIANTS.into_iter().zip(self.variants).map(|(name,s)|Comparison{name:name.into(),training_reference_error_s:s.train.summary(),heldout_reference_error_s:s.heldout.summary(),heldout_after_training_offset_s:s.calibrated_heldout.summary()}).collect(),
-            carrier_increment_error_s:self.carrier_comparison.summary(),noise_training_bins:self.noise.report(),heldout_noise_bins:self.heldout_noise.report(),training_signal_profile:self.training_profile.report(),heldout_signal_profile:self.heldout_profile.report(),
+            comparison:VARIANTS.into_iter().zip(self.variants).map(|(name,s)|Comparison{name:name.into(),training_reference_error_s:summary(s.train),heldout_reference_error_s:summary(s.heldout),heldout_after_training_offset_s:summary(s.calibrated_heldout)}).collect(),
+            carrier_increment_error_s:summary(self.carrier_comparison),noise_training_bins:self.noise.report(),heldout_noise_bins:self.heldout_noise.report(),training_signal_profile:self.training_profile.report(),heldout_signal_profile:self.heldout_profile.report(),
             assumptions:vec![
                 "GPS-only surveyed static station; precise SP3/CLK with declared Bias-SINEX clock reference and matching ANTEX release. Bias and clock products can still have different datums; provenance is explicit.".into(),
                 "Code observations are combined ionosphere-free; model includes satellite clock relativity, transmit-time and Earth rotation, receiver and satellite antenna PCO/PCV, ARP offsets, code OSBs and pressure/wet neutral atmosphere approximation.".into(),
@@ -1030,6 +1030,7 @@ pub fn analyze(
         .collect();
     writeln!(writer,"time_s,reference_clock_s,satellites,raw_clock_s,bias_clock_s,corrected_clock_s,learned_clock_s,learned_wet_clock_s,carrier_rate,rate_satellites").map_err(|e|e.to_string())?;
     let signals = options.signals.clone();
+    let code_signals = signals.each_ref().map(|s| format!("C{s}"));
     let mut p = Processor {
         opt: options,
         origin,
@@ -1042,6 +1043,7 @@ pub fn analyze(
         latitude_deg: site.latitude_deg,
         altitude_m: site.altitude_m,
         pressure,
+        code_signals,
         frequency,
         weights: if_weights(frequency),
         metadata: None,
@@ -1054,7 +1056,7 @@ pub fn analyze(
         heldout_noise: NoiseModel::default(),
         variants: Default::default(),
         reference_integral: None,
-        carrier_comparison: Stats::default(),
+        carrier_comparison: Moments::default(),
         last_time: None,
         documents: 0,
         epochs: 0,
@@ -1171,7 +1173,7 @@ pub fn analyze_profiles(
                         };
                         let elevation = dot(g.ray, local.z).clamp(-1.0, 1.0).asin().to_degrees();
                         if elevation >= options.elevation_mask_deg {
-                            profile.observe(elevation, &o);
+                            profile.observe(elevation, &o)?;
                         }
                     }
                 }

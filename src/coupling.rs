@@ -142,6 +142,26 @@ pub struct Effects {
     pub output_delay_s: f64,
 }
 impl Effects {
+    pub(crate) fn validate(self, time_s: f64) -> Result<(), String> {
+        if [
+            self.ambient_k,
+            self.sensor_k,
+            self.heater_w,
+            self.supply_v,
+            self.oscillator_frequency,
+            self.actuator_frequency,
+            self.receiver_delay_s,
+            self.output_delay_s,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            Ok(())
+        } else {
+            Err(format!("nonfinite coupling effects at {time_s} s"))
+        }
+    }
+
     fn add(&mut self, target: Target, value: f64) {
         *match target {
             Target::AmbientK => &mut self.ambient_k,

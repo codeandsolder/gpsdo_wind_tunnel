@@ -3,7 +3,8 @@
 use crate::config::{ControlMode, Scenario};
 use crate::noise::ou_coefficients;
 use crate::numeric::count_f64;
-use crate::response::{Complex, clock_transfers, thermal_transfers};
+use crate::response::{clock_transfers, thermal_transfers};
+use rustfft::num_complex::Complex64 as Complex;
 use serde::Serialize;
 use std::f64::consts::{PI, TAU};
 
@@ -65,11 +66,11 @@ fn integrated_ou_psd(sigma: f64, tau: f64, dt: f64, f: f64) -> f64 {
         return 0.0;
     }
     let coeff = ou_coefficients(dt, tau);
-    let z = Complex::unit(TAU * f * dt);
-    let h = Complex::real(coeff.mean_gain * coeff.endpoint_std)
-        / (z - Complex::real(coeff.endpoint_gain))
-        + Complex::real(coeff.correlated);
-    2.0 * dt * sigma.powi(2) * coeff.bridge.mul_add(coeff.bridge, h.abs().powi(2))
+    let z = Complex::cis(TAU * f * dt);
+    let h = Complex::from(coeff.mean_gain * coeff.endpoint_std)
+        .fdiv(z - Complex::from(coeff.endpoint_gain))
+        + Complex::from(coeff.correlated);
+    2.0 * dt * sigma.powi(2) * coeff.bridge.mul_add(coeff.bridge, h.norm().powi(2))
 }
 
 fn rw_psd(diffusion: f64, dt: f64, f: f64) -> f64 {
@@ -124,21 +125,21 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
                 fs.mul_add(0.5, f + f64::from(k) / period).rem_euclid(fs),
             );
             let base_angle = TAU * alias * dt;
-            let base_z = Complex::unit(base_angle);
+            let base_z = Complex::cis(base_angle);
             // Preserve the actual phase of the M-point trailing boxcar.
             let half = base_angle * 0.5;
             let magnitude = (half * m).sin() / (m * half.sin());
-            let average = Complex::real(magnitude) * Complex::unit(-half * (m - 1.0));
-            let midpoint = (Complex::real(1.0) + base_z) * Complex::real(0.5);
+            let average = Complex::from(magnitude) * Complex::cis(-half * (m - 1.0));
+            let midpoint = (Complex::from(1.0) + base_z) * Complex::from(0.5);
             let thermal = thermal_transfers(cfg, alias);
-            let common = clock.free_frequency_end * average * midpoint * Complex::real(slope);
+            let common = clock.free_frequency_end * average * midpoint * Complex::from(slope);
             let ambient_path =
-                common * thermal.ambient_complex + clock.reference_bias * Complex::real(tempco);
-            ambient = ambient_path.abs().powi(2).mul_add(
+                common * thermal.ambient_complex + clock.reference_bias * Complex::from(tempco);
+            ambient = ambient_path.norm().powi(2).mul_add(
                 sampled_ou_psd(t.ambient_noise_k, t.ambient_noise_correlation_s, dt, alias),
                 ambient,
             );
-            sensor = ((common * thermal.sensor_complex).abs().powi(2) * 2.0 * dt)
+            sensor = ((common * thermal.sensor_complex).norm().powi(2) * 2.0 * dt)
                 .mul_add(t.sensor_noise_k.powi(2), sensor);
         }
     }
@@ -223,6 +224,9 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
     let slope = temperature_slope(cfg);
     let nyquist = 0.5 / period;
     let df = nyquist / count_f64(bins);
+    if !slope.is_finite() || !nyquist.is_finite() || !df.is_finite() || df <= 0.0 {
+        return Err("unrepresentable noise budget frequency grid or temperature slope".into());
+    }
     let mut variance = vec![[0.0; SOURCES.len()]; taus_s.len()];
     for k in 0..bins {
         let f = (count_f64(k) + 0.5) * df;
@@ -237,6 +241,37 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
             }
         }
     }
+    let points = spectrum_points(cfg, slope, nyquist)?;
+    let allan = taus_s
+        .iter()
+        .zip(variance)
+        .map(|(&tau, v)| {
+            let total: f64 = v.iter().sum();
+            if !total.is_finite() || v.iter().any(|x| !x.is_finite() || *x < 0.0) {
+                return Err("nonfinite integrated Allan variance".to_owned());
+            }
+            Ok(AllanBudget {
+                tau_s: tau,
+                total_adev: total.sqrt(),
+                component_adev: v.map(f64::sqrt).to_vec(),
+                component_variance_fraction: v
+                    .map(|p| if total > 0.0 { p / total } else { 0.0 })
+                    .to_vec(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(NoiseBudget{receiver_period_s:period,integration_bins:bins,thermal_alias_count:cfg.receiver_period_steps,
+        temperature_slope_per_k:slope,sources:SOURCES.map(str::to_owned).to_vec(),points,allan,
+        assumptions:vec![
+            "Stable unsaturated PI or free-running clock; fixed locked receiver channels, stationary steady-state tracking.".into(),
+            "Exact sampled/integrated white FM, OU FM and random-walk FM spectra; free-running phase and random walk use generalized spectra for Allan differences.".into(),
+            "Oven linearized at setpoint; ambient OU drives both crystal and RF delay coherently, with multirate aliases included.".into(),
+            "Includes independent timestamp jitter, common satellite clock and RF delay OU; excludes geometry-dependent orbit/clock/atmosphere/multipath errors, tracking thermal noise, slips and outages.".into(),
+            "Excludes DAC/sensor quantization and DAC switching phase impulses, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
+        ]})
+}
+
+fn spectrum_points(cfg: &Scenario, slope: f64, nyquist: f64) -> Result<Vec<BudgetPoint>, String> {
     let mut points = Vec::with_capacity(512);
     let low = (1.0 / cfg.duration_s / 100.0).min(nyquist * 1e-5);
     for k in 0..512 {
@@ -247,34 +282,15 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
         if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("nonfinite output noise spectrum".into());
         }
+        let total: f64 = psd.iter().sum();
+        if !total.is_finite() {
+            return Err("nonfinite total phase noise spectrum".into());
+        }
         points.push(BudgetPoint {
             frequency_hz: f,
-            total_phase_psd_s2_per_hz: psd.iter().sum(),
+            total_phase_psd_s2_per_hz: total,
             phase_psd_s2_per_hz: psd.to_vec(),
         });
     }
-    let allan = taus_s
-        .iter()
-        .zip(variance)
-        .map(|(&tau, v)| {
-            let total: f64 = v.iter().sum();
-            AllanBudget {
-                tau_s: tau,
-                total_adev: total.sqrt(),
-                component_adev: v.map(f64::sqrt).to_vec(),
-                component_variance_fraction: v
-                    .map(|p| if total > 0.0 { p / total } else { 0.0 })
-                    .to_vec(),
-            }
-        })
-        .collect();
-    Ok(NoiseBudget{receiver_period_s:period,integration_bins:bins,thermal_alias_count:cfg.receiver_period_steps,
-        temperature_slope_per_k:slope,sources:SOURCES.map(str::to_owned).to_vec(),points,allan,
-        assumptions:vec![
-            "Stable unsaturated PI or free-running clock; fixed locked receiver channels, stationary steady-state tracking.".into(),
-            "Exact sampled/integrated white FM, OU FM and random-walk FM spectra; free-running phase and random walk use generalized spectra for Allan differences.".into(),
-            "Oven linearized at setpoint; ambient OU drives both crystal and RF delay coherently, with multirate aliases included.".into(),
-            "Includes independent timestamp jitter, common satellite clock and RF delay OU; excludes geometry-dependent orbit/clock/atmosphere/multipath errors, tracking thermal noise, slips and outages.".into(),
-            "Excludes DAC/sensor quantization and DAC switching phase impulses, deterministic aging and daily temperature, arbitrary coupling ports and nonlinear interactions. Compare with nonlinear simulations; do not treat as a complete error budget.".into(),
-        ]})
+    Ok(points)
 }

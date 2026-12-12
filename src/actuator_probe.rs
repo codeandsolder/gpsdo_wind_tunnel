@@ -113,7 +113,6 @@ fn sample_probe(cfg: &Scenario, opt: Options) -> Result<ProbeTrace, String> {
             "probe requires enough post-warmup samples for a power-of-two Welch segment".into(),
         );
     }
-    Actuator::validate(o, opt.duration_s)?;
     let ideal_cfg = crate::config::Oscillator {
         actuator_step: 0.0,
         actuator_modulation: Modulation::Nearest,
@@ -124,8 +123,8 @@ fn sample_probe(cfg: &Scenario, opt: Options) -> Result<ProbeTrace, String> {
         actuator_calibration: crate::actuator_curve::Curve::Linear,
         ..o.clone()
     };
-    let mut actual = Actuator::new(o, cfg.seed);
-    let mut ideal = Actuator::new(&ideal_cfg, cfg.seed);
+    let mut actual = Actuator::new(o, cfg.seed, opt.duration_s)?;
+    let mut ideal = Actuator::new(&ideal_cfg, cfg.seed, opt.duration_s)?;
     let mut phase = 0.0;
     let mut phase_samples = Vec::with_capacity(n);
     let mut freq_samples = Vec::with_capacity(n);
@@ -135,8 +134,8 @@ fn sample_probe(cfg: &Scenario, opt: Options) -> Result<ProbeTrace, String> {
     let dt = opt.sample_period_s;
     for i in 0..count {
         let start = count_f64(i) * dt;
-        let a = actual.advance(opt.command, start, dt);
-        let b = ideal.advance(opt.command, start, dt);
+        let a = actual.advance(opt.command, start, dt)?;
+        let b = ideal.advance(opt.command, start, dt)?;
         let error = a.mean - b.mean;
         if i >= warmup {
             phase = error.mul_add(dt, phase);

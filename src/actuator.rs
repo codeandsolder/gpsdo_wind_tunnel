@@ -1,6 +1,6 @@
 //! Clocked DAC modulation and exact first-order analog tuning response.
 use crate::actuator_curve::{Curve, Transient};
-use crate::config::Oscillator;
+use crate::config::{Oscillator, ValidatedScenario};
 use crate::noise::uniform;
 use crate::numeric::count_f64;
 use serde::{Deserialize, Serialize};
@@ -34,14 +34,6 @@ impl Modulation {
     /// # Errors
     /// Invalid update period, unrepresentable code grid or excessive work.
     pub(crate) fn validate(self, o: &Oscillator, duration_s: f64) -> Result<(), String> {
-        if o.actuator_step > 0.0
-            && !(1.0..=4_503_599_627_370_496.0).contains(&(o.actuator_range / o.actuator_step))
-        {
-            return Err(
-                "DAC must have at least one signed code and an exactly representable code index"
-                    .into(),
-            );
-        }
         if let Some(period) = self.period()
             && (o.actuator_step <= 0.0
                 || !period.is_finite()
@@ -66,15 +58,15 @@ pub struct Output {
     pub switching_phase_s: f64,
 }
 
-pub struct Actuator {
+pub struct Actuator<'a> {
     range: f64,
     step: f64,
     gain: f64,
     tau: f64,
     switch_phase: f64,
     switch_signed_phase: f64,
-    transfer: Curve,
-    calibration: Curve,
+    transfer: &'a Curve,
+    calibration: &'a Curve,
     transients: Vec<Transient>,
     modulation: Modulation,
     seed: u64,
@@ -82,8 +74,10 @@ pub struct Actuator {
     residual: f64,
     endpoint: f64,
     tick: u64,
+    end_s: f64,
+    duration_s: f64,
 }
-impl Actuator {
+impl<'a> Actuator<'a> {
     /// Validate the independent tuning path over the requested duration.
     ///
     /// # Errors
@@ -91,12 +85,8 @@ impl Actuator {
     pub fn validate(o: &Oscillator, duration_s: f64) -> Result<(), String> {
         if !duration_s.is_finite()
             || duration_s <= 0.0
-            || !o.actuator_range.is_finite()
-            || o.actuator_range <= 0.0
             || !o.actuator_tau_s.is_finite()
             || o.actuator_tau_s <= 0.0
-            || !o.actuator_step.is_finite()
-            || o.actuator_step < 0.0
             || !o.actuator_gain.is_finite()
             || o.actuator_gain < 0.0
             || !o.actuator_switch_phase_s_per_lsb.is_finite()
@@ -105,15 +95,10 @@ impl Actuator {
         {
             return Err("invalid tuning path parameters".into());
         }
+        Self::command_bounds(o)?;
         let limit = (o.actuator_range / o.actuator_step).floor();
         o.actuator_transfer
             .validate(limit, o.actuator_step, false)?;
-        o.actuator_calibration
-            .validate(limit, o.actuator_step, true)?;
-        let [lo, hi] = Self::command_bounds(o);
-        if lo >= 0.0 || hi <= 0.0 {
-            return Err("calibrated tuning range must span zero".into());
-        }
         crate::actuator_curve::validate_dynamics(
             o.actuator_tau_s,
             o.actuator_switch_signed_phase_s_per_lsb,
@@ -125,26 +110,61 @@ impl Actuator {
     }
 
     /// Achievable calibrated command interval, also limited by the
-    /// configured requested tuning range. Call after validation.
-    #[must_use = "the controller must respect these physical actuator rails"]
-    pub fn command_bounds(o: &Oscillator) -> [f64; 2] {
-        if o.actuator_step == 0.0 {
-            return [-o.actuator_range, o.actuator_range];
+    /// configured requested tuning range.
+    ///
+    /// # Errors
+    /// Invalid requested range, code grid, or inverse calibration.
+    pub fn command_bounds(o: &Oscillator) -> Result<[f64; 2], String> {
+        if !o.actuator_range.is_finite()
+            || o.actuator_range <= 0.0
+            || !o.actuator_step.is_finite()
+            || o.actuator_step < 0.0
+            || (o.actuator_step > 0.0
+                && !(1.0..=4_503_599_627_370_496.0).contains(&(o.actuator_range / o.actuator_step)))
+        {
+            return Err("invalid tuning rails or DAC code grid".into());
         }
         let limit = (o.actuator_range / o.actuator_step).floor();
+        o.actuator_calibration
+            .validate(limit, o.actuator_step, true)?;
+        let [lo, hi] = Self::bounds(o.actuator_range, o.actuator_step, &o.actuator_calibration);
+        if lo >= 0.0 || hi <= 0.0 {
+            return Err("calibrated tuning range must span zero".into());
+        }
+        Ok([lo, hi])
+    }
+
+    fn bounds(range: f64, step: f64, calibration: &Curve) -> [f64; 2] {
+        if step == 0.0 {
+            return [-range, range];
+        }
+        let limit = (range / step).floor();
         [
-            o.actuator_calibration
-                .value(-limit, o.actuator_step)
-                .max(-o.actuator_range),
-            o.actuator_calibration
-                .value(limit, o.actuator_step)
-                .min(o.actuator_range),
+            calibration.value(-limit, step).max(-range),
+            calibration.value(limit, step).min(range),
         ]
     }
 
-    /// Construct physical tuning path; scenario validation precedes simulation.
-    #[must_use = "the constructed actuator owns the modulation state"]
-    pub fn new(o: &Oscillator, seed: u64) -> Self {
+    pub(crate) fn rails(&self) -> [f64; 2] {
+        Self::bounds(self.range, self.step, self.calibration)
+    }
+
+    /// Construct a physical tuning path with a bounded simulation horizon.
+    ///
+    /// # Errors
+    /// Invalid tuning configuration or excessive DAC updates.
+    pub fn new(o: &'a Oscillator, seed: u64, duration_s: f64) -> Result<Self, String> {
+        Self::validate(o, duration_s)?;
+        Ok(Self::construct(o, seed, duration_s))
+    }
+
+    pub(crate) fn from_validated(validated: ValidatedScenario<'a>) -> Self {
+        let cfg = validated.get();
+        let duration = (cfg.duration_s / cfg.step_s).round() * cfg.step_s;
+        Self::construct(&cfg.oscillator, cfg.seed, duration)
+    }
+
+    fn construct(o: &'a Oscillator, seed: u64, duration_s: f64) -> Self {
         Self {
             range: o.actuator_range,
             step: o.actuator_step,
@@ -152,8 +172,8 @@ impl Actuator {
             tau: o.actuator_tau_s,
             switch_phase: o.actuator_switch_phase_s_per_lsb,
             switch_signed_phase: o.actuator_switch_signed_phase_s_per_lsb,
-            transfer: o.actuator_transfer.clone(),
-            calibration: o.actuator_calibration.clone(),
+            transfer: &o.actuator_transfer,
+            calibration: &o.actuator_calibration,
             transients: o
                 .actuator_switching_poles
                 .iter()
@@ -166,17 +186,18 @@ impl Actuator {
             residual: 0.0,
             endpoint: 0.0,
             tick: 0,
+            end_s: 0.0,
+            duration_s,
         }
     }
 
     /// Known digital commands and calibrated dynamics, without access to
     /// the simulated physical transfer, gain error or actual switching response.
-    #[must_use = "the returned actuator models the nominal controller response"]
-    pub(crate) fn nominal(o: &Oscillator, seed: u64) -> Self {
-        let mut a = Self::new(o, seed);
+    pub(crate) fn nominal(validated: ValidatedScenario<'a>) -> Self {
+        let mut a = Self::from_validated(validated);
         a.gain = 1.0;
-        a.transfer = a.calibration.clone();
-        let known = &o.actuator_dynamic_calibration;
+        a.transfer = a.calibration;
+        let known = &validated.get().oscillator.actuator_dynamic_calibration;
         a.tau = known.tau_s;
         a.switch_phase = known.absolute_impulse_s_per_lsb;
         a.switch_signed_phase = known.signed_impulse_s_per_lsb;
@@ -289,19 +310,36 @@ impl Actuator {
     /// arbitrary alignment with the plant grid is supported. Tick at the
     /// right endpoint belongs to the following interval. All subinterval
     /// analog responses are integrated, never replaced by a mean DAC code.
-    #[must_use = "the returned phase area and switching activity are required to integrate the plant"]
+    ///
+    /// # Errors
+    /// Nonfinite command, noncontiguous or out-of-horizon interval, or numerical overflow.
     #[expect(
         clippy::float_cmp,
         reason = "the cursor is assigned the exact selected interval endpoint"
     )]
-    pub fn advance(&mut self, command: f64, start_s: f64, dt: f64) -> Output {
+    pub fn advance(&mut self, command: f64, start_s: f64, dt: f64) -> Result<Output, String> {
+        let end = start_s + dt;
+        // Allow floating-point roundoff from independently computed grid endpoints,
+        // but never permit a genuine gap, overlap, or zero-length interval.
+        let tolerance = 8.0 * f64::EPSILON * end.abs().max(self.end_s.abs()).max(dt);
+        if !command.is_finite()
+            || !start_s.is_finite()
+            || start_s < 0.0
+            || !dt.is_finite()
+            || dt <= 0.0
+            || !end.is_finite()
+            || end <= start_s
+            || (start_s - self.end_s).abs() > tolerance
+            || end - self.duration_s > tolerance
+        {
+            return Err("invalid actuator command or time interval".into());
+        }
         let mut activity = 0.0;
         let mut integral = 0.0;
         let mut switching_phase_s = 0.0;
         if self.step == 0.0 {
             integral = self.integrate(self.gain * command.clamp(-self.range, self.range), dt);
         } else if let Some(period) = self.modulation.period() {
-            let end = start_s + dt;
             // Relative to the simulated time, but far smaller than a DAC tick.
             let tolerance = (8.0 * f64::EPSILON * end.abs().max(period)).min(period * 1e-5);
             let mut cursor = start_s;
@@ -335,11 +373,25 @@ impl Actuator {
                 + self.switching_integral(dt);
         }
 
-        Output {
+        let out = Output {
             mean: (integral + switching_phase_s) / dt,
             endpoint: self.endpoint,
             code_activity: activity,
             switching_phase_s,
+        };
+        if ![
+            out.mean,
+            out.endpoint,
+            out.code_activity,
+            out.switching_phase_s,
+            self.residual,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err("nonfinite actuator response".into());
         }
+        self.end_s = end;
+        Ok(out)
     }
 }

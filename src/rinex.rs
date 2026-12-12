@@ -1,5 +1,6 @@
 //! Shared streaming RINEX 3 GPS observation decoder.
-use crate::ephemeris::{Epoch, parse_epoch};
+use crate::ephemeris::{Epoch, parse_epoch_fields, valid_gps_prn};
+use crate::numeric::fortran_f64;
 use std::io::BufRead;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -30,16 +31,16 @@ pub enum Event {
     },
 }
 fn parse_triple(data: &str) -> Result<[f64; 3], String> {
-    let v = data
-        .split_whitespace()
-        .map(str::parse::<f64>)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "invalid RINEX coordinate")?;
-    let result: [f64; 3] = v
-        .try_into()
-        .map_err(|_| "expected three RINEX coordinates")?;
-    if result.iter().any(|v| !v.is_finite()) {
-        return Err("nonfinite RINEX coordinate".into());
+    let mut fields = data.split_whitespace();
+    let mut next = || {
+        fortran_f64(
+            fields.next().ok_or("truncated RINEX coordinate")?,
+            "RINEX coordinate",
+        )
+    };
+    let result = [next()?, next()?, next()?];
+    if fields.next().is_some() {
+        return Err("expected three RINEX coordinates".into());
     }
     Ok(result)
 }
@@ -64,13 +65,7 @@ fn field(line: &str, index: usize) -> Result<Option<Field>, String> {
     if end < start + 14 {
         return Err("truncated nonblank RINEX observation".into());
     }
-    let value = text
-        .replace('D', "E")
-        .parse::<f64>()
-        .map_err(|_| "invalid RINEX observation value")?;
-    if !value.is_finite() {
-        return Err("nonfinite RINEX observation".into());
-    }
+    let value = fortran_f64(text, "RINEX observation value")?;
     let lli = match line.as_bytes().get(start + 14) {
         None | Some(b' ') => 0,
         Some(v @ b'0'..=b'7') => v - b'0',
@@ -91,7 +86,8 @@ fn select_observables(
     signals: &[String; 2],
     dbhz: bool,
 ) -> Result<Header, String> {
-    let lookup = |prefix: char, s: &str| types.iter().position(|v| *v == format!("{prefix}{s}"));
+    let lookup =
+        |prefix: char, s: &str| types.iter().position(|v| v.strip_prefix(prefix) == Some(s));
     let code = [lookup('C', &signals[0]), lookup('C', &signals[1])];
     let phase = [lookup('L', &signals[0]), lookup('L', &signals[1])];
     if code.iter().any(Option::is_none) || phase.iter().any(Option::is_none) {
@@ -178,11 +174,14 @@ fn header(
             }
             "APPROX POSITION XYZ" => metadata.approx_ecef_m = Some(parse_triple(data)?),
             "RCV CLOCK OFFS APPL" => {
-                metadata.clock_offsets_applied = Some(
-                    data.trim()
-                        .parse::<u8>()
-                        .map_err(|_| "invalid clock offset flag")?,
-                );
+                let flag = data
+                    .trim()
+                    .parse::<u8>()
+                    .map_err(|_| "invalid clock offset flag")?;
+                if flag > 1 {
+                    return Err("invalid clock offset flag".into());
+                }
+                metadata.clock_offsets_applied = Some(flag);
             }
             "TIME OF FIRST OBS" => gps = data.split_whitespace().last() == Some("GPS"),
             "SIGNAL STRENGTH UNIT" => dbhz = data.trim() == "DBHZ",
@@ -194,7 +193,12 @@ fn header(
                 }
             }
             "END OF HEADER" => {
-                if !gps || count != Some(types.len()) || types.len() > 128 {
+                let unique: std::collections::HashSet<_> = types.iter().collect();
+                if !gps
+                    || count != Some(types.len())
+                    || types.len() > 128
+                    || unique.len() != types.len()
+                {
                     return Err("missing GPS time or inconsistent observation types".into());
                 }
                 return select_observables(metadata, &types, signals, dbhz);
@@ -260,7 +264,7 @@ pub fn read_observations(
             }
             continue;
         }
-        let time = parse_epoch(&fields[..6].join(" "))?;
+        let time = parse_epoch_fields(fields[..6].iter().copied())?;
         let mut observations = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for _ in 0..count {
@@ -279,7 +283,7 @@ pub fn read_observations(
                 continue;
             }
             let sat = obs.get(..3).ok_or("truncated GPS satellite identifier")?;
-            if !sat.as_bytes()[1..].iter().all(u8::is_ascii_digit) || !seen.insert(sat.to_owned()) {
+            if !valid_gps_prn(sat) || !seen.insert(sat.to_owned()) {
                 return Err("invalid or duplicate GPS satellite record".into());
             }
             let get = |idx: Option<usize>| idx.map_or(Ok(None), |i| field(&obs, i));
@@ -301,6 +305,9 @@ pub fn read_observations(
             power_loss: flag == 1,
             observations,
         })?;
+    }
+    if h.is_none() {
+        return Err("no RINEX observation header".into());
     }
     Ok(())
 }

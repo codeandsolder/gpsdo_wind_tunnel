@@ -1,6 +1,5 @@
 //! Static tuning calibration from chronological settled bench measurements.
-use crate::numeric::code_f64;
-use crate::numeric::count_f64;
+use crate::numeric::{Moments, code_f64, count_f64};
 use crate::{
     actuator::Actuator,
     actuator_curve::{Curve, Point},
@@ -43,34 +42,12 @@ pub struct Measurement {
     pub code: i64,
     pub fractional_frequency: f64,
 }
-#[derive(Debug, Default, Clone, Copy)]
-struct Stats {
-    n: usize,
-    mean: f64,
-    m2: f64,
-}
-impl Stats {
-    fn add(&mut self, v: f64) {
-        self.n += 1;
-        let d = v - self.mean;
-        self.mean += d / count_f64(self.n);
-        self.m2 = d.mul_add(v - self.mean, self.m2);
-    }
-    fn rms(self) -> Option<f64> {
-        (self.n > 0).then(|| {
-            self.mean
-                .mul_add(self.mean, self.m2 / count_f64(self.n))
-                .max(0.0)
-                .sqrt()
-        })
-    }
-    fn summary(self) -> Summary {
-        Summary {
-            count: self.n,
-            mean: (self.n > 0).then_some(self.mean),
-            centered_rms: (self.n > 0).then(|| (self.m2 / count_f64(self.n)).max(0.0).sqrt()),
-            rms: self.rms(),
-        }
+fn summary(stats: Moments) -> Summary {
+    Summary {
+        count: stats.n,
+        mean: (stats.n > 0).then_some(stats.mean()),
+        centered_rms: stats.centered_rms(),
+        rms: stats.rms(),
     }
 }
 #[derive(Debug, Clone, Serialize)]
@@ -82,9 +59,9 @@ pub struct Summary {
 }
 #[derive(Debug, Default, Clone, Copy)]
 struct CodeStats {
-    all: Stats,
-    up: Stats,
-    down: Stats,
+    all: Moments,
+    up: Moments,
+    down: Moments,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct CodeReport {
@@ -250,11 +227,11 @@ fn training_curve(
         }
         previous = Some(m.code);
         let s = by_code.entry(m.code).or_default();
-        s.all.add(m.fractional_frequency);
+        s.all.add(m.fractional_frequency)?;
         if direction > 0 {
-            s.up.add(m.fractional_frequency);
+            s.up.add(m.fractional_frequency)?;
         } else if direction < 0 {
-            s.down.add(m.fractional_frequency);
+            s.down.add(m.fractional_frequency)?;
         }
     }
     if by_code.len() < 3
@@ -266,19 +243,17 @@ fn training_curve(
     }
     let zero = match opt.zero_reference {
         ZeroReference::Provided => 0.0,
-        ZeroReference::RemoveTrainingCodeZero => {
-            by_code
-                .get(&0)
-                .ok_or("training code-zero measurement missing")?
-                .all
-                .mean
-        }
+        ZeroReference::RemoveTrainingCodeZero => by_code
+            .get(&0)
+            .ok_or("training code-zero measurement missing")?
+            .all
+            .mean(),
     };
     let points: Vec<_> = by_code
         .iter()
         .map(|(&code, s)| Point {
             code,
-            fractional_frequency: s.all.mean - zero,
+            fractional_frequency: s.all.mean() - zero,
         })
         .collect();
     let max_gap = points
@@ -354,7 +329,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
                 .then_some((next.fractional_frequency - p.fractional_frequency) / slope - 1.0)
         });
         dnls.extend(dnl);
-        let difference = (s.up.n > 0 && s.down.n > 0).then_some(s.up.mean - s.down.mean);
+        let difference = (s.up.n > 0 && s.down.n > 0).then_some(s.up.mean() - s.down.mean());
         if let Some(v) = difference {
             hysteresis = Some(hysteresis.unwrap_or(0.0).max(v.abs()));
         }
@@ -366,27 +341,27 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             code: p.code,
             samples: s.all.n,
             measured_fractional_frequency: p.fractional_frequency,
-            repeatability_sigma: s.all.summary().centered_rms,
+            repeatability_sigma: s.all.centered_rms(),
             calibrated_fractional_frequency: c.fractional_frequency,
             endpoint_inl_lsb: inl,
             next_adjacent_dnl_lsb: dnl,
             up_down_difference: difference,
         });
     }
-    let mut linear_error = Stats::default();
-    let mut affine_error = Stats::default();
-    let mut physical_error = Stats::default();
-    let mut calibration_error = Stats::default();
+    let mut linear_error = Moments::default();
+    let mut affine_error = Moments::default();
+    let mut physical_error = Moments::default();
+    let mut calibration_error = Moments::default();
     for m in &measurements[cut..] {
         let value = m.fractional_frequency - zero;
         let code = code_f64(m.code);
-        linear_error.add(code.mul_add(-o.actuator_step, value));
+        linear_error.add(code.mul_add(-o.actuator_step, value))?;
         affine_error.add(slope.mul_add(
             -(code - code_f64(first.code)),
             value - first.fractional_frequency,
-        ));
-        physical_error.add(value - physical.value(code, o.actuator_step));
-        calibration_error.add(value - calibration.value(code, o.actuator_step));
+        ))?;
+        physical_error.add(value - physical.value(code, o.actuator_step))?;
+        calibration_error.add(value - calibration.value(code, o.actuator_step))?;
     }
     let report=Report{options:opt,removed_training_zero_offset:zero,measured_transfer:physical,calibration,
         training_samples:cut,heldout_samples:measurements.len()-cut,measured_knots:points.len(),max_observed_code_gap:max_gap,
@@ -394,7 +369,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         adjacent_dnl_count:dnls.len(),min_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::min),
         max_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::max),max_abs_up_down_difference:hysteresis,
         training_calibration_projection_rms:(projection/count_f64(cut)).sqrt(),
-        heldout_linear_error:linear_error.summary(),heldout_endpoint_affine_error:affine_error.summary(),heldout_measured_transfer_error:physical_error.summary(),heldout_calibration_error:calibration_error.summary(),
+        heldout_linear_error:summary(linear_error),heldout_endpoint_affine_error:summary(affine_error),heldout_measured_transfer_error:summary(physical_error),heldout_calibration_error:summary(calibration_error),
         codes,assumptions:vec![
             "Chronological settled fractional-frequency readings. Remove training code-zero offset only when explicitly selected; this is not an automatic oscillator drift correction.".into(),
             "Weighted monotonic projection imposes the specified minimum slope on inverse calibration; the physical estimate retains measured nonmonotonicity. Sparse interpolation cannot resolve DNL between unmeasured adjacent codes.".into(),

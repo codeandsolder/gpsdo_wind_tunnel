@@ -463,7 +463,7 @@ fn run_command(path: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> 
         cfg.step_s,
         cfg.warmup_s,
         &default_taus(cfg.step_s),
-        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator),
+        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator)?,
         cfg.thermal.setpoint_c,
     )?;
     let out = Path::new(out);

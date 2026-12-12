@@ -190,8 +190,10 @@ fn simulate_validated(
     rows.try_reserve_exact(capacity)
         .map_err(|e| format!("cannot reserve {capacity} simulation samples: {e}"))?;
     let mut command = 0.0;
+    let mut previous_fix = None;
     let mut couplings = Couplings::new(&cfg.couplings, cfg.seed);
     let mut effects = couplings.advance(plant.state(), command, 0.0, 0.0, 0);
+    effects.validate(0.0)?;
     let initial = Sample::new(
         plant.state(),
         SampleContext {
@@ -211,7 +213,11 @@ fn simulate_validated(
         let t = count_f64(n) * dt;
         let previous_delay = effects.output_delay_s;
         effects = couplings.advance(plant.state(), command, t, dt, n);
-        let p = plant.advance(command, n, count_f64(n - 1) * dt, dt, effects);
+        effects.validate(t)?;
+        let p = plant
+            .advance(command, n, count_f64(n - 1) * dt, dt, effects)
+            .map_err(|e| format!("plant at {t} s: {e}"))?;
+        p.validate().map_err(|e| format!("plant at {t} s: {e}"))?;
         let epoch = n % u64::from(cfg.receiver_period_steps) == 0;
         let outage = cfg.outages.iter().any(|o| t >= o.start_s && t < o.end_s);
         // Any outage intersecting the interval destroys continuous carrier tracking.
@@ -233,22 +239,13 @@ fn simulate_validated(
         } else {
             None
         };
-        if let Some(fix) = fix
-            && (!fix.time_s.is_finite()
-                || !(0.0..=t).contains(&fix.time_s)
-                || !fix.phase_s.is_finite()
-                || !fix.phase_sigma_s.is_finite()
-                || fix.phase_sigma_s < 0.0
-                || !fix.position_delta_m.iter().all(|v| v.is_finite())
-                || match (fix.frequency, fix.frequency_sigma) {
-                    (None, None) => false,
-                    (Some(f), Some(sigma)) => !f.is_finite() || !sigma.is_finite() || sigma < 0.0,
-                    _ => true,
-                })
-        {
-            return Err(format!("invalid receiver fix at {t} s"));
+        if let Some(fix) = fix {
+            fix.validate(t, previous_fix)?;
+            previous_fix = Some(fix.time_s);
         }
-        command = discipline.advance(fix, t, dt);
+        command = discipline
+            .advance(fix, t, dt)
+            .map_err(|e| format!("discipline at {t} s: {e}"))?;
         let row = Sample::new(
             p,
             SampleContext {

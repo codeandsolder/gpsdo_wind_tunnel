@@ -1,6 +1,6 @@
 //! Convert exact-reference station comparisons into simulator error traces.
 //! Do not reconstruct a 1 Hz absolute reference from sparse published clocks.
-use crate::numeric::count_f64;
+use crate::numeric::Moments;
 use crate::numeric_csv::{NumericCsv, number, optional_number};
 use crate::replay::{ReplaySample, ReplayTrace};
 use crate::station::Report;
@@ -21,24 +21,6 @@ struct ReferenceEpoch {
     phase_error: Option<f64>,
     rate_error: Option<f64>,
 }
-#[derive(Debug, Default)]
-struct Moments {
-    count: u64,
-    mean: f64,
-    m2: f64,
-}
-impl Moments {
-    fn add(&mut self, v: f64) {
-        self.count += 1;
-        let d = v - self.mean;
-        self.mean += d / count_f64(self.count);
-        self.m2 = d.mul_add(v - self.mean, self.m2);
-    }
-    fn sigma(&self) -> Option<f64> {
-        (self.count >= 2).then(|| (self.m2 / count_f64(self.count)).max(0.0).sqrt())
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ExportReport {
     pub variant: String,
@@ -161,7 +143,15 @@ pub fn export(
 ) -> Result<(ReplayTrace, ExportReport), String> {
     let observation_period = report.options.period_s;
     let ratio = reference_period_s / observation_period;
-    if !ratio.is_finite() || ratio < 1.0 || (ratio - ratio.round()).abs() > 1e-8 {
+    if !observation_period.is_finite()
+        || observation_period <= 0.0
+        || !reference_period_s.is_finite()
+        || reference_period_s <= 0.0
+        || !report.options.training_end_s.is_finite()
+        || !ratio.is_finite()
+        || ratio < 1.0
+        || (ratio - ratio.round()).abs() > 1e-8
+    {
         return Err(
             "reference replay cadence must be an integer multiple of station observations".into(),
         );
@@ -184,10 +174,17 @@ pub fn export(
         if row.t < cut
             && let Some(rate) = row.rate_error
         {
-            rate_moments.add(rate);
+            rate_moments.add(rate)?;
         }
     }
-    let rate_sigma = rate_moments.sigma().map_or(0.0, |v| v.max(1e-18));
+    let rate_sigma = if rate_moments.n >= 2 {
+        rate_moments
+            .centered_rms()
+            .ok_or("missing training rate dispersion")?
+            .max(1e-18)
+    } else {
+        0.0
+    };
     let heldout: Vec<_> = rows.iter().filter(|row| row.t >= cut).collect();
     let first = heldout.first().ok_or("no held-out reference epochs")?.t;
     let end = heldout.last().ok_or("no held-out reference epochs")?.t;
@@ -234,7 +231,7 @@ pub fn export(
     let result = ExportReport {
         variant: variant.into(),
         training_phase_epochs: phase.count,
-        training_rate_intervals: rate_moments.count,
+        training_rate_intervals: rate_moments.n as u64,
         training_phase_bias_s: bias,
         removed_training_offset: remove_training_offset,
         heldout_phase_epochs: phase_count,

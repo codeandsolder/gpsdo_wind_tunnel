@@ -87,8 +87,15 @@ impl ClockPlant for SyntheticPlant {
         self.initial
     }
 
-    fn advance(&mut self, _: f64, _: u64, _: f64, _: f64, _: Effects) -> PlantSample {
-        self.initial
+    fn advance(
+        &mut self,
+        _: f64,
+        _: u64,
+        _: f64,
+        _: f64,
+        _: Effects,
+    ) -> Result<PlantSample, String> {
+        Ok(self.initial)
     }
 }
 struct SyntheticReceiver;
@@ -107,8 +114,8 @@ impl TimingReceiver for SyntheticReceiver {
 }
 struct FreeRunning;
 impl Discipline for FreeRunning {
-    fn advance(&mut self, _: Option<Fix>, _: f64, _: f64) -> f64 {
-        0.0
+    fn advance(&mut self, _: Option<Fix>, _: f64, _: f64) -> Result<f64, String> {
+        Ok(0.0)
     }
 }
 
@@ -256,5 +263,186 @@ fn welch_rejects_overflow_and_trace_analysis_rejects_invalid_cadence() -> Result
     let rows = run(&scenario)?;
     scenario.receiver_period_steps = 0;
     assert!(analyze_trace(&rows, &scenario, 8).is_err());
+    Ok(())
+}
+
+#[test]
+fn actuator_rejects_bad_calibration_and_invalid_intervals() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        actuator::{Actuator, Modulation},
+        actuator_curve::Curve,
+    };
+    let mut cfg = short_scenario();
+    cfg.oscillator.actuator_calibration = Curve::Table { points: vec![] };
+    assert!(Actuator::new(&cfg.oscillator, 1, 8.0).is_err());
+    assert!(Actuator::command_bounds(&cfg.oscillator).is_err());
+    cfg.oscillator.actuator_calibration = Curve::Linear;
+    cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
+        update_period_s: 0.0,
+    };
+    assert!(Actuator::new(&cfg.oscillator, 1, 8.0).is_err());
+    cfg.oscillator.actuator_modulation = Modulation::ErrorFeedback {
+        update_period_s: 0.25,
+    };
+    let mut actuator = Actuator::new(&cfg.oscillator, 1, 8.0)?;
+    assert!(actuator.advance(0.0, 0.0, 0.0).is_err());
+    assert!(actuator.advance(f64::NAN, 0.0, 1.0).is_err());
+    assert!(actuator.advance(0.0, 1.0, 1.0).is_err());
+    let first = actuator.advance(cfg.oscillator.actuator_step, 0.0, 1.0)?;
+    assert!(first.endpoint > 0.0);
+    assert!(actuator.advance(0.0, 0.5, 1.0).is_err());
+    assert!(actuator.advance(0.0, 1.0, 8.0).is_err());
+    let last = actuator.advance(0.0, 1.0, 7.0)?;
+    assert!(last.endpoint < first.endpoint);
+    Ok(())
+}
+
+struct RepeatedFix;
+impl TimingReceiver for RepeatedFix {
+    fn observe(&mut self, _: ReceiverEpoch) -> Option<Fix> {
+        Some(Fix {
+            time_s: 1.0,
+            phase_s: 0.0,
+            frequency: None,
+            phase_sigma_s: 1e-9,
+            frequency_sigma: None,
+            satellites: 4,
+            position_delta_m: [0.0; 3],
+        })
+    }
+}
+
+#[test]
+fn duplicate_receiver_measurements_are_rejected_before_custom_discipline() -> Result<(), String> {
+    let cfg = short_scenario();
+    let validated = gpsdo_wind_tunnel::config::ValidatedScenario::new(&cfg)?;
+    let mut plant = gpsdo_wind_tunnel::plant::Plant::new(validated);
+    assert!(simulate(&cfg, &mut plant, &mut RepeatedFix, &mut FreeRunning).is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_kalman_innovation_is_not_silently_discarded() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{config::ValidatedScenario, control::Loop};
+    let mut cfg = short_scenario();
+    cfg.controller.mode = ControlMode::Kalman;
+    let mut controller = Loop::new(ValidatedScenario::new(&cfg)?);
+    let mut fix = RepeatedFix
+        .observe(ReceiverEpoch {
+            phase_s: 0.0,
+            fractional_frequency: 0.0,
+            temperature_c: 20.0,
+            extra_delay_s: 0.0,
+            sample: 1,
+            time_s: 1.0,
+            dt: 1.0,
+            outage: false,
+        })
+        .ok_or("missing synthetic fix")?;
+    fix.phase_sigma_s = f64::MAX;
+    assert!(controller.advance(Some(fix), 1.0, 1.0).is_err());
+    Ok(())
+}
+
+#[test]
+fn sp3_missing_record_and_explicit_break_are_consumed_at_the_same_boundary() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
+    let header = format!(
+        "{:<46}IGS20 FIT TEST\n## 2448 0.00000000 900.00000000 0 0\n%c G  cc GPS ccc cccc\n",
+        "#dP2026 12 08 00 00 00.00000000"
+    );
+    let record =
+        |x: f64, clock: f64| format!("PG01{x:14.6}{:14.6}{:14.6}{clock:14.6}", 10000.0, 20000.0);
+    let input = format!(
+        "{header}*  2026 12 08 00 00 00.00000000\n{}\n*  2026 12 08 00 15 00.00000000\n{}\n*  2026 12 08 00 30 00.00000000\n{:<74}E   M\n*  2026 12 08 00 45 00.00000000\n{}\nEOF\n",
+        record(10000.0, 1.0),
+        "PG01      0.000000      0.000000      0.000000 999999.999999",
+        record(10002.0, 3.0),
+        record(10003.0, 4.0),
+    );
+    let sky = import_products(
+        PreciseInput {
+            sp3: &input,
+            clock: None,
+        },
+        ModelInput::Truth,
+    )?;
+    let track = &sky.tracks[0].truth;
+    assert!(track.state(1350.0).is_none());
+    assert!(track.state(2250.0).is_some());
+    let duplicate = input.replace(
+        "*  2026 12 08 00 45 00.00000000",
+        "*  2026 12 08 00 30 00.00000000",
+    );
+    assert!(
+        import_products(
+            PreciseInput {
+                sp3: &duplicate,
+                clock: None
+            },
+            ModelInput::Truth
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn metrics_preserve_large_representable_rms_without_squaring_raw_values() -> Result<(), String> {
+    let cfg = short_scenario();
+    let mut rows = run(&cfg)?;
+    for row in &mut rows {
+        row.phase_s = 1e200;
+        row.fractional_frequency = 1e-200;
+    }
+    let report = summarize(&rows, 1.0, 0.0, &[1.0], [-1.0, 1.0], 50.0)?;
+    assert!((report.phase_rms_s / 1e200 - 1.0).abs() < 1e-12);
+    assert!((report.frequency_rms / 1e-200 - 1.0).abs() < 1e-12);
+    assert!(report.stability[0].overlapping_adev.abs() < f64::MIN_POSITIVE);
+    Ok(())
+}
+
+#[test]
+fn ionosphere_free_weights_survive_extreme_precision_ratios() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        config::Signal,
+        signal::{ionosphere_scale, weights},
+    };
+    let mut signals = [
+        Signal {
+            cn0_offset_db: 100.0,
+            ..Signal::default()
+        },
+        Signal {
+            carrier_hz: 1_227_600_000.0,
+            cn0_offset_db: -100.0,
+            ..Signal::default()
+        },
+        Signal {
+            carrier_hz: 1_176_450_000.0,
+            cn0_offset_db: -100.0,
+            ..Signal::default()
+        },
+    ];
+    let dual = weights(&signals, 0b011).ok_or("missing extreme dual-band weights")?;
+    let a = ionosphere_scale(signals[0].carrier_hz);
+    let b = ionosphere_scale(signals[1].carrier_hz);
+    assert!((dual[0] - b / (b - a)).abs() < 1e-12);
+    let all = weights(&signals, 0b111).ok_or("missing extreme three-band weights")?;
+    assert!((all.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    assert!(
+        signals
+            .iter()
+            .zip(all)
+            .map(|(s, w)| w * ionosphere_scale(s.carrier_hz))
+            .sum::<f64>()
+            .abs()
+            < 1e-12
+    );
+    for signal in &mut signals {
+        signal.code_rms_bandwidth_hz *= 1e155;
+    }
+    let scaled = weights(&signals, 0b111).ok_or("missing weights after common rescaling")?;
+    assert!(all.iter().zip(scaled).all(|(a, b)| (a - b).abs() < 1e-12));
     Ok(())
 }

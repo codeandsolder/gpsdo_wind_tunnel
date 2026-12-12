@@ -1,5 +1,5 @@
 //! Frequency stability and time error from uniformly spaced phase samples.
-use crate::numeric::count_f64;
+use crate::numeric::{Moments, count_f64};
 use crate::sim::Sample;
 use num_traits::ToPrimitive;
 use serde::Serialize;
@@ -205,27 +205,17 @@ pub fn summarize(
     let frequency_rows = &rows[1..];
     let nf = count_f64(frequency_rows.len());
     let out = stability_series(&phase, dt, taus)?;
+    let phase_moments = Moments::from_values(phase.iter().copied())?;
+    let frequency_moments =
+        Moments::from_values(frequency_rows.iter().map(|r| r.fractional_frequency))?;
+    let crystal_moments = Moments::from_values(rows.iter().map(|r| r.crystal_c - setpoint))?;
     let metrics = Metrics {
-        phase_rms_s: (phase.iter().map(|x| x * x).sum::<f64>() / n).sqrt(),
-        phase_mean_s: phase.iter().sum::<f64>() / n,
+        phase_rms_s: phase_moments.rms().ok_or("missing phase moments")?,
+        phase_mean_s: phase_moments.mean(),
         phase_peak_abs_s: phase.iter().map(|x| x.abs()).fold(0.0, f64::max),
-        frequency_mean: frequency_rows
-            .iter()
-            .map(|r| r.fractional_frequency)
-            .sum::<f64>()
-            / nf,
-        frequency_rms: (frequency_rows
-            .iter()
-            .map(|r| r.fractional_frequency.powi(2))
-            .sum::<f64>()
-            / nf)
-            .sqrt(),
-        crystal_rms_k: (rows
-            .iter()
-            .map(|r| (r.crystal_c - setpoint).powi(2))
-            .sum::<f64>()
-            / n)
-            .sqrt(),
+        frequency_mean: frequency_moments.mean(),
+        frequency_rms: frequency_moments.rms().ok_or("missing frequency moments")?,
+        crystal_rms_k: crystal_moments.rms().ok_or("missing crystal moments")?,
         fix_availability,
         max_holdover_s: max_hold,
         saturation_fraction: count_f64(

@@ -77,7 +77,7 @@ fn pi_rejects_initial_offset_at_multiple_receiver_cadences() -> Result<(), Strin
             c.step_s,
             c.warmup_s,
             &[1.0, 10.0, 100.0],
-            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator),
+            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator)?,
             c.thermal.setpoint_c,
         )?;
         assert!(m.phase_rms_s < 1e-9, "cadence {period}: {}", m.phase_rms_s);
@@ -97,7 +97,7 @@ fn kalman_discipline_converges_without_truth() -> Result<(), String> {
         c.step_s,
         c.warmup_s,
         &[10.0],
-        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator),
+        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator)?,
         c.thermal.setpoint_c,
     )?;
     assert!(m.phase_rms_s < 2e-9, "{}", m.phase_rms_s);
@@ -1411,7 +1411,7 @@ fn kalman_discipline_uses_delayed_phase_and_interval_rate() -> Result<(), String
             c.step_s,
             c.warmup_s,
             &[300.0],
-            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator),
+            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator)?,
             c.thermal.setpoint_c,
         )?;
         assert!(m.phase_rms_s < 1e-9, "rate={rate}: {}", m.phase_rms_s);
@@ -1455,7 +1455,7 @@ fn fractional_tuning_reduces_coarse_reference_limit_cycle() -> Result<(), String
             c.step_s,
             c.warmup_s,
             &[300.0],
-            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator),
+            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator)?,
             c.thermal.setpoint_c,
         )
     };
