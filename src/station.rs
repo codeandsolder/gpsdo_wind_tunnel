@@ -9,7 +9,7 @@ use crate::ephemeris::{
     Epoch, ModelInput, PreciseInput, ProductTrack, RecordedSky, import_products, parse_epoch,
     parse_epoch_fields,
 };
-use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64};
+use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64, lerp};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, site_from_ecef, sub};
 use crate::rinex::{Event, Metadata, SatelliteObservation, read_observations};
 use crate::signal::ionosphere_scale;
@@ -205,20 +205,14 @@ struct Geometry {
     range_m: f64,
     clock_s: f64,
     ray: Vec3,
-    body: Basis,
+    position: Vec3,
     tx_s: f64,
 }
 /// RINEX observation tags use the receiver timebase. Pseudorange identifies
 /// satellite-clock transmission time; subtract the satellite clock offset
 /// before evaluating the precise orbit. Rotate into the receive ECEF frame
 /// using the geometric propagation interval, not receiver clock bias.
-fn geometry(
-    track: &ProductTrack,
-    t: f64,
-    pseudorange: f64,
-    receiver: Vec3,
-    sun: Vec3,
-) -> Option<Geometry> {
+fn geometry(track: &ProductTrack, t: f64, pseudorange: f64, receiver: Vec3) -> Option<Geometry> {
     let tag = t - pseudorange / C;
     let mut tx = tag;
     let mut state = track.state(tx)?;
@@ -240,12 +234,11 @@ fn geometry(
         delay = norm(sub(pos, receiver)) / C;
     }
     let ray = unit(sub(pos, receiver))?;
-    let body = satellite_basis(pos, sun)?;
     Some(Geometry {
         range_m: norm(sub(pos, receiver)),
         clock_s: state.clock_s,
         ray,
-        body,
+        position: pos,
         tx_s: tx,
     })
 }
@@ -296,8 +289,8 @@ struct Obs {
     raw_m: f64,
     bias_m: f64,
     corrected_m: f64,
-    elevation_deg: f64,
-    cn0_dbhz: f64,
+    sin_el: f64,
+    bin: (i32, i32),
     wet_map: f64,
     rate_mps: Option<f64>,
 }
@@ -307,8 +300,7 @@ impl Obs {
             self.raw_m,
             self.bias_m,
             self.corrected_m,
-            self.elevation_deg,
-            self.cn0_dbhz,
+            self.sin_el,
             self.wet_map,
         ]
         .into_iter()
@@ -321,17 +313,6 @@ impl Obs {
     }
 }
 
-impl Obs {
-    fn sin_el(self) -> f64 {
-        self.elevation_deg.to_radians().sin()
-    }
-    fn bin(self) -> Option<(i32, i32)> {
-        Some((
-            floor_bin(self.elevation_deg, 10)?,
-            floor_bin(self.cn0_dbhz, 5)?,
-        ))
-    }
-}
 #[derive(Debug, Default)]
 struct NoiseModel {
     all: Moments,
@@ -340,43 +321,51 @@ struct NoiseModel {
 }
 impl NoiseModel {
     fn train(&mut self, obs: &[Obs]) -> Result<(), String> {
-        let weight = obs.iter().map(|o| o.sin_el().powi(2)).sum::<f64>();
+        let scale = obs
+            .iter()
+            .map(|o| o.corrected_m.abs())
+            .fold(0.0, f64::max)
+            .max(f64::MIN_POSITIVE);
+        let weight = obs.iter().map(|o| o.sin_el.powi(2)).sum::<f64>();
         let sum = obs
             .iter()
-            .map(|o| o.corrected_m * o.sin_el().powi(2))
+            .map(|o| (o.corrected_m / scale) * o.sin_el.powi(2))
             .sum::<f64>();
         for o in obs {
-            let w = o.sin_el().powi(2);
+            let w = o.sin_el.powi(2);
             if weight <= w {
                 continue;
             }
             // Held-out satellite residual against the other satellites.
             // Normalize by the initial sin(elevation) noise assumption.
+            let normalized = o.corrected_m / scale;
             let error =
-                (o.corrected_m - f64::mul_add(w, -o.corrected_m, sum) / (weight - w)) * o.sin_el();
+                (normalized - w.mul_add(-normalized, sum) / (weight - w)) * o.sin_el * scale;
             self.all.add(error)?;
-            if let Some((el, cn0)) = o.bin() {
-                self.elevation.entry(el).or_default().add(error)?;
-                self.bins.entry((el, cn0)).or_default().add(error)?;
-            }
+            let (el, cn0) = o.bin;
+            self.elevation.entry(el).or_default().add(error)?;
+            self.bins.entry((el, cn0)).or_default().add(error)?;
         }
         Ok(())
     }
-    fn variance(&self, o: Obs) -> f64 {
-        let moment = |s: Moments| s.rms().map_or(0.0, |v| v * v);
-        // Shrink sparsely populated joint cells toward elevation and global
-        // priors. Training never uses the published station-clock reference.
-        let prior = moment(self.all).max(1e-6);
-        let Some((el, cn0)) = o.bin() else {
-            return prior / o.sin_el().powi(2);
+    fn prior_sigma(&self) -> f64 {
+        self.all.rms().unwrap_or(0.0).max(1e-3)
+    }
+
+    fn relative_sigma(&self, o: Obs, prior: f64) -> f64 {
+        // Shrink in variance units, represented as a norm of weighted
+        // amplitudes so a representable standard deviation never needs
+        // an overflowing squared intermediate.
+        let (el, cn0) = o.bin;
+        let shrink = |parent: f64, cell: Option<&Moments>| {
+            cell.map_or(parent, |cell| {
+                let fraction = count_f64(cell.n) / (count_f64(cell.n) + 100.0);
+                (parent * (1.0 - fraction).sqrt())
+                    .hypot((cell.rms().unwrap_or(0.0) / prior) * fraction.sqrt())
+            })
         };
-        let e = self.elevation.get(&el).copied().unwrap_or_default();
-        let elevation =
-            100.0f64.mul_add(prior, count_f64(e.n) * moment(e)) / (count_f64(e.n) + 100.0);
-        let b = self.bins.get(&(el, cn0)).copied().unwrap_or_default();
-        let learned =
-            100.0f64.mul_add(elevation, count_f64(b.n) * moment(b)) / (count_f64(b.n) + 100.0);
-        learned.max(prior * 0.01) / o.sin_el().powi(2)
+        let elevation = shrink(1.0, self.elevation.get(&el));
+        shrink(elevation, self.bins.get(&(el, cn0))).max(0.1)
     }
     fn report(&self) -> Vec<NoiseBin> {
         self.bins
@@ -449,50 +438,73 @@ const VARIANTS: [&str; 5] = [
     "learned_weights",
     "learned_weights_wet_prior",
 ];
-fn clock_solution(
-    obs: &[Obs],
-    values: impl Fn(Obs) -> f64,
-    variance: impl Fn(Obs) -> f64,
-    wet_sigma: f64,
-) -> Option<f64> {
-    // Marginalize an uncertain common zenith wet residual using a prior.
-    // A one-column centered solve avoids catastrophic cancellation when
-    // all satellites have nearly identical elevation.
-    let mut weight = 0.0;
-    let mut mean = 0.0;
-    let mut wet = 0.0;
-    for &o in obs {
-        let w = 1.0 / variance(o);
-        weight += w;
-        mean = w.mul_add(values(o), mean);
-        wet = w.mul_add(o.wet_map, wet);
-    }
-    if !weight.is_finite() || weight <= 0.0 {
-        return None;
-    }
-    mean /= weight;
-    wet /= weight;
-    if wet_sigma > 0.0 {
-        let mut cross = 0.0;
-        let mut square = 1.0 / wet_sigma.powi(2);
-        for &o in obs {
-            let w = 1.0 / variance(o);
-            let h = o.wet_map - wet;
-            cross = (w * h).mul_add(values(o) - mean, cross);
-            square = (w * h).mul_add(h, square);
-        }
-        mean -= wet * cross / square;
-    }
-    mean.is_finite().then_some(mean / C)
+// A single pass computes the three nominal solutions. The learned
+// solution and wet-prior correction share one centered weighted regression.
+#[derive(Default)]
+struct WeightedClock {
+    weight: f64,
+    mean: f64,
+    wet: f64,
+    cross: f64,
+    square: f64,
 }
+
+impl WeightedClock {
+    fn add(&mut self, value: f64, wet: f64, weight: f64) {
+        if weight == 0.0 {
+            return;
+        }
+        let total = self.weight + weight;
+        let fraction = weight / total;
+        let old_wet = self.wet;
+        self.mean = lerp(self.mean, value, fraction);
+        self.wet = lerp(old_wet, wet, fraction);
+        self.cross = (weight * (wet - old_wet)).mul_add(value - self.mean, self.cross);
+        self.square = (weight * (wet - old_wet)).mul_add(wet - self.wet, self.square);
+        self.weight = total;
+    }
+
+    fn clock(&self, wet_sigma: f64, weight_scale: f64, value_scale: f64) -> Option<f64> {
+        if self.weight <= 0.0 {
+            return None;
+        }
+        let mut clock = self.mean;
+        if wet_sigma > 0.0 {
+            // Normalized learned weights are (weight_scale / sigma)^2.
+            // Their matching prior precision is (weight_scale / wet_sigma)^2.
+            let prior = (weight_scale / wet_sigma).powi(2);
+            clock -= self.wet * (self.cross / (self.square + prior));
+        }
+        let clock_s = clock * (value_scale / C);
+        clock_s.is_finite().then_some(clock_s)
+    }
+}
+
 fn solutions(obs: &[Obs], noise: &NoiseModel, wet_sigma: f64) -> [Option<f64>; 5] {
-    let nominal = |o: Obs| 1.0 / o.sin_el().powi(2);
+    let mut nominal = [0.0; 3];
+    let mut nominal_weight = 0.0;
+    let scale = noise.prior_sigma();
+    let value_scale = obs
+        .iter()
+        .map(|o| o.corrected_m.abs())
+        .fold(0.0, f64::max)
+        .max(f64::MIN_POSITIVE);
+    let mut learned = WeightedClock::default();
+    for &o in obs {
+        let w = o.sin_el.powi(2);
+        nominal_weight += w;
+        for (state, value) in nominal.iter_mut().zip([o.raw_m, o.bias_m, o.corrected_m]) {
+            *state = lerp(*state, value, w / nominal_weight);
+        }
+        let sigma = noise.relative_sigma(o, scale);
+        learned.add(o.corrected_m / value_scale, o.wet_map, w / sigma.powi(2));
+    }
     [
-        clock_solution(obs, |o| o.raw_m, nominal, 0.0),
-        clock_solution(obs, |o| o.bias_m, nominal, 0.0),
-        clock_solution(obs, |o| o.corrected_m, nominal, 0.0),
-        clock_solution(obs, |o| o.corrected_m, |o| noise.variance(o), 0.0),
-        clock_solution(obs, |o| o.corrected_m, |o| noise.variance(o), wet_sigma),
+        (nominal_weight > 0.0).then_some(nominal[0] / C),
+        (nominal_weight > 0.0).then_some(nominal[1] / C),
+        (nominal_weight > 0.0).then_some(nominal[2] / C),
+        learned.clock(0.0, scale, value_scale),
+        learned.clock(wet_sigma, scale, value_scale),
     ]
 }
 
@@ -508,6 +520,7 @@ struct CarrierContext {
     old: Option<Arc>,
     time_s: f64,
     geometry_state: Geometry,
+    body: Basis,
     base: f64,
     ant: [f64; 2],
 }
@@ -653,7 +666,7 @@ impl<W: Write> Processor<'_, W> {
         let Some(geometry_state) = self
             .tracks
             .get(&observation.satellite)
-            .and_then(|track| geometry(track, time_s, pseudorange, self.clock.position, sun))
+            .and_then(|track| geometry(track, time_s, pseudorange, self.clock.position))
         else {
             self.no_geometry += 1;
             return Ok(None);
@@ -692,6 +705,10 @@ impl<W: Write> Processor<'_, W> {
             self.no_bias += 1;
             return Ok(None);
         };
+        let Some(body) = satellite_basis(geometry_state.position, sun) else {
+            self.no_antenna += 1;
+            return Ok(None);
+        };
         let Some(ant) = self.antennas.corrections(
             &observation.satellite,
             &meta.antenna_serial,
@@ -700,7 +717,7 @@ impl<W: Write> Processor<'_, W> {
                 time_s: geometry_state.tx_s,
                 ray: geometry_state.ray,
                 local: self.local,
-                body: geometry_state.body,
+                body,
                 arp_neu: meta.arp_offset_neu_m,
             },
         ) else {
@@ -726,6 +743,7 @@ impl<W: Write> Processor<'_, W> {
                 old,
                 time_s,
                 geometry_state,
+                body,
                 base,
                 ant,
             },
@@ -734,8 +752,13 @@ impl<W: Write> Processor<'_, W> {
             raw_m: raw,
             bias_m: bias,
             corrected_m: corrected,
-            elevation_deg: elevation,
-            cn0_dbhz: cn0,
+            sin_el,
+            bin: (
+                floor_bin(elevation, 10)
+                    .ok_or("invalid station elevation bin")?
+                    .min(80),
+                floor_bin(cn0, 5).ok_or("invalid station C/N0 bin")?,
+            ),
             wet_map,
             rate_mps: rate,
         }
@@ -752,6 +775,7 @@ impl<W: Write> Processor<'_, W> {
             old,
             time_s,
             geometry_state,
+            body,
             base,
             ant,
         } = context;
@@ -763,9 +787,7 @@ impl<W: Write> Processor<'_, W> {
                 observation.lli.iter().all(|v| v & 1 == 0)
                     && (time_s - p.t - self.opt.period_s).abs() < 1e-7 * self.opt.period_s
             });
-            if let Some(principal) =
-                windup_cycles(geometry_state.ray, self.local, geometry_state.body)
-            {
+            if let Some(principal) = windup_cycles(geometry_state.ray, self.local, body) {
                 let windup =
                     continuous.map_or(principal, |p| principal + (p.windup - principal).round());
                 let carrier = combination(
@@ -803,7 +825,7 @@ impl<W: Write> Processor<'_, W> {
                         self.outliers += 1;
                         continue;
                     }
-                    let w = o.sin_el().powi(2);
+                    let w = o.sin_el.powi(2);
                     sum = f64::mul_add(w, v, sum);
                     weight += w;
                     rate_n += 1;
@@ -926,7 +948,7 @@ impl<W: Write> Processor<'_, W> {
         if self.reference_integral.is_none() {
             self.reference_integral = reference.map(|r| (t, r));
         }
-        let field = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
+        let field = |v| crate::output::OptionalCell(v);
         writeln!(
             self.writer,
             "{t:.9},{},{},{},{},{},{},{},{},{rate_n}",
@@ -1152,7 +1174,6 @@ pub fn analyze_profiles(
                     }
                     last_time = Some(t);
                     epochs += 1;
-                    let sun = sun_ecef(origin, t, clock.gps_minus_utc_s);
                     let profile = if t < options.training_end_s {
                         &mut train
                     } else {
@@ -1166,7 +1187,7 @@ pub fn analyze_profiles(
                         };
                         let Some(g) = tracks
                             .get(o.satellite.as_str())
-                            .and_then(|track| geometry(track, t, pseudorange, clock.position, sun))
+                            .and_then(|track| geometry(track, t, pseudorange, clock.position))
                         else {
                             missing_geometry += 1;
                             continue;
@@ -1187,4 +1208,63 @@ pub fn analyze_profiles(
     Ok(ProfileReport{options,epoch_label:sky.epoch_label,station_ecef_m:clock.position,documents,epochs,missing_geometry,
         training_signal_profile:train.report(),heldout_signal_profile:heldout.report(),
         assumption:"Conditional per-band C/N0 and code/carrier presence among RINEX rows with at least one selected code and visible product geometry. No absolute acquisition probability, no code-bias or antenna correction needed.".into()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NoiseModel, Obs, solutions};
+    use crate::orbit::C;
+
+    #[test]
+    fn common_clock_and_wet_prior_match_weighted_normal_equations() -> Result<(), String> {
+        let observations = [
+            Obs {
+                raw_m: 12.0,
+                bias_m: 10.0,
+                corrected_m: 8.0,
+                sin_el: 0.5,
+                bin: (30, 40),
+                wet_map: 2.0,
+                rate_mps: None,
+            },
+            Obs {
+                raw_m: 24.0,
+                bias_m: 22.0,
+                corrected_m: 20.0,
+                sin_el: 1.0,
+                bin: (80, 40),
+                wet_map: 1.0,
+                rate_mps: None,
+            },
+        ];
+        let model = NoiseModel::default();
+        let sigma = 0.001;
+        let result = solutions(&observations, &model, sigma);
+        let expected = [21.6, 19.6, 17.6, 17.6, 20.0];
+        // Weighted mean corrected clock is 17.6 m; centered wet
+        // covariance is -2.4 and variance is 0.2. Prior precision 1
+        // in normalized coordinates gives 17.6 + 1.2*2.4/1.2 = 20.
+        for (actual, expected) in result.into_iter().zip(expected) {
+            assert!((actual.ok_or("missing clock")? * C - expected).abs() < 1e-12);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn station_clock_weighting_preserves_large_finite_common_offset() -> Result<(), String> {
+        let obs = Obs {
+            raw_m: 1e308,
+            bias_m: 1e308,
+            corrected_m: 1e308,
+            sin_el: 1.0,
+            bin: (80, 40),
+            wet_map: 1.0,
+            rate_mps: None,
+        };
+        let result = solutions(&[obs; 4], &NoiseModel::default(), 0.1);
+        for clock in result {
+            assert!((clock.ok_or("missing clock")? / (1e308 / C) - 1.0).abs() < 1e-13);
+        }
+        Ok(())
+    }
 }

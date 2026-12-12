@@ -2,6 +2,7 @@
 use gpsdo_wind_tunnel::{
     config::Scenario,
     metrics::{default_taus, summarize},
+    output::OptionalCell,
     sim::{Sample, run},
     study::{Study, evaluate},
 };
@@ -22,18 +23,6 @@ fn write_json(path: &Path, v: &impl Serialize) -> Result<(), Box<dyn std::error:
     w.flush()?;
     Ok(())
 }
-/// Format a present numeric CSV cell without allocating a temporary string.
-struct OptionalCell(Option<f64>);
-
-impl std::fmt::Display for OptionalCell {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(value) = self.0 {
-            write!(f, "{value:.15e}")?;
-        }
-        Ok(())
-    }
-}
-
 fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Error>> {
     let mut w = BufWriter::new(std::fs::File::create(path)?);
     writeln!(

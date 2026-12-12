@@ -22,6 +22,7 @@ pub mod noise_fit;
 mod numeric;
 mod numeric_csv;
 pub mod orbit;
+pub mod output;
 pub mod plant;
 mod projected;
 mod regression;
