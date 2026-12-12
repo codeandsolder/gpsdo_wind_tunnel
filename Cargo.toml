@@ -11,6 +11,9 @@ description = "Multirate GNSS disciplined oscillator engineering simulator"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 rustfft = "6.4.1"
+ndarray = "0.17.2"
+ndarray-npy = { version = "0.11.0", default-features = false, features = ["compressed_npz"] }
+sha2 = "0.10.9"
 
 [lints.rust]
 unsafe_code = "forbid"
