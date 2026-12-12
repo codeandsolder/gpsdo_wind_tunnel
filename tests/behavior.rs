@@ -1644,7 +1644,10 @@ fn study_seed_override_matches_independent_configured_runs() -> Result<(), Strin
             serde_json::to_value(expected).map_err(|e| e.to_string())?
         );
     }
-    assert!(report.baseline[0].phase_rms_s.to_bits() != report.baseline[1].phase_rms_s.to_bits());
+    assert_ne!(
+        report.baseline[0].phase_rms_s.to_bits(),
+        report.baseline[1].phase_rms_s.to_bits()
+    );
     Ok(())
 }
 
