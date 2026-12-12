@@ -473,7 +473,9 @@ impl WeightedClock {
             // Normalized learned weights are (weight_scale / sigma)^2.
             // Their matching prior precision is (weight_scale / wet_sigma)^2.
             let prior = (weight_scale / wet_sigma).powi(2);
-            clock -= self.wet * (self.cross / (self.square + prior));
+            clock = self
+                .wet
+                .mul_add(-(self.cross / (self.square + prior)), clock);
         }
         let clock_s = clock * (value_scale / C);
         clock_s.is_finite().then_some(clock_s)
@@ -513,6 +515,12 @@ struct Arc {
     t: f64,
     carrier_m: f64,
     windup: f64,
+}
+
+struct StationCorrections {
+    bias: [f64; 2],
+    antenna: [f64; 2],
+    body: Basis,
 }
 
 #[derive(Clone, Copy)]
@@ -691,6 +699,63 @@ impl<W: Write> Processor<'_, W> {
         if cn0 < self.opt.min_cn0_dbhz {
             return Ok(None);
         }
+        let Some(StationCorrections {
+            bias: bias_pair,
+            antenna: ant,
+            body,
+        }) = self.corrections(&observation, geometry_state, time_s, sun)?
+        else {
+            return Ok(None);
+        };
+        let (trop, wet_map) = neutral_delay(
+            self.latitude_deg,
+            self.altitude_m,
+            self.pressure,
+            self.opt.zenith_wet_m,
+            sin_el,
+        );
+        // Subtract the large modeled geometric range separately per band
+        // before combining, retaining precision at centimetre scale.
+        let base = C.mul_add(-geometry_state.clock_s, geometry_state.range_m) + trop;
+        let raw = combination(self.weights, [band_a - base, band_b - base]);
+        let bias = raw - combination(self.weights, bias_pair);
+        let corrected = bias - combination(self.weights, ant);
+        let rate = self.carrier_rate(
+            observation,
+            CarrierContext {
+                old,
+                time_s,
+                geometry_state,
+                body,
+                base,
+                ant,
+            },
+        );
+        let obs = Obs {
+            raw_m: raw,
+            bias_m: bias,
+            corrected_m: corrected,
+            sin_el,
+            bin: (
+                floor_bin(elevation, 10)
+                    .ok_or("invalid station elevation bin")?
+                    .min(80),
+                floor_bin(cn0, 5).ok_or("invalid station C/N0 bin")?,
+            ),
+            wet_map,
+            rate_mps: rate,
+        }
+        .validate()?;
+        self.selected += 1;
+        Ok(Some(obs))
+    }
+    fn corrections(
+        &mut self,
+        observation: &SatelliteObservation,
+        geometry_state: Geometry,
+        time_s: f64,
+        sun: Vec3,
+    ) -> Result<Option<StationCorrections>, String> {
         let meta = self
             .metadata
             .as_ref()
@@ -724,48 +789,13 @@ impl<W: Write> Processor<'_, W> {
             self.no_antenna += 1;
             return Ok(None);
         };
-        let (trop, wet_map) = neutral_delay(
-            self.latitude_deg,
-            self.altitude_m,
-            self.pressure,
-            self.opt.zenith_wet_m,
-            sin_el,
-        );
-        // Subtract the large modeled geometric range separately per band
-        // before combining, retaining precision at centimetre scale.
-        let base = C.mul_add(-geometry_state.clock_s, geometry_state.range_m) + trop;
-        let raw = combination(self.weights, [band_a - base, band_b - base]);
-        let bias = raw - combination(self.weights, bias_pair.into());
-        let corrected = bias - combination(self.weights, ant);
-        let rate = self.carrier_rate(
-            observation,
-            CarrierContext {
-                old,
-                time_s,
-                geometry_state,
-                body,
-                base,
-                ant,
-            },
-        );
-        let obs = Obs {
-            raw_m: raw,
-            bias_m: bias,
-            corrected_m: corrected,
-            sin_el,
-            bin: (
-                floor_bin(elevation, 10)
-                    .ok_or("invalid station elevation bin")?
-                    .min(80),
-                floor_bin(cn0, 5).ok_or("invalid station C/N0 bin")?,
-            ),
-            wet_map,
-            rate_mps: rate,
-        }
-        .validate()?;
-        self.selected += 1;
-        Ok(Some(obs))
+        Ok(Some(StationCorrections {
+            bias: bias_pair.into(),
+            antenna: ant,
+            body,
+        }))
     }
+
     fn carrier_rate(
         &mut self,
         observation: SatelliteObservation,
@@ -1245,7 +1275,7 @@ mod tests {
         // covariance is -2.4 and variance is 0.2. Prior precision 1
         // in normalized coordinates gives 17.6 + 1.2*2.4/1.2 = 20.
         for (actual, expected) in result.into_iter().zip(expected) {
-            assert!((actual.ok_or("missing clock")? * C - expected).abs() < 1e-12);
+            assert!(actual.ok_or("missing clock")?.mul_add(C, -expected).abs() < 1e-12);
         }
         Ok(())
     }
