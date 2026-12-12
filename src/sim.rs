@@ -138,6 +138,26 @@ impl Sample {
 /// Invalid scenario or receiver configuration.
 pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
     let validated = ValidatedScenario::new(cfg)?;
+    collect_trace(validated, |emit| run_validated(validated, emit))
+}
+
+/// Execute the configured simulation, delivering each validated sample once
+/// in chronological order without allocating a trace.
+///
+/// # Errors
+/// Invalid scenario, simulation failure, or error returned by the visitor.
+pub fn visit(
+    cfg: &Scenario,
+    mut emit: impl FnMut(Sample) -> Result<(), String>,
+) -> Result<(), String> {
+    run_validated(ValidatedScenario::new(cfg)?, &mut emit)
+}
+
+fn run_validated(
+    validated: ValidatedScenario<'_>,
+    emit: &mut (impl FnMut(Sample) -> Result<(), String> + ?Sized),
+) -> Result<(), String> {
+    let cfg = validated.get();
     let mut plant = Plant::new(validated);
     let mut discipline = Loop::new(validated);
     match &cfg.rx.source {
@@ -146,12 +166,14 @@ pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
             &mut plant,
             &mut GnssReceiver::from_validated(validated)?,
             &mut discipline,
+            emit,
         ),
         crate::replay::ReferenceSource::Replay { trace } => simulate_validated(
             validated,
             &mut plant,
             &mut crate::replay::ReplayReceiver::new(validated, trace),
             &mut discipline,
+            emit,
         ),
     }
 }
@@ -166,7 +188,36 @@ pub fn simulate(
     rx: &mut impl TimingReceiver,
     discipline: &mut impl Discipline,
 ) -> Result<Vec<Sample>, String> {
-    simulate_validated(ValidatedScenario::new(cfg)?, plant, rx, discipline)
+    let validated = ValidatedScenario::new(cfg)?;
+    collect_trace(validated, |emit| {
+        simulate_validated(validated, plant, rx, discipline, emit)
+    })
+}
+
+fn collect_trace(
+    validated: ValidatedScenario<'_>,
+    execute: impl FnOnce(&mut dyn FnMut(Sample) -> Result<(), String>) -> Result<(), String>,
+) -> Result<Vec<Sample>, String> {
+    let capacity = usize::try_from(step_count(validated)?)
+        .map_err(|_| "simulation step count exceeds address space")?
+        .checked_add(1)
+        .ok_or("simulation step count exceeds address space")?;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(capacity)
+        .map_err(|e| format!("cannot reserve {capacity} simulation samples: {e}"))?;
+    execute(&mut |row| {
+        rows.push(row);
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
+fn step_count(validated: ValidatedScenario<'_>) -> Result<u64, String> {
+    let cfg = validated.get();
+    (cfg.duration_s / cfg.step_s)
+        .round()
+        .to_u64()
+        .ok_or_else(|| "simulation step count exceeds index range".into())
 }
 
 fn simulate_validated(
@@ -174,21 +225,12 @@ fn simulate_validated(
     plant: &mut impl ClockPlant,
     rx: &mut impl TimingReceiver,
     discipline: &mut impl Discipline,
-) -> Result<Vec<Sample>, String> {
+    emit: &mut (impl FnMut(Sample) -> Result<(), String> + ?Sized),
+) -> Result<(), String> {
     let cfg = validated.get();
-    let steps = (cfg.duration_s / cfg.step_s)
-        .round()
-        .to_u64()
-        .ok_or("simulation step count exceeds index range")?;
+    let steps = step_count(validated)?;
     let dt = cfg.step_s;
     let rx_dt = dt * f64::from(cfg.receiver_period_steps);
-    let capacity = usize::try_from(steps)
-        .map_err(|_| "simulation step count exceeds address space")?
-        .checked_add(1)
-        .ok_or("simulation step count exceeds address space")?;
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(capacity)
-        .map_err(|e| format!("cannot reserve {capacity} simulation samples: {e}"))?;
     let mut command = 0.0;
     let mut previous_fix = None;
     let mut couplings = Couplings::from_validated(validated);
@@ -207,7 +249,7 @@ fn simulate_validated(
         },
     );
     initial.validate()?;
-    rows.push(initial);
+    emit(initial)?;
     for n in 1..=steps {
         let t = count_f64(n) * dt;
         let previous_delay = effects.output_delay_s;
@@ -259,7 +301,7 @@ fn simulate_validated(
             },
         );
         row.validate()?;
-        rows.push(row);
+        emit(row)?;
     }
-    Ok(rows)
+    Ok(())
 }

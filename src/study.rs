@@ -1,9 +1,9 @@
 //! Paired intervention experiments with common random numbers.
 //! Results are signed changes in physical metrics, not additive noise shares.
 use crate::config::Scenario;
-use crate::metrics::{Metrics, default_taus, summarize};
-use crate::numeric::count_f64;
-use crate::sim::run;
+use crate::metrics::{Metrics, default_taus, simulate_metrics};
+use crate::numeric::{Moments, count_f64};
+
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
@@ -297,39 +297,154 @@ fn interventions(study: &Study) -> Result<Vec<Intervention>, String> {
     Ok(out)
 }
 
-fn pareto(
-    baseline: &[Metrics],
-    trials: &[Trial],
-    objectives: &[String],
-) -> Result<Vec<ParetoPoint>, String> {
-    if objectives.is_empty() {
-        return Ok(vec![]);
-    }
-    let mut points = Vec::with_capacity(trials.len() + 1);
-    for (name, metrics) in std::iter::once(("baseline", baseline)).chain(
-        trials
-            .iter()
-            .map(|t| (t.name.as_str(), t.metrics.as_slice())),
-    ) {
-        let flattened: Vec<_> = metrics.iter().map(flatten).collect();
-        let mut values = Vec::with_capacity(objectives.len());
-        for key in objectives {
-            let sum = flattened
-                .iter()
-                .map(|row| {
-                    row.iter()
-                        .find(|(k, _)| k == key)
-                        .map(|(_, v)| *v)
-                        .ok_or_else(|| format!("unknown Pareto metric {key}"))
-                })
-                .sum::<Result<f64, String>>()?;
-            values.push((key.clone(), sum / count_f64(metrics.len())));
+#[derive(Clone, Copy)]
+enum MetricField {
+    Scalar(fn(&Metrics) -> f64),
+    Allan(usize),
+    Tdev(usize),
+    Mtie(usize),
+}
+
+struct MetricLayout {
+    fields: Vec<(String, MetricField)>,
+    taus: Vec<u64>,
+}
+
+impl MetricLayout {
+    fn new(m: &Metrics) -> Result<Self, String> {
+        let scalars: [(&str, fn(&Metrics) -> f64); 8] = [
+            ("phase_rms_s", |m| m.phase_rms_s),
+            ("phase_peak_abs_s", |m| m.phase_peak_abs_s),
+            ("frequency_rms", |m| m.frequency_rms),
+            ("crystal_rms_k", |m| m.crystal_rms_k),
+            ("unavailability", |m| 1.0 - m.fix_availability),
+            ("max_holdover_s", |m| m.max_holdover_s),
+            ("saturation_fraction", |m| m.saturation_fraction),
+            ("actuator_code_activity_per_s", |m| {
+                m.actuator_code_activity_per_s
+            }),
+        ];
+        let mut fields: Vec<_> = scalars
+            .into_iter()
+            .map(|(name, f)| (name.into(), MetricField::Scalar(f)))
+            .collect();
+        let mut taus = Vec::with_capacity(m.stability.len());
+        let mut seen = std::collections::HashSet::new();
+        for (i, stability) in m.stability.iter().enumerate() {
+            if !seen.insert(stability.tau_s.to_bits()) {
+                return Err("duplicate study averaging interval".into());
+            }
+            taus.push(stability.tau_s.to_bits());
+            fields.push((format!("adev@{}s", stability.tau_s), MetricField::Allan(i)));
+            if stability.tdev_s.is_some() {
+                fields.push((format!("tdev@{}s", stability.tau_s), MetricField::Tdev(i)));
+            }
+            fields.push((format!("mtie@{}s", stability.tau_s), MetricField::Mtie(i)));
         }
-        points.push(ParetoPoint {
-            name: name.into(),
-            objectives: values,
-        });
+        Ok(Self { fields, taus })
     }
+
+    fn values(&self, m: &Metrics) -> Result<Vec<f64>, String> {
+        if m.stability.len() != self.taus.len()
+            || m.stability
+                .iter()
+                .zip(&self.taus)
+                .any(|(s, tau)| s.tau_s.to_bits() != *tau)
+        {
+            return Err("inconsistent study metric grid".into());
+        }
+        self.fields
+            .iter()
+            .map(|(_, f)| match *f {
+                MetricField::Scalar(get) => Ok(get(m)),
+                MetricField::Allan(i) => Ok(m.stability[i].overlapping_adev),
+                MetricField::Tdev(i) => m.stability[i]
+                    .tdev_s
+                    .ok_or_else(|| "missing paired TDEV metric".into()),
+                MetricField::Mtie(i) => Ok(m.stability[i].mtie_s),
+            })
+            .collect()
+    }
+
+    fn matrix(&self, metrics: &[Metrics]) -> Result<Vec<Vec<f64>>, String> {
+        metrics.iter().map(|m| self.values(m)).collect()
+    }
+
+    fn objectives(&self, objectives: &[String]) -> Result<Vec<usize>, String> {
+        objectives
+            .iter()
+            .map(|name| {
+                self.fields
+                    .iter()
+                    .position(|(key, _)| key == name)
+                    .ok_or_else(|| format!("unknown Pareto metric {name}"))
+            })
+            .collect()
+    }
+
+    fn compare(&self, a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<Vec<Effect>, String> {
+        if a.is_empty()
+            || a.len() != b.len()
+            || a.iter().chain(b).any(|r| r.len() != self.fields.len())
+        {
+            return Err("inconsistent paired study matrix".into());
+        }
+        let mut stats = vec![[Moments::default(); 3]; self.fields.len()];
+        for (x, y) in a.iter().zip(b) {
+            for ((stats, &x), &y) in stats.iter_mut().zip(x).zip(y) {
+                stats[0].add(x)?;
+                stats[1].add(y)?;
+                stats[2].add(x - y)?;
+            }
+        }
+        self.fields
+            .iter()
+            .zip(stats)
+            .map(|((metric, _), [a, b, d])| {
+                let baseline = a.mean();
+                let mean = d.mean();
+                let relative = (baseline != 0.0).then(|| mean / baseline);
+                let se = d
+                    .centered_rms()
+                    .filter(|_| d.n > 1)
+                    .map(|s| s / count_f64(d.n - 1).sqrt());
+                if relative.is_some_and(|v| !v.is_finite()) || se.is_some_and(|v| !v.is_finite()) {
+                    return Err("unrepresentable paired study statistic".into());
+                }
+                Ok(Effect {
+                    metric: metric.clone(),
+                    baseline_mean: baseline,
+                    modified_mean: b.mean(),
+                    mean_improvement: mean,
+                    improvement_standard_error: se,
+                    relative_improvement: relative,
+                })
+            })
+            .collect()
+    }
+}
+
+fn pareto_point(
+    name: &str,
+    values: &[Vec<f64>],
+    objectives: &[String],
+    indices: &[usize],
+) -> Result<ParetoPoint, String> {
+    let objectives = objectives
+        .iter()
+        .zip(indices)
+        .map(|(key, &i)| {
+            let mean = Moments::from_values(values.iter().map(|r| r[i]))?.mean();
+            Ok((key.clone(), mean))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(ParetoPoint {
+        name: name.into(),
+        objectives,
+    })
+}
+
+fn pareto(points: Vec<ParetoPoint>) -> Vec<ParetoPoint> {
     let dominated: Vec<_> = points
         .iter()
         .map(|p| {
@@ -340,80 +455,19 @@ fn pareto(
             })
         })
         .collect();
-    Ok(points
+    points
         .into_iter()
         .zip(dominated)
         .filter_map(|(p, d)| (!d).then_some(p))
-        .collect())
-}
-
-fn flatten(m: &Metrics) -> Vec<(String, f64)> {
-    let mut values = vec![
-        ("phase_rms_s".into(), m.phase_rms_s),
-        ("phase_peak_abs_s".into(), m.phase_peak_abs_s),
-        ("frequency_rms".into(), m.frequency_rms),
-        ("crystal_rms_k".into(), m.crystal_rms_k),
-        ("unavailability".into(), 1.0 - m.fix_availability),
-        ("max_holdover_s".into(), m.max_holdover_s),
-        ("saturation_fraction".into(), m.saturation_fraction),
-        (
-            "actuator_code_activity_per_s".into(),
-            m.actuator_code_activity_per_s,
-        ),
-    ];
-    for s in &m.stability {
-        values.push((format!("adev@{}s", s.tau_s), s.overlapping_adev));
-        if let Some(tdev) = s.tdev_s {
-            values.push((format!("tdev@{}s", s.tau_s), tdev));
-        }
-        values.push((format!("mtie@{}s", s.tau_s), s.mtie_s));
-    }
-    values
-}
-fn effects(base: &[Metrics], modified: &[Metrics]) -> Vec<Effect> {
-    let a: Vec<_> = base.iter().map(flatten).collect();
-    let b: Vec<_> = modified.iter().map(flatten).collect();
-    compare(&a, &b)
-}
-fn compare(a: &[Vec<(String, f64)>], b: &[Vec<(String, f64)>]) -> Vec<Effect> {
-    let Some(first) = a.first() else {
-        return vec![];
-    };
-    let n = count_f64(a.len());
-    first
-        .iter()
-        .enumerate()
-        .map(|(i, (key, _))| {
-            let baseline = a.iter().map(|row| row[i].1).sum::<f64>() / n;
-            let modified = b.iter().map(|row| row[i].1).sum::<f64>() / n;
-            let mean = a.iter().zip(b).map(|(x, y)| x[i].1 - y[i].1).sum::<f64>() / n;
-            let se = if a.len() > 1 {
-                Some(
-                    (a.iter()
-                        .zip(b)
-                        .map(|(x, y)| (x[i].1 - y[i].1 - mean).powi(2))
-                        .sum::<f64>()
-                        / (n * (n - 1.0)))
-                        .sqrt(),
-                )
-            } else {
-                None
-            };
-            Effect {
-                metric: key.clone(),
-                baseline_mean: baseline,
-                modified_mean: modified,
-                mean_improvement: mean,
-                improvement_standard_error: se,
-                relative_improvement: if baseline == 0.0 {
-                    None
-                } else {
-                    Some(mean / baseline)
-                },
-            }
-        })
         .collect()
 }
+
+// The additive counterfactual is a + b - baseline. Pick a safe
+// association for nonnegative metrics, avoiding overflowing a+b.
+fn additive_expected(a: f64, b: f64, baseline: f64) -> f64 {
+    (a - baseline) + b
+}
+
 fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>, String> {
     // Parallel independent seeds without relying on process-global RNG state.
     let workers = std::thread::available_parallelism()
@@ -431,15 +485,7 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
                         .iter()
                         .map(|&seed| {
                             cfg.seed = seed;
-                            let rows = run(&cfg)?;
-                            summarize(
-                                &rows,
-                                cfg.step_s,
-                                cfg.warmup_s,
-                                taus,
-                                crate::actuator::Actuator::command_bounds(&cfg.oscillator)?,
-                                cfg.thermal.setpoint_c,
-                            )
+                            simulate_metrics(&cfg, taus)
                         })
                         .collect::<Result<Vec<_>, String>>()
                 })
@@ -477,6 +523,19 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     } else {
         study.taus_s.clone()
     };
+    let mut seen_lags = std::collections::HashSet::new();
+    for &tau in &taus {
+        let coordinate = tau / cfg.step_s;
+        if !coordinate.is_finite()
+            || coordinate < 1.0
+            || (coordinate - coordinate.round()).abs() > 1e-8
+            || !seen_lags.insert(coordinate.round().to_bits())
+        {
+            return Err(format!(
+                "invalid or duplicate study averaging interval {tau} s"
+            ));
+        }
+    }
     let interventions = interventions(study)?;
     // Preflight one variant at a time; a recorded full-day constellation may
     // be tens of megabytes, so retaining every grid scenario is not viable.
@@ -491,14 +550,40 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
         }
     }
     let baseline = ensemble(cfg, &study.seeds, &taus)?;
-    let mut trials = Vec::new();
+    let layout = MetricLayout::new(&baseline[0])?;
+    let baseline_values = layout.matrix(&baseline)?;
+    let objective_indices = layout.objectives(&study.pareto_metrics)?;
+    let mut pareto_points = Vec::new();
+    if !objective_indices.is_empty() {
+        pareto_points.push(pareto_point(
+            "baseline",
+            &baseline_values,
+            &study.pareto_metrics,
+            &objective_indices,
+        )?);
+    }
+    let mut trials = Vec::with_capacity(interventions.len());
+    let mut trial_values = Vec::new();
     for i in &interventions {
         let variant = apply(cfg, &i.changes)?;
         let metrics = ensemble(&variant, &study.seeds, &taus)?;
+        let values = layout.matrix(&metrics)?;
+        if !objective_indices.is_empty() {
+            pareto_points.push(pareto_point(
+                &i.name,
+                &values,
+                &study.pareto_metrics,
+                &objective_indices,
+            )?);
+        }
+        let effects = layout.compare(&baseline_values, &values)?;
+        if study.pair_interactions {
+            trial_values.push(values);
+        }
         trials.push(Trial {
             name: i.name.clone(),
             changes: i.changes.clone(),
-            effects: effects(&baseline, &metrics),
+            effects,
             metrics,
         });
     }
@@ -524,30 +609,28 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
                 changes.extend(trials[j].changes.clone());
                 let variant = apply(cfg, &changes)?;
                 let joint = ensemble(&variant, &study.seeds, &taus)?;
-                let expected: Vec<_> = trials[i]
-                    .metrics
+                let expected: Vec<Vec<f64>> = trial_values[i]
                     .iter()
-                    .zip(&trials[j].metrics)
-                    .zip(&baseline)
-                    .map(|((x, y), z)| {
-                        flatten(x)
-                            .into_iter()
-                            .zip(flatten(y))
-                            .zip(flatten(z))
-                            .map(|(((key, x), (_, y)), (_, z))| (key, x + y - z))
+                    .zip(&trial_values[j])
+                    .zip(&baseline_values)
+                    .map(|((a, b), z)| {
+                        a.iter()
+                            .zip(b)
+                            .zip(z)
+                            .map(|((&a, &b), &z)| additive_expected(a, b, z))
                             .collect()
                     })
                     .collect();
-                let actual: Vec<_> = joint.iter().map(flatten).collect();
+                let actual = layout.matrix(&joint)?;
                 interactions.push(Interaction {
                     first: trials[i].name.clone(),
                     second: trials[j].name.clone(),
-                    effects: compare(&expected, &actual),
+                    effects: layout.compare(&expected, &actual)?,
                 });
             }
         }
     }
-    let pareto = pareto(&baseline, &trials, &study.pareto_metrics)?;
+    let pareto = pareto(pareto_points);
     Ok(StudyResult {
         seeds: study.seeds.clone(),
         baseline,
@@ -556,4 +639,41 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
         skipped_interactions,
         pareto,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MetricField, MetricLayout};
+
+    #[test]
+    fn paired_standard_error_and_means_survive_large_metric_scale() -> Result<(), String> {
+        let layout = MetricLayout {
+            fields: vec![("phase_rms_s".into(), MetricField::Scalar(|m| m.phase_rms_s))],
+            taus: vec![],
+        };
+        let baseline = vec![vec![1e308], vec![1e308]];
+        let modified = vec![vec![0.0], vec![1e308]];
+        let effects = layout.compare(&baseline, &modified)?;
+        let effect = &effects[0];
+        assert!((effect.baseline_mean / 1e308 - 1.0).abs() < 1e-14);
+        assert!((effect.mean_improvement / 1e308 - 0.5).abs() < 1e-14);
+        assert!(
+            (effect
+                .improvement_standard_error
+                .ok_or("missing paired SE")?
+                / 1e308
+                - 0.5)
+                .abs()
+                < 1e-14
+        );
+        assert!(
+            (effect
+                .relative_improvement
+                .ok_or("missing relative improvement")?
+                - 0.5)
+                .abs()
+                < 1e-14
+        );
+        Ok(())
+    }
 }

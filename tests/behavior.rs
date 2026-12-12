@@ -1560,3 +1560,60 @@ fn variogram_rejects_non_psd_covariance_at_small_absolute_scales() {
     ];
     assert!(gpsdo_wind_tunnel::variogram::fit(&points, &[1.0]).is_err());
 }
+
+#[test]
+fn visited_simulation_matches_trace_and_streamed_metrics() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{metrics::simulate_metrics, sim::visit};
+    let mut cfg = no_noise();
+    cfg.duration_s = 256.0;
+    cfg.warmup_s = 17.5;
+    cfg.receiver_period_steps = 4;
+    cfg.rx.latency_epochs = 2;
+    cfg.oscillator.white_fm_1s = 1e-10;
+    cfg.oscillator.actuator_noise = 1e-12;
+    let rows = run(&cfg)?;
+    let mut count = 0;
+    visit(&cfg, |row| {
+        assert_eq!(
+            serde_json::to_value(row).map_err(|e| e.to_string())?,
+            serde_json::to_value(&rows[count]).map_err(|e| e.to_string())?
+        );
+        count += 1;
+        Ok(())
+    })?;
+    assert_eq!(count, rows.len());
+    let taus = [1.0, 4.0, 16.0, 64.0];
+    let expected = summarize(
+        &rows,
+        cfg.step_s,
+        cfg.warmup_s,
+        &taus,
+        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator)?,
+        cfg.thermal.setpoint_c,
+    )?;
+    let actual = simulate_metrics(&cfg, &taus)?;
+    assert_eq!(
+        serde_json::to_value(actual).map_err(|e| e.to_string())?,
+        serde_json::to_value(expected).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+#[test]
+fn simulation_visitor_stops_at_first_consumer_error() {
+    use gpsdo_wind_tunnel::sim::visit;
+    let mut cfg = no_noise();
+    cfg.duration_s = 20.0;
+    cfg.warmup_s = 0.0;
+    let mut count = 0;
+    let result = visit(&cfg, |_| {
+        count += 1;
+        if count == 3 {
+            Err("consumer stopped".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(result, Err("consumer stopped".into()));
+    assert_eq!(count, 3);
+}

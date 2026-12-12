@@ -182,29 +182,32 @@ pub(crate) fn validate_grid(rows: &[Sample], dt: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn availability(rows: &[Sample]) -> (f64, f64) {
-    let mut last_update = rows[0].time_s;
-    let mut max_hold = 0.0_f64;
-    let mut fixes = 0_u64;
-    let mut epochs = 0_u64;
-    for row in rows {
-        if row.receiver_epoch {
-            epochs += 1;
-        }
-        // The command is held until the next fix arrives, including the
-        // interval ending at that fix. Clip the first gap to the analysis window.
-        max_hold = max_hold.max(row.time_s - last_update);
+#[derive(Default)]
+struct Availability {
+    last_update: Option<f64>,
+    max_hold: f64,
+    fixes: usize,
+    epochs: usize,
+}
+
+impl Availability {
+    fn add(&mut self, row: &Sample) {
+        let last = *self.last_update.get_or_insert(row.time_s);
+        self.max_hold = self.max_hold.max(row.time_s - last);
+        self.epochs += usize::from(row.receiver_epoch);
         if row.fix_phase_s.is_some() {
-            fixes += 1;
-            last_update = row.time_s;
+            self.fixes += 1;
+            self.last_update = Some(row.time_s);
         }
     }
-    let fraction = if epochs == 0 {
-        0.0
-    } else {
-        count_f64(fixes) / count_f64(epochs)
-    };
-    (fraction, max_hold)
+
+    fn fraction(&self) -> f64 {
+        if self.epochs == 0 {
+            0.0
+        } else {
+            count_f64(self.fixes) / count_f64(self.epochs)
+        }
+    }
 }
 
 fn stability_series(phase: &[f64], dt: f64, taus: &[f64]) -> Result<Vec<Stability>, String> {
@@ -231,10 +234,125 @@ fn stability_series(phase: &[f64], dt: f64, taus: &[f64]) -> Result<Vec<Stabilit
     Ok(out)
 }
 
+/// Retain only the phase series required for stability analysis; reduce all
+/// other metrics online. Identical accumulator for a visited simulation
+/// and an already materialized trace.
+pub(crate) struct Accumulator {
+    dt: f64,
+    warmup_s: f64,
+    bounds: [f64; 2],
+    setpoint: f64,
+    phase: Vec<f64>,
+    phase_moments: Moments,
+    frequency: Moments,
+    crystal: Moments,
+    activity: Moments,
+    switching: Moments,
+    availability: Availability,
+    peak: f64,
+    saturated: usize,
+}
+
+impl Accumulator {
+    pub(crate) fn new(
+        dt: f64,
+        warmup_s: f64,
+        bounds: [f64; 2],
+        setpoint: f64,
+    ) -> Result<Self, String> {
+        if !dt.is_finite()
+            || dt <= 0.0
+            || !warmup_s.is_finite()
+            || warmup_s < 0.0
+            || !setpoint.is_finite()
+            || !bounds.iter().all(|v| v.is_finite())
+            || bounds[0] > bounds[1]
+        {
+            return Err("invalid metric time grid, setpoint or command bounds".into());
+        }
+        Ok(Self {
+            dt,
+            warmup_s,
+            bounds,
+            setpoint,
+            phase: Vec::new(),
+            phase_moments: Moments::default(),
+            frequency: Moments::default(),
+            crystal: Moments::default(),
+            activity: Moments::default(),
+            switching: Moments::default(),
+            availability: Availability::default(),
+            peak: 0.0,
+            saturated: 0,
+        })
+    }
+
+    pub(crate) fn add(&mut self, row: &Sample) -> Result<(), String> {
+        if row.time_s < self.warmup_s {
+            return Ok(());
+        }
+        if !self.phase.is_empty() {
+            self.frequency.add(row.fractional_frequency)?;
+            self.activity.add(row.actuator_code_activity)?;
+            self.switching.add(row.actuator_switching_phase_s)?;
+        }
+        self.phase
+            .try_reserve(1)
+            .map_err(|e| format!("cannot retain phase samples: {e}"))?;
+        self.phase.push(row.phase_s);
+        self.phase_moments.add(row.phase_s)?;
+        self.crystal.add(row.crystal_c - self.setpoint)?;
+        self.availability.add(row);
+        self.peak = self.peak.max(row.phase_s.abs());
+        self.saturated +=
+            usize::from(row.command <= self.bounds[0] || row.command >= self.bounds[1]);
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, taus: &[f64]) -> Result<Metrics, String> {
+        if self.phase.len() < 3 {
+            return Err("insufficient post-warmup samples".into());
+        }
+        let metrics = Metrics {
+            phase_rms_s: self.phase_moments.rms().ok_or("missing phase moments")?,
+            phase_mean_s: self.phase_moments.mean(),
+            phase_peak_abs_s: self.peak,
+            frequency_mean: self.frequency.mean(),
+            frequency_rms: self.frequency.rms().ok_or("missing frequency moments")?,
+            crystal_rms_k: self.crystal.rms().ok_or("missing crystal moments")?,
+            fix_availability: self.availability.fraction(),
+            max_holdover_s: self.availability.max_hold,
+            saturation_fraction: count_f64(self.saturated) / count_f64(self.phase.len()),
+            actuator_code_activity_per_s: self.activity.mean() / self.dt,
+            actuator_switching_phase_rate: self.switching.mean() / self.dt,
+            stability: stability_series(&self.phase, self.dt, taus)?,
+        };
+        if ![
+            metrics.phase_rms_s,
+            metrics.phase_mean_s,
+            metrics.phase_peak_abs_s,
+            metrics.frequency_mean,
+            metrics.frequency_rms,
+            metrics.crystal_rms_k,
+            metrics.fix_availability,
+            metrics.max_holdover_s,
+            metrics.saturation_fraction,
+            metrics.actuator_code_activity_per_s,
+            metrics.actuator_switching_phase_rate,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+        {
+            return Err("nonfinite metric result".into());
+        }
+        Ok(metrics)
+    }
+}
+
 /// Compute clock, thermal, availability and stability metrics after warmup.
 ///
 /// # Errors
-/// Insufficient samples or invalid averaging intervals.
+/// Insufficient samples, invalid trace or invalid averaging intervals.
 pub fn summarize(
     rows: &[Sample],
     dt: f64,
@@ -243,78 +361,27 @@ pub fn summarize(
     bounds: [f64; 2],
     setpoint: f64,
 ) -> Result<Metrics, String> {
-    if !dt.is_finite()
-        || dt <= 0.0
-        || !warmup_s.is_finite()
-        || warmup_s < 0.0
-        || !setpoint.is_finite()
-        || !bounds.iter().all(|v| v.is_finite())
-        || bounds[0] > bounds[1]
-    {
-        return Err("invalid metric time grid, setpoint or command bounds".into());
-    }
+    let mut accumulator = Accumulator::new(dt, warmup_s, bounds, setpoint)?;
     validate_grid(rows, dt)?;
-    let first = rows.partition_point(|s| s.time_s < warmup_s);
-    let rows = &rows[first..];
-    if rows.len() < 3 {
-        return Err("insufficient post-warmup samples".into());
+    for row in rows {
+        accumulator.add(row)?;
     }
-    let n = count_f64(rows.len());
-    let phase: Vec<_> = rows.iter().map(|s| s.phase_s).collect();
-    let (fix_availability, max_hold) = availability(rows);
-    let frequency_rows = &rows[1..];
-    let nf = count_f64(frequency_rows.len());
-    let out = stability_series(&phase, dt, taus)?;
-    let phase_moments = Moments::from_values(phase.iter().copied())?;
-    let frequency_moments =
-        Moments::from_values(frequency_rows.iter().map(|r| r.fractional_frequency))?;
-    let crystal_moments = Moments::from_values(rows.iter().map(|r| r.crystal_c - setpoint))?;
-    let metrics = Metrics {
-        phase_rms_s: phase_moments.rms().ok_or("missing phase moments")?,
-        phase_mean_s: phase_moments.mean(),
-        phase_peak_abs_s: phase.iter().map(|x| x.abs()).fold(0.0, f64::max),
-        frequency_mean: frequency_moments.mean(),
-        frequency_rms: frequency_moments.rms().ok_or("missing frequency moments")?,
-        crystal_rms_k: crystal_moments.rms().ok_or("missing crystal moments")?,
-        fix_availability,
-        max_holdover_s: max_hold,
-        saturation_fraction: count_f64(
-            rows.iter()
-                .filter(|r| r.command <= bounds[0] || r.command >= bounds[1])
-                .count(),
-        ) / n,
-        actuator_code_activity_per_s: frequency_rows
-            .iter()
-            .map(|r| r.actuator_code_activity)
-            .sum::<f64>()
-            / (nf * dt),
-        actuator_switching_phase_rate: frequency_rows
-            .iter()
-            .map(|r| r.actuator_switching_phase_s)
-            .sum::<f64>()
-            / (nf * dt),
-        stability: out,
-    };
-    if [
-        metrics.phase_rms_s,
-        metrics.phase_mean_s,
-        metrics.phase_peak_abs_s,
-        metrics.frequency_mean,
-        metrics.frequency_rms,
-        metrics.crystal_rms_k,
-        metrics.fix_availability,
-        metrics.max_holdover_s,
-        metrics.saturation_fraction,
-        metrics.actuator_code_activity_per_s,
-        metrics.actuator_switching_phase_rate,
-    ]
-    .into_iter()
-    .all(f64::is_finite)
-    {
-        Ok(metrics)
-    } else {
-        Err("nonfinite metric result".into())
-    }
+    accumulator.finish(taus)
+}
+
+/// Simulate and summarize without retaining the full trace.
+///
+/// # Errors
+/// Invalid scenario, simulation failure or invalid averaging intervals.
+pub fn simulate_metrics(cfg: &crate::config::Scenario, taus: &[f64]) -> Result<Metrics, String> {
+    let mut accumulator = Accumulator::new(
+        cfg.step_s,
+        cfg.warmup_s,
+        crate::actuator::Actuator::command_bounds(&cfg.oscillator)?,
+        cfg.thermal.setpoint_c,
+    )?;
+    crate::sim::visit(cfg, |row| accumulator.add(&row))?;
+    accumulator.finish(taus)
 }
 
 #[must_use = "the returned averaging intervals define the stability analysis"]
