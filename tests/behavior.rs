@@ -1617,3 +1617,66 @@ fn simulation_visitor_stops_at_first_consumer_error() {
     assert_eq!(result, Err("consumer stopped".into()));
     assert_eq!(count, 3);
 }
+
+#[test]
+fn study_seed_override_matches_independent_configured_runs() -> Result<(), String> {
+    use gpsdo_wind_tunnel::metrics::simulate_metrics;
+    let mut cfg = Scenario {
+        duration_s: 128.0,
+        warmup_s: 8.0,
+        ..Scenario::default()
+    };
+    cfg.rx.timestamp_jitter_s = 1e-9;
+    let study = Study {
+        seeds: vec![13, 27, 44],
+        taus_s: vec![1.0, 4.0, 16.0],
+        interventions: vec![],
+        pair_interactions: false,
+        grid: vec![],
+        pareto_metrics: vec![],
+    };
+    let report = evaluate(&cfg, &study)?;
+    for (&seed, actual) in study.seeds.iter().zip(&report.baseline) {
+        cfg.seed = seed;
+        let expected = simulate_metrics(&cfg, &study.taus_s)?;
+        assert_eq!(
+            serde_json::to_value(actual).map_err(|e| e.to_string())?,
+            serde_json::to_value(expected).map_err(|e| e.to_string())?
+        );
+    }
+    assert!(report.baseline[0].phase_rms_s.to_bits() != report.baseline[1].phase_rms_s.to_bits());
+    Ok(())
+}
+
+#[test]
+fn receiver_spectrum_uses_measurement_epoch_and_rejects_malformed_trace() -> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::analyze_trace;
+    let mut cfg = no_noise();
+    cfg.duration_s = 256.0;
+    cfg.warmup_s = 8.0;
+    cfg.receiver_period_steps = 2;
+    cfg.rx.latency_epochs = 3;
+    let mut rows = run(&cfg)?;
+    // Inject a known phase residual at the delivery row, relative to the
+    // earlier measurement epoch, including a nonzero core phase trend.
+    for i in 0..rows.len() {
+        if i >= 8 && rows[i].receiver_epoch {
+            rows[i].fix_phase_s = Some(rows[i - 6].core_phase_s + 2e-9);
+            rows[i].fix_age_s = Some(6.0);
+        }
+    }
+    let report = analyze_trace(&rows, &cfg, 32)?;
+    let receiver = report.receiver.ok_or("missing receiver spectrum")?;
+    assert!(receiver.auto[2].density.iter().all(|v| *v < 1e-40));
+    let epoch = rows
+        .iter()
+        .position(|r| r.time_s > 20.0 && r.receiver_epoch)
+        .ok_or("missing epoch")?;
+    rows[epoch].fix_age_s = Some(5.0);
+    assert!(analyze_trace(&rows, &cfg, 32).is_err());
+    rows[epoch].fix_age_s = None;
+    rows[epoch].fix_phase_s = None;
+    rows[epoch].receiver_epoch = false;
+    assert!(analyze_trace(&rows, &cfg, 32).is_err());
+    Ok(())
+}
