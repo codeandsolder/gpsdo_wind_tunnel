@@ -40,7 +40,8 @@ fn read_epochs(
     variant: &str,
     observation_period: f64,
     reference_period: f64,
-) -> Result<Vec<ReferenceEpoch>, String> {
+    mut emit: impl FnMut(ReferenceEpoch) -> Result<(), String>,
+) -> Result<(), String> {
     let column = match variant {
         "raw" => "raw_clock_s",
         "code_bias" => "bias_clock_s",
@@ -56,7 +57,6 @@ fn read_epochs(
         csv.column("reference_clock_s")?,
         csv.column("carrier_rate")?,
     ];
-    let mut output = Vec::new();
     let mut previous_time = None;
     let mut previous_reference = None::<(f64, f64)>;
     let mut reference_origin = None;
@@ -72,7 +72,8 @@ fn read_epochs(
         if previous_time.is_some_and(|p| row.t <= p) {
             return Err("unordered station CSV epochs".into());
         }
-        if (row.t / observation_period - (row.t / observation_period).round()).abs() > 1e-6 {
+        let coordinate = row.t / observation_period;
+        if !coordinate.is_finite() || (coordinate - coordinate.round()).abs() > 1e-6 {
             return Err("station CSV timestamp off observation grid".into());
         }
         if !previous_time
@@ -81,10 +82,15 @@ fn read_epochs(
             complete = false;
         }
         previous_time = Some(row.t);
-        if let Some(rate) = row.rate {
-            integral = f64::mul_add(rate, observation_period, integral);
-        } else {
-            complete = false;
+        if complete {
+            if let Some(rate) = row.rate {
+                integral = f64::mul_add(rate, observation_period, integral);
+                if !integral.is_finite() {
+                    return Err("nonfinite station carrier integral".into());
+                }
+            } else {
+                complete = false;
+            }
         }
         // Preserve the published reference phase of the time grid; the
         // first exact clock record need not coincide with the SP3 origin.
@@ -95,6 +101,9 @@ fn read_epochs(
             continue;
         };
         let grid = (row.t - origin) / reference_period;
+        if !grid.is_finite() {
+            return Err("nonfinite station reference grid".into());
+        }
         if (grid - grid.round()).abs() > 1e-7 {
             // The chosen reference grid may be a multiple of the published
             // clock cadence. Intermediate published anchors are not needed.
@@ -111,19 +120,79 @@ fn read_epochs(
         } else {
             None
         };
-        output.push(ReferenceEpoch {
+        if phase_error.is_some_and(|v| !v.is_finite()) || rate_error.is_some_and(|v| !v.is_finite())
+        {
+            return Err("nonfinite station replay residual".into());
+        }
+        emit(ReferenceEpoch {
             t: row.t,
             phase_error,
             rate_error,
-        });
-        if output.len() > 10_000_001 {
-            return Err("station replay grid exceeds sample limit".into());
-        }
+        })?;
         previous_reference = row.reference.map(|r| (row.t, r));
         integral = 0.0;
         complete = previous_reference.is_some();
     }
-    Ok(output)
+    Ok(())
+}
+
+#[derive(Default)]
+struct ReplayBuilder {
+    rate: Moments,
+    first: Option<f64>,
+    last: Option<f64>,
+    samples: Vec<ReplaySample>,
+    phase_count: u64,
+    rate_count: u64,
+}
+
+impl ReplayBuilder {
+    fn add(&mut self, row: ReferenceEpoch, cut: f64, period: f64, bias: f64) -> Result<(), String> {
+        if row.t < cut {
+            if let Some(rate) = row.rate_error {
+                self.rate.add(rate)?;
+            }
+            return Ok(());
+        }
+        let first = *self.first.get_or_insert(row.t);
+        let coordinate = (row.t - first) / period;
+        let i = coordinate
+            .round()
+            .to_usize()
+            .ok_or("invalid replay grid index")?;
+        if !coordinate.is_finite()
+            || (coordinate - coordinate.round()).abs() > 1e-7
+            || i < self.samples.len()
+            || i >= 10_000_001
+        {
+            return Err("invalid or excessive held-out replay grid".into());
+        }
+        self.samples
+            .try_reserve(i + 1 - self.samples.len())
+            .map_err(|e| format!("cannot allocate replay grid: {e}"))?;
+        self.samples.resize(i, ReplaySample::Missing);
+        let sample = if let Some(phase) = row.phase_error {
+            let error_s = phase - bias;
+            if !error_s.is_finite() {
+                return Err("nonfinite calibrated phase error".into());
+            }
+            self.phase_count += 1;
+            if let Some(rate_error) = row.rate_error.filter(|_| i > 0 && self.rate.n >= 2) {
+                self.rate_count += 1;
+                ReplaySample::PhaseAndRate {
+                    error_s,
+                    rate_error,
+                }
+            } else {
+                ReplaySample::Phase { error_s }
+            }
+        } else {
+            ReplaySample::Missing
+        };
+        self.samples.push(sample);
+        self.last = Some(row.t);
+        Ok(())
+    }
 }
 
 /// Export differential station timing replay.
@@ -167,76 +236,44 @@ pub fn export(
     if phase.count < 2 || !bias.is_finite() || !sigma.is_finite() || sigma < 0.0 {
         return Err("invalid training phase statistics".into());
     }
-    let rows = read_epochs(reader, variant, observation_period, reference_period_s)?;
     let cut = report.options.training_end_s;
-    let mut rate_moments = Moments::default();
-    for row in &rows {
-        if row.t < cut
-            && let Some(rate) = row.rate_error
-        {
-            rate_moments.add(rate)?;
-        }
-    }
-    let rate_sigma = if rate_moments.n >= 2 {
-        rate_moments
+    let mut builder = ReplayBuilder::default();
+    let offset = if remove_training_offset { bias } else { 0.0 };
+    read_epochs(
+        reader,
+        variant,
+        observation_period,
+        reference_period_s,
+        |row| builder.add(row, cut, reference_period_s, offset),
+    )?;
+    let first = builder.first.ok_or("no held-out reference epochs")?;
+    let end = builder.last.ok_or("no held-out reference epochs")?;
+    let rate_sigma = if builder.rate.n >= 2 {
+        builder
+            .rate
             .centered_rms()
             .ok_or("missing training rate dispersion")?
             .max(1e-18)
     } else {
         0.0
     };
-    let heldout: Vec<_> = rows.iter().filter(|row| row.t >= cut).collect();
-    let first = heldout.first().ok_or("no held-out reference epochs")?.t;
-    let end = heldout.last().ok_or("no held-out reference epochs")?.t;
-    let n = ((end - first) / reference_period_s).round() + 1.0;
-    if !(2.0..=10_000_001.0).contains(&n) {
-        return Err("invalid held-out replay dimensions".into());
-    }
-    let mut samples =
-        vec![ReplaySample::Missing; n.to_usize().ok_or("replay dimension exceeds index range")?];
-    let mut phase_count = 0;
-    let mut rate_count = 0;
-    for row in heldout {
-        let i = ((row.t - first) / reference_period_s)
-            .round()
-            .to_usize()
-            .ok_or("invalid replay grid index")?;
-        if let Some(mut error) = row.phase_error {
-            if remove_training_offset {
-                error -= bias;
-            }
-            *samples
-                .get_mut(i)
-                .ok_or("replay grid index outside trace")? = row
-                .rate_error
-                .filter(|_| i > 0 && rate_sigma > 0.0)
-                .map_or(ReplaySample::Phase { error_s: error }, |rate_error| {
-                    rate_count += 1;
-                    ReplaySample::PhaseAndRate {
-                        error_s: error,
-                        rate_error,
-                    }
-                });
-            phase_count += 1;
-        }
-    }
     let trace=ReplayTrace{
         label:format!("{} {variant} station-clock residual",report.options.station),
         reference:"Exact published precise-product receiver clock epochs; same-product consistency, not independent UTC".into(),
         epoch_label:format!("{} +{first} s",report.epoch_label),
         provenance:format!("{}; training end {cut} s; offset removed={remove_training_offset}",report.options.provenance),
-        period_s:reference_period_s,start_s:0.0,phase_sigma_s:sigma.max(1e-15),rate_sigma,samples,
+        period_s:reference_period_s,start_s:0.0,phase_sigma_s:sigma.max(1e-15),rate_sigma,samples:builder.samples,
     };
     trace.validate(reference_period_s)?;
     let result = ExportReport {
         variant: variant.into(),
         training_phase_epochs: phase.count,
-        training_rate_intervals: rate_moments.n as u64,
+        training_rate_intervals: builder.rate.n as u64,
         training_phase_bias_s: bias,
         removed_training_offset: remove_training_offset,
-        heldout_phase_epochs: phase_count,
-        heldout_rate_epochs: rate_count,
-        missing_epochs: trace.samples.len() as u64 - phase_count,
+        heldout_phase_epochs: builder.phase_count,
+        heldout_rate_epochs: builder.rate_count,
+        missing_epochs: trace.samples.len() as u64 - builder.phase_count,
         start_product_s: first,
         end_product_s: end,
     };
