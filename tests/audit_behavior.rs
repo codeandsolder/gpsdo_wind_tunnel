@@ -612,3 +612,78 @@ fn fixed_ou_transitions_preserve_state_and_do_not_draw_disabled_noise() {
     assert!(value.endpoint.abs() < f64::MIN_POSITIVE);
     assert!(value.mean.abs() < f64::MIN_POSITIVE);
 }
+
+#[test]
+fn integrated_ou_preserves_representable_innovations_when_variance_underflows() {
+    use gpsdo_wind_tunnel::noise::{IntegratedOu, IntegratedOuStep, Ou, OuStep};
+    let mut ou = Ou::default();
+    let step = OuStep::new(1e-200, 1e200);
+    let _ = ou.advance(1.0, step, || 0.0);
+    let innovation = ou.advance(1.0, step, || 1.0);
+    assert!((innovation / 1e-200 - 2.0_f64.sqrt()).abs() < 1e-14);
+
+    let mut ou = IntegratedOu::default();
+    let slow = IntegratedOuStep::new(1e-200, 1e200);
+    let x = ou.advance(1.0, slow, |index| if index == 2 { 1.0 } else { 0.0 });
+    assert!((x.mean / 1e-200 - (1.0_f64 / 6.0).sqrt()).abs() < 1e-14);
+    let fast = IntegratedOuStep::new(1e200, 1e-200);
+    let mut ou = IntegratedOu::default();
+    let x = ou.advance(1.0, fast, |index| if index == 2 { 1.0 } else { 0.0 });
+    assert!((x.mean / 1e-200 - 2.0_f64.sqrt()).abs() < 1e-14);
+}
+
+#[test]
+fn prepared_coupling_uses_exact_interval_means_and_endpoint_states() -> Result<(), String> {
+    use gpsdo_wind_tunnel::coupling::{Couplings, Pole, TracePoint};
+    let cfg = short_scenario();
+    let plant = gpsdo_wind_tunnel::plant::Plant::new(
+        gpsdo_wind_tunnel::config::ValidatedScenario::new(&cfg)?,
+    );
+    let source = [Coupling {
+        trace: vec![
+            TracePoint {
+                time_s: 0.0,
+                value: 0.0,
+            },
+            TracePoint {
+                time_s: 1.0,
+                value: 1.0,
+            },
+        ],
+        outputs: vec![
+            Transfer {
+                target: Target::OscillatorFrequency,
+                direct_gain: 0.0,
+                poles: vec![Pole {
+                    gain: 1.0,
+                    tau_s: 2.0,
+                }],
+            },
+            Transfer {
+                target: Target::OutputDelayS,
+                direct_gain: 0.0,
+                poles: vec![Pole {
+                    gain: 1.0,
+                    tau_s: 2.0,
+                }],
+            },
+        ],
+        ..Coupling::default()
+    }];
+    let mut coupling = Couplings::new(&source, 1, 1.0)?;
+    assert!(
+        coupling
+            .advance(plant.state(), 0.0, 0.0, 0)?
+            .oscillator_frequency
+            .abs()
+            < f64::MIN_POSITIVE
+    );
+    assert!(coupling.advance(plant.state(), 0.0, 2.0, 2).is_err());
+    let first = coupling.advance(plant.state(), 0.0, 1.0, 1)?;
+    let response = -(-0.5_f64).exp_m1();
+    assert!((first.output_delay_s - response).abs() < 1e-14);
+    assert!((first.oscillator_frequency - 2.0_f64.mul_add(-response, 1.0)).abs() < 1e-14);
+    let next = coupling.advance(plant.state(), 0.0, 2.0, 2)?;
+    assert!((next.output_delay_s + (-1.0_f64).exp() - 1.0).abs() < 1e-14);
+    Ok(())
+}

@@ -192,8 +192,7 @@ fn simulate_validated(
     let mut command = 0.0;
     let mut previous_fix = None;
     let mut couplings = Couplings::from_validated(validated);
-    let mut effects = couplings.advance(plant.state(), command, 0.0, 0.0, 0);
-    effects.validate(0.0)?;
+    let mut effects = couplings.advance(plant.state(), command, 0.0, 0)?;
     let initial = Sample::new(
         plant.state(),
         SampleContext {
@@ -212,8 +211,7 @@ fn simulate_validated(
     for n in 1..=steps {
         let t = count_f64(n) * dt;
         let previous_delay = effects.output_delay_s;
-        effects = couplings.advance(plant.state(), command, t, dt, n);
-        effects.validate(t)?;
+        effects = couplings.advance(plant.state(), command, t, n)?;
         let p = plant
             .advance(command, n, count_f64(n - 1) * dt, dt, effects)
             .map_err(|e| format!("plant at {t} s: {e}"))?;

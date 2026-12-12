@@ -1,5 +1,6 @@
 //! Reusable reduced-order perturbation ports. One physical source can feed
 //! multiple transfer functions, preserving the resulting correlation.
+use crate::dynamics::FirstOrderStep;
 use crate::noise::{Ou, OuStep, normal};
 use crate::plant::PlantSample;
 use serde::{Deserialize, Serialize};
@@ -175,14 +176,22 @@ impl Effects {
         } += value;
     }
 }
+struct PoleState {
+    step: FirstOrderStep,
+    endpoint: Option<f64>,
+}
+
 struct SourceState {
     noise: Ou,
-    outputs: Vec<Vec<Option<f64>>>,
+    noise_step: OuStep,
+    outputs: Vec<Vec<PoleState>>,
 }
 pub struct Couplings<'a> {
     cfg: &'a [Coupling],
     state: Vec<SourceState>,
     seed: u64,
+    period_s: f64,
+    previous: Option<(f64, u64)>,
 }
 fn trace_value(trace: &[TracePoint], t: f64) -> f64 {
     let upper = trace.partition_point(|p| p.time_s < t);
@@ -200,28 +209,42 @@ impl<'a> Couplings<'a> {
     ///
     /// # Errors
     /// Invalid source or transfer definitions.
-    pub fn new(cfg: &'a [Coupling], seed: u64) -> Result<Self, String> {
+    pub fn new(cfg: &'a [Coupling], seed: u64, period_s: f64) -> Result<Self, String> {
         validate(cfg)?;
-        Ok(Self::construct(cfg, seed))
+        if !period_s.is_finite() || period_s <= 0.0 {
+            return Err("invalid coupling sampling interval".into());
+        }
+        Ok(Self::construct(cfg, seed, period_s))
     }
 
     pub(crate) fn from_validated(scenario: crate::config::ValidatedScenario<'a>) -> Self {
         let cfg = scenario.get();
-        Self::construct(&cfg.couplings, cfg.seed)
+        Self::construct(&cfg.couplings, cfg.seed, cfg.step_s)
     }
 
-    fn construct(cfg: &'a [Coupling], seed: u64) -> Self {
+    fn construct(cfg: &'a [Coupling], seed: u64, period_s: f64) -> Self {
         Self {
             cfg,
             seed,
+            period_s,
+            previous: None,
             state: cfg
                 .iter()
                 .map(|c| SourceState {
                     noise: Ou::default(),
+                    noise_step: OuStep::new(period_s, c.ou_tau_s),
                     outputs: c
                         .outputs
                         .iter()
-                        .map(|o| vec![None; o.poles.len()])
+                        .map(|o| {
+                            o.poles
+                                .iter()
+                                .map(|pole| PoleState {
+                                    step: FirstOrderStep::new(period_s, pole.tau_s),
+                                    endpoint: None,
+                                })
+                                .collect()
+                        })
                         .collect(),
                 })
                 .collect(),
@@ -231,14 +254,27 @@ impl<'a> Couplings<'a> {
     /// coupling); external traces are linearly interpolated in simulation time.
     /// Each real pole follows its exact zero-order-hold update. Frequency and
     /// delay outputs are sampled at the plant step; reduce the step for fast ports.
+    /// The initial evaluation establishes the stationary source and pole state.
+    ///
+    /// # Errors
+    /// Noncontiguous epoch, nonfinite source or unrepresentable effects.
     pub fn advance(
         &mut self,
         plant: PlantSample,
         command: f64,
         time_s: f64,
-        dt: f64,
         sample: u64,
-    ) -> Effects {
+    ) -> Result<Effects, String> {
+        if !time_s.is_finite()
+            || time_s < 0.0
+            || !command.is_finite()
+            || self.previous.is_some_and(|(previous, key)| {
+                sample <= key || ((time_s - previous) / self.period_s - 1.0).abs() > 1e-7
+            })
+        {
+            return Err(format!("invalid coupling epoch at {time_s} s"));
+        }
+        self.previous = Some((time_s, sample));
         let mut effects = Effects::default();
         for (i, (c, state)) in self.cfg.iter().zip(&mut self.state).enumerate() {
             let source = match c.input {
@@ -258,11 +294,9 @@ impl<'a> Couplings<'a> {
                 );
             }
             if c.ou_sigma != 0.0 {
-                input += state
-                    .noise
-                    .advance(c.ou_sigma, OuStep::new(dt, c.ou_tau_s), || {
-                        normal(self.seed, 200, i as u64, sample)
-                    });
+                input += state.noise.advance(c.ou_sigma, state.noise_step, || {
+                    normal(self.seed, 200, i as u64, sample)
+                });
             }
             if c.sample_sigma != 0.0 {
                 input = c
@@ -273,9 +307,9 @@ impl<'a> Couplings<'a> {
                 let mut value = output.direct_gain * input;
                 for (pole, stored) in output.poles.iter().zip(states) {
                     let target = pole.gain * input;
-                    let previous = stored.unwrap_or(target);
-                    let interval = crate::dynamics::first_order(previous, target, dt, pole.tau_s);
-                    *stored = Some(interval.endpoint);
+                    let previous = stored.endpoint.unwrap_or(target);
+                    let interval = stored.step.advance(previous, target);
+                    stored.endpoint = Some(interval.endpoint);
                     // Mean for frequency-like ports, endpoint for sampled
                     // temperature and delay ports.
                     value += if matches!(
@@ -290,6 +324,7 @@ impl<'a> Couplings<'a> {
                 effects.add(output.target, value);
             }
         }
-        effects
+        effects.validate(time_s)?;
+        Ok(effects)
     }
 }

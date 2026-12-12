@@ -39,15 +39,20 @@ pub fn normal(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
 /// Reuse it for every state sharing the same cadence and time constant.
 #[derive(Debug, Clone, Copy)]
 pub struct OuStep {
-    gain: f64,
-    response: f64,
-    innovation: f64,
+    pub(crate) gain: f64,
+    pub(crate) response: f64,
+    pub(crate) innovation: f64,
 }
 
 impl OuStep {
     #[must_use = "the coefficients determine the discrete OU transition"]
     pub fn new(dt: f64, tau: f64) -> Self {
-        Self::from_ratio(dt / tau)
+        let ratio = dt / tau;
+        let mut step = Self::from_ratio(ratio);
+        if ratio < f64::MIN_POSITIVE && dt > 0.0 {
+            step.innovation = std::f64::consts::SQRT_2 * (dt.sqrt() / tau.sqrt());
+        }
+        step
     }
 
     pub(crate) fn from_ratio(ratio: f64) -> Self {
@@ -182,31 +187,55 @@ impl IntegratedOuStep {
     #[must_use = "the coefficients determine exact sampled frequency and phase noise"]
     pub fn new(dt: f64, tau: f64) -> Self {
         let ratio = dt / tau;
-        if ratio == 0.0 {
-            return Self {
-                endpoint_gain: 1.0,
-                endpoint_std: 0.0,
-                mean_gain: 1.0,
-                correlated: 0.0,
-                bridge: 0.0,
-            };
-        }
-        let decay = -(-ratio).exp_m1();
-        let endpoint_var = -(-2.0 * ratio).exp_m1();
-        let endpoint_std = endpoint_var.sqrt();
-        let mean_gain = decay / ratio;
-        let mean_var = if ratio < 0.01 {
-            2.0 * ratio * ratio.mul_add(ratio.mul_add(7.0 / 60.0 - ratio / 24.0, -0.25), 1.0 / 3.0)
+        let step = OuStep::new(dt, tau);
+        let mean_gain = if ratio == 0.0 {
+            1.0
+        } else if ratio.is_infinite() {
+            tau / dt
         } else {
-            2.0 * (2.0f64.mul_add(-mean_gain, 1.0) + endpoint_var * 0.5 / ratio) / ratio
+            step.response / ratio
         };
-        let correlated = mean_gain * decay / endpoint_std;
+        let (correlated, bridge) = if ratio < 0.01 {
+            // Factor sqrt(dt/tau) before squaring it: tiny innovation
+            // variances can underflow while the actual standard deviations
+            // (including the independent bridge) are representable.
+            let root = dt.sqrt() / tau.sqrt();
+            let endpoint_factor = if ratio < f64::MIN_POSITIVE {
+                std::f64::consts::SQRT_2
+            } else {
+                (-(-2.0 * ratio).exp_m1() / ratio).sqrt()
+            };
+            let correlated_factor = mean_gain.powi(2) / endpoint_factor;
+            let mean_factor =
+                2.0 * ratio.mul_add(ratio.mul_add(7.0 / 60.0 - ratio / 24.0, -0.25), 1.0 / 3.0);
+            (
+                root * correlated_factor,
+                root * correlated_factor
+                    .mul_add(-correlated_factor, mean_factor)
+                    .max(0.0)
+                    .sqrt(),
+            )
+        } else {
+            let root_inverse = tau.sqrt() / dt.sqrt();
+            let inverse = tau / dt;
+            let correlated_factor = root_inverse * step.response.powi(2) / step.innovation;
+            let mean_factor =
+                2.0 * (2.0_f64.mul_add(-mean_gain, 1.0) + step.innovation.powi(2) * 0.5 * inverse);
+            (
+                root_inverse * correlated_factor,
+                root_inverse
+                    * correlated_factor
+                        .mul_add(-correlated_factor, mean_factor)
+                        .max(0.0)
+                        .sqrt(),
+            )
+        };
         Self {
-            endpoint_gain: (-ratio).exp(),
-            endpoint_std,
+            endpoint_gain: step.gain,
+            endpoint_std: step.innovation,
             mean_gain,
             correlated,
-            bridge: correlated.mul_add(-correlated, mean_var).max(0.0).sqrt(),
+            bridge,
         }
     }
 }

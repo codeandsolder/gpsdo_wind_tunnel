@@ -3,6 +3,7 @@
 //! The GPSDO response isolates the PI clock loop; receiver tracking and nonlinear
 //! phenomena are evaluated by the observation-domain time simulation.
 use crate::config::{ControlMode, ObservationMode, Scenario};
+use crate::dynamics::{CascadeStep, FirstOrderStep};
 use crate::numeric::count_f64;
 use rustfft::num_complex::Complex64 as Complex;
 use serde::Serialize;
@@ -115,12 +116,31 @@ fn summary(points: &[(f64, Complex)]) -> LoopSummary {
         gain_margin_db: gm,
     }
 }
-fn pi(kp: f64, ki: f64, dt: f64, z: Complex) -> Complex {
-    Complex::from(kp) + (Complex::from(ki * dt) * z).fdiv(z - Complex::from(1.0))
+/// Unit-circle evaluation retaining the small real part of z-1. Computing
+/// cos(angle)-1 directly loses it near DC and near very slow sampled poles.
+#[derive(Clone, Copy)]
+pub(crate) struct Frequency {
+    pub(crate) z: Complex,
+    pub(crate) delta: Complex,
 }
-fn first_pole(tau: f64, dt: f64, z: Complex) -> Complex {
-    let ratio = -dt / tau;
-    Complex::from(-ratio.exp_m1()).fdiv(z - Complex::from(ratio.exp()))
+
+impl Frequency {
+    pub(crate) fn new(cycles: f64) -> Self {
+        let (sin, cos) = (std::f64::consts::PI * cycles).sin_cos();
+        let delta = Complex::new(-2.0 * sin * sin, 2.0 * sin * cos);
+        Self {
+            z: Complex::from(1.0) + delta,
+            delta,
+        }
+    }
+
+    pub(crate) fn pole(self, response: f64) -> Complex {
+        self.delta + Complex::from(response)
+    }
+}
+
+fn pi(kp: f64, ki_dt: f64, f: Frequency) -> Complex {
+    Complex::from(kp) + (Complex::from(ki_dt) * f.z).fdiv(f.delta)
 }
 
 #[derive(Clone, Copy)]
@@ -135,103 +155,137 @@ pub(crate) struct ClockTransfers {
     pub(crate) reference_bias: Complex,
 }
 
-fn tracking(cfg: &Scenario, period: f64, z: Complex) -> Complex {
-    if matches!(cfg.rx.source, crate::replay::ReferenceSource::Replay { .. }) {
-        return Complex::from(1.0);
+#[derive(Clone, Copy)]
+struct TrackingBand {
+    weight: f64,
+    dll_response: f64,
+    pll_response: f64,
+}
+
+struct TrackingModel {
+    bands: Vec<TrackingBand>,
+    hatch_alpha: Option<f64>,
+    replay: bool,
+}
+
+impl TrackingModel {
+    fn new(cfg: &Scenario, period: f64) -> Result<Self, String> {
+        let weights = crate::signal::weights(
+            &cfg.rx.signals,
+            crate::signal::full_mask(cfg.rx.signals.len()),
+        )
+        .ok_or("invalid linear receiver combination")?;
+        Ok(Self {
+            bands: cfg
+                .rx
+                .signals
+                .iter()
+                .zip(weights)
+                .map(|(s, weight)| TrackingBand {
+                    weight,
+                    dll_response: -(-4.0 * (s.dll_bandwidth_hz * period)).exp_m1(),
+                    pll_response: -(-4.0 * (s.pll_bandwidth_hz * period)).exp_m1(),
+                })
+                .collect(),
+            hatch_alpha: matches!(
+                cfg.rx.measurement_mode,
+                ObservationMode::CarrierSmoothedCode
+            )
+            .then_some((period / cfg.rx.hatch_window_s).min(1.0)),
+            replay: matches!(cfg.rx.source, crate::replay::ReferenceSource::Replay { .. }),
+        })
     }
-    // At a valid steady epoch the DLL/PLL states incorporate the current
-    // input, so their ZOH transfer has a numerator z, not a sample delay.
-    let sampled_pole = |bandwidth: f64| {
-        let ratio = -4.0 * bandwidth * period;
-        (Complex::from(-ratio.exp_m1()) * z).fdiv(z - Complex::from(ratio.exp()))
-    };
-    let weights = crate::signal::weights(
-        &cfg.rx.signals,
-        crate::signal::full_mask(cfg.rx.signals.len()),
-    );
-    let Some(weights) = weights else {
-        return Complex::from(f64::NAN);
-    };
-    let code = cfg
-        .rx
-        .signals
-        .iter()
-        .zip(weights)
-        .fold(Complex::from(0.0), |a, (s, w)| {
-            a + Complex::from(w) * sampled_pole(s.dll_bandwidth_hz)
-        });
-    let carrier = cfg
-        .rx
-        .signals
-        .iter()
-        .zip(weights)
-        .fold(Complex::from(0.0), |a, (s, w)| {
-            a + Complex::from(w) * sampled_pole(s.pll_bandwidth_hz)
-        });
-    match cfg.rx.measurement_mode {
-        ObservationMode::Code => code,
-        ObservationMode::CarrierSmoothedCode => {
-            let alpha = (period / cfg.rx.hatch_window_s).min(1.0);
-            let beta = Complex::from(1.0 - alpha);
-            let inv_z = z.conj();
-            (Complex::from(alpha) * code + beta * (Complex::from(1.0) - inv_z) * carrier)
-                .fdiv(Complex::from(1.0) - beta * inv_z)
+
+    fn transfer(&self, f: Frequency) -> Complex {
+        if self.replay {
+            return Complex::from(1.0);
         }
+        // Tracking incorporates the current input: numerator z rather than a delay.
+        let sampled = |response| (Complex::from(response) * f.z).fdiv(f.pole(response));
+        let code = self.bands.iter().fold(Complex::from(0.0), |sum, band| {
+            sum + Complex::from(band.weight) * sampled(band.dll_response)
+        });
+        let Some(alpha) = self.hatch_alpha else {
+            return code;
+        };
+        let carrier = self.bands.iter().fold(Complex::from(0.0), |sum, band| {
+            sum + Complex::from(band.weight) * sampled(band.pll_response)
+        });
+        let beta = Complex::from(1.0 - alpha);
+        let difference = f.delta.conj();
+        (Complex::from(alpha) * code - beta * difference * carrier)
+            .fdiv(Complex::from(alpha) - beta * difference)
     }
 }
 
-pub(crate) fn clock_transfers(cfg: &Scenario, frequency_hz: f64) -> Option<ClockTransfers> {
-    let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
-    let z_step = Complex::cis(TAU * frequency_hz * period);
-    let one = Complex::from(1.0);
-    let plant_free = Complex::from(period).fdiv(z_step - one);
-    let tracking = tracking(cfg, period, z_step);
-    match cfg.controller.mode {
-        ControlMode::Pi => {
-            let tau = cfg.oscillator.actuator_tau_s;
-            let ratio = -period / tau;
-            let response = -ratio.exp_m1();
-            let pole = ratio.exp();
-            let integral = tau * response;
-            let mean = crate::dynamics::first_order(0.0, 1.0, period, tau).mean;
-            let plant = (Complex::from(cfg.oscillator.actuator_gain)
-                * (Complex::from(period * mean)
-                    + Complex::from(integral * response).fdiv(z_step - Complex::from(pole))))
-            .fdiv(z_step - one);
-            let natural_rad_s = TAU / cfg.controller.natural_period_s;
-            let control = pi(
-                2.0 * cfg.controller.damping * natural_rad_s,
-                natural_rad_s * natural_rad_s,
-                period,
-                z_step,
-            );
-            let delay =
-                Complex::cis(-TAU * frequency_hz * period * f64::from(cfg.rx.latency_epochs));
-            let forward = plant * control * delay;
-            let open_loop = forward * tracking;
-            let sensitivity = (one + open_loop).finv();
-            Some(ClockTransfers {
-                open_loop: Some(open_loop),
-                disturbance: sensitivity.norm(),
-                measurement: (forward * sensitivity).norm(),
-                reference: (open_loop * sensitivity).norm(),
-                free_frequency: (plant_free * sensitivity).norm(),
+struct ClockModel {
+    mode: ControlMode,
+    period: f64,
+    tracking: TrackingModel,
+    actuator: FirstOrderStep,
+    actuator_gain: f64,
+    kp: f64,
+    ki_dt: f64,
+    latency: f64,
+}
+
+impl ClockModel {
+    fn new(cfg: &Scenario) -> Result<Self, String> {
+        let period = cfg.step_s * f64::from(cfg.receiver_period_steps);
+        let natural = TAU / cfg.controller.natural_period_s;
+        Ok(Self {
+            mode: cfg.controller.mode,
+            period,
+            tracking: TrackingModel::new(cfg, period)?,
+            actuator: FirstOrderStep::new(period, cfg.oscillator.actuator_tau_s),
+            actuator_gain: cfg.oscillator.actuator_gain,
+            kp: 2.0 * cfg.controller.damping * natural,
+            ki_dt: natural * (natural * period),
+            latency: f64::from(cfg.rx.latency_epochs),
+        })
+    }
+
+    fn transfer(&self, cycles: f64) -> Option<ClockTransfers> {
+        let f = Frequency::new(cycles);
+        let one = Complex::from(1.0);
+        let plant_free = Complex::from(self.period).fdiv(f.delta);
+        let tracking = self.tracking.transfer(f);
+        match self.mode {
+            ControlMode::Pi => {
+                let step = self.actuator;
+                // The exact interval mean uses the initial state plus the
+                // current input; avoid tau*(1-exp(-period/tau)).
+                let mean_transfer = Complex::from(step.mean_response)
+                    + Complex::from(step.mean_gain * step.response).fdiv(f.pole(step.response));
+                let plant = plant_free * Complex::from(self.actuator_gain) * mean_transfer;
+                let control = pi(self.kp, self.ki_dt, f);
+                let delay = Complex::cis(-TAU * cycles * self.latency);
+                let forward = plant * control * delay;
+                let open_loop = forward * tracking;
+                let sensitivity = (one + open_loop).finv();
+                Some(ClockTransfers {
+                    open_loop: Some(open_loop),
+                    disturbance: sensitivity.norm(),
+                    measurement: (forward * sensitivity).norm(),
+                    reference: (open_loop * sensitivity).norm(),
+                    free_frequency: (plant_free * sensitivity).norm(),
+                    tracking: tracking.norm(),
+                    free_frequency_end: plant_free * sensitivity * f.z,
+                    reference_bias: -open_loop * sensitivity,
+                })
+            }
+            ControlMode::FreeRunning => Some(ClockTransfers {
+                open_loop: None,
+                disturbance: 1.0,
+                measurement: 0.0,
+                reference: 0.0,
+                free_frequency: plant_free.norm(),
                 tracking: tracking.norm(),
-                free_frequency_end: plant_free * sensitivity * z_step,
-                reference_bias: Complex::from(-1.0) * open_loop * sensitivity,
-            })
+                free_frequency_end: plant_free * f.z,
+                reference_bias: Complex::from(0.0),
+            }),
+            ControlMode::Kalman => None,
         }
-        ControlMode::FreeRunning => Some(ClockTransfers {
-            open_loop: None,
-            disturbance: 1.0,
-            measurement: 0.0,
-            reference: 0.0,
-            free_frequency: plant_free.norm(),
-            tracking: tracking.norm(),
-            free_frequency_end: plant_free * z_step,
-            reference_bias: Complex::from(0.0),
-        }),
-        ControlMode::Kalman => None,
     }
 }
 
@@ -244,29 +298,79 @@ pub(crate) struct ThermalTransfers {
     pub(crate) sensor_complex: Complex,
 }
 
-pub(crate) fn thermal_transfers(cfg: &Scenario, frequency_hz: f64) -> ThermalTransfers {
-    let thermal = &cfg.thermal;
-    let dt = cfg.step_s;
-    let z_step = Complex::cis(TAU * frequency_hz * dt);
-    let one = Complex::from(1.0);
-    let oven_pole = first_pole(thermal.oven_tau_s, dt, z_step);
-    let crystal_ratio = -dt / thermal.crystal_tau_s;
-    let crystal_decay = crystal_ratio.exp();
-    let [coupling, target] =
-        crate::dynamics::cascade_transfer(dt, [thermal.oven_tau_s, thermal.crystal_tau_s]);
-    let cascade = (Complex::from(coupling) * oven_pole + Complex::from(target))
-        .fdiv(z_step - Complex::from(crystal_decay));
-    let heater = Complex::from(thermal.heater_k_per_w);
-    let oc = pi(thermal.kp_w_per_k, thermal.ki_w_per_k_s, dt, z_step);
-    let ol = oven_pole * heater * oc;
-    let os = (one + ol).finv();
-    ThermalTransfers {
-        open_loop: ol,
-        ambient: (cascade * os).norm(),
-        sensor: (cascade * heater * oc * os).norm(),
-        heater: (cascade * heater * os).norm(),
-        ambient_complex: cascade * os,
-        sensor_complex: Complex::from(-1.0) * cascade * heater * oc * os,
+struct ThermalModel {
+    step: CascadeStep,
+    transfer: [f64; 2],
+    heater: f64,
+    kp: f64,
+    ki_dt: f64,
+}
+
+impl ThermalModel {
+    fn new(cfg: &Scenario) -> Self {
+        let thermal = &cfg.thermal;
+        let dt = cfg.step_s;
+        let step = CascadeStep::new(dt, [thermal.oven_tau_s, thermal.crystal_tau_s]);
+        Self {
+            step,
+            transfer: step.transfer(),
+            heater: thermal.heater_k_per_w,
+            kp: thermal.kp_w_per_k,
+            ki_dt: thermal.ki_w_per_k_s * dt,
+        }
+    }
+
+    fn transfer(&self, f: Frequency) -> ThermalTransfers {
+        let one = Complex::from(1.0);
+        let oven_response = self.step.oven.response;
+        let oven_pole = Complex::from(oven_response).fdiv(f.pole(oven_response));
+        let [coupling, target] = self.transfer;
+        let cascade = (Complex::from(coupling) * oven_pole + Complex::from(target))
+            .fdiv(f.pole(self.step.crystal.response));
+        let heater = Complex::from(self.heater);
+        let oc = pi(self.kp, self.ki_dt, f);
+        let ol = oven_pole * heater * oc;
+        let os = (one + ol).finv();
+        let ambient_complex = cascade * os;
+        let sensor_complex = -ambient_complex * heater * oc;
+        ThermalTransfers {
+            open_loop: ol,
+            ambient: ambient_complex.norm(),
+            sensor: sensor_complex.norm(),
+            heater: (ambient_complex * heater).norm(),
+            ambient_complex,
+            sensor_complex,
+        }
+    }
+}
+
+/// Shared precomputed sampled linear model for response sweeps and budgets.
+pub(crate) struct LinearModel {
+    clock: ClockModel,
+    thermal: ThermalModel,
+    dt: f64,
+}
+
+impl LinearModel {
+    pub(crate) fn new(cfg: &Scenario) -> Result<Self, String> {
+        Ok(Self {
+            clock: ClockModel::new(cfg)?,
+            thermal: ThermalModel::new(cfg),
+            dt: cfg.step_s,
+        })
+    }
+
+    pub(crate) fn clock(&self, frequency_hz: f64) -> Option<ClockTransfers> {
+        self.clock.transfer(frequency_hz * self.clock.period)
+    }
+
+    pub(crate) fn thermal(&self, frequency_hz: f64) -> ThermalTransfers {
+        self.thermal
+            .transfer(Frequency::new(frequency_hz * self.dt))
+    }
+
+    pub(crate) fn thermal_at(&self, f: Frequency) -> ThermalTransfers {
+        self.thermal.transfer(f)
     }
 }
 
@@ -298,14 +402,15 @@ pub fn analyze(cfg: &Scenario, points: usize) -> Result<Response, String> {
     if !hi.is_finite() || !lo.is_finite() || lo <= 0.0 || hi <= lo {
         return Err("unrepresentable frequency response grid".into());
     }
+    let model = LinearModel::new(cfg)?;
     let mut out = Vec::with_capacity(points);
     let mut gps = Vec::with_capacity(points);
     let mut oven = Vec::with_capacity(points);
     for i in 0..points {
         let f = (lo.ln() + (hi.ln() - lo.ln()) * count_f64(i) / count_f64(points - 1)).exp();
-        let thermal = thermal_transfers(cfg, f);
+        let thermal = model.thermal(f);
         oven.push((f, thermal.open_loop));
-        let clock = clock_transfers(cfg, f);
+        let clock = model.clock(f);
         if let Some(l) = clock.and_then(|c| c.open_loop) {
             gps.push((f, l));
         }
