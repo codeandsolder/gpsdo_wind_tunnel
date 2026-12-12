@@ -1,6 +1,6 @@
 use gpsdo_wind_tunnel::{
     config::Scenario,
-    noise::{IntegratedOu, normal, random_walk_interval},
+    noise::{IntegratedOu, IntegratedOuStep, normal, random_walk_interval},
     noise_fit::{Component, Options, PhaseNoise, apply, identify, read_phase},
 };
 use std::fmt::Write as _;
@@ -26,16 +26,20 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
     let mut phase = 0.0;
     let mut rw = 0.0;
     let mut ou = [IntegratedOu::default(); 2];
+    let steps = [
+        IntegratedOuStep::new(1.0, 5.0),
+        IntegratedOuStep::new(1.0, 100.0),
+    ];
     let mut samples = Vec::new();
     for i in 0..200_000 {
         let z = |s, c| normal(52, s, c, i);
         let r = random_walk_interval(rw, 1e-13, 1.0, [z(2, 0), z(2, 1)]);
         rw = r.endpoint;
         let y = ou[0]
-            .advance(2e-11, 5.0, 1.0, [z(3, 0), z(3, 1), z(3, 2)])
+            .advance(2e-11, steps[0], |index| z(3, index as u64))
             .mean
             + ou[1]
-                .advance(7e-12, 100.0, 1.0, [z(4, 0), z(4, 1), z(4, 2)])
+                .advance(7e-12, steps[1], |index| z(4, index as u64))
                 .mean;
         phase += 3e-11f64.mul_add(z(1, 0), r.mean) + y;
         samples.push(Some(5e-11f64.mul_add(z(5, 0), phase)));

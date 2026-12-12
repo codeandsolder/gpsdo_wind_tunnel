@@ -1,7 +1,7 @@
 //! Conditional small-signal stochastic noise budget at receiver epochs.
 //! Independent sources add in power; shared ambient paths add coherently.
 use crate::config::{ControlMode, Scenario};
-use crate::noise::ou_coefficients;
+use crate::noise::IntegratedOuStep;
 use crate::numeric::count_f64;
 use crate::response::{clock_transfers, thermal_transfers};
 use rustfft::num_complex::Complex64 as Complex;
@@ -65,7 +65,7 @@ fn integrated_ou_psd(sigma: f64, tau: f64, dt: f64, f: f64) -> f64 {
     if sigma == 0.0 {
         return 0.0;
     }
-    let coeff = ou_coefficients(dt, tau);
+    let coeff = IntegratedOuStep::new(dt, tau);
     let z = Complex::cis(TAU * f * dt);
     let h = Complex::from(coeff.mean_gain * coeff.endpoint_std)
         .fdiv(z - Complex::from(coeff.endpoint_gain))

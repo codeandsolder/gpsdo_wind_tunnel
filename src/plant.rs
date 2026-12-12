@@ -1,7 +1,9 @@
 //! Reduced-order thermal and oscillator dynamics. Internal integration does not
 //! depend on the receiver cadence.
 use crate::config::{Scenario, ValidatedScenario};
-use crate::noise::{IntegratedOu, Ou, normal, quantize, random_walk_interval};
+use crate::noise::{
+    IntegratedOu, IntegratedOuStep, Ou, OuStep, normal, quantize, random_walk_interval,
+};
 use std::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy)]
@@ -65,8 +67,10 @@ pub struct Plant<'a> {
     cfg: &'a Scenario,
     state: PlantSample,
     ambient: Ou,
+    ambient_step: OuStep,
     supply: IntegratedOu,
-    flicker: Vec<IntegratedOu>,
+    supply_step: IntegratedOuStep,
+    flicker: Vec<(IntegratedOu, IntegratedOuStep, f64)>,
     rw: f64,
     heater_integral: f64,
     actuator: crate::actuator::Actuator<'a>,
@@ -95,8 +99,21 @@ impl<'a> Plant<'a> {
                 supply_v: 0.0,
             },
             ambient: Ou::default(),
+            ambient_step: OuStep::new(cfg.step_s, t.ambient_noise_correlation_s),
             supply: IntegratedOu::default(),
-            flicker: vec![IntegratedOu::default(); o.flicker_tau_s.len()],
+            supply_step: IntegratedOuStep::new(cfg.step_s, o.supply_correlation_s),
+            flicker: o
+                .flicker_tau_s
+                .iter()
+                .enumerate()
+                .map(|(i, &tau)| {
+                    (
+                        IntegratedOu::default(),
+                        IntegratedOuStep::new(cfg.step_s, tau),
+                        o.flicker_amplitude(i),
+                    )
+                })
+                .collect(),
             rw: 0.0,
             heater_integral: initial_heater,
             actuator: crate::actuator::Actuator::from_validated(validated),
@@ -125,15 +142,16 @@ impl Plant<'_> {
         let ambient = t.ambient_daily_amplitude_k.mul_add(
             (TAU * time_s / t.ambient_period_s).sin(),
             t.ambient_c + effects.ambient_k,
-        ) + self.ambient.advance(
-            t.ambient_noise_k,
-            t.ambient_noise_correlation_s,
-            dt,
-            z(100, 0),
-        );
+        ) + self
+            .ambient
+            .advance(t.ambient_noise_k, self.ambient_step, || z(100, 0));
         let sensed = quantize(
             t.sensor_noise_k.mul_add(
-                z(101, 0),
+                if t.sensor_noise_k == 0.0 {
+                    0.0
+                } else {
+                    z(101, 0)
+                },
                 self.state.oven_c + t.sensor_bias_k + effects.sensor_k,
             ),
             t.sensor_resolution_k,
@@ -189,6 +207,9 @@ impl ClockPlant for Plant<'_> {
         effects: crate::coupling::Effects,
     ) -> Result<PlantSample, String> {
         effects.validate(time_s)?;
+        if dt.to_bits() != self.cfg.step_s.to_bits() {
+            return Err("plant interval differs from configured fixed cadence".into());
+        }
         let actuation = self.actuator.advance(command, time_s, dt)?;
         let o = &self.cfg.oscillator;
         let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
@@ -199,30 +220,32 @@ impl ClockPlant for Plant<'_> {
             crystal,
             crystal0,
         } = self.advance_thermal(sample, time_s, dt, effects);
-        let rw = random_walk_interval(self.rw, o.rw_fm, dt, [z(102, 0), z(107, 0)]);
+        let rw = random_walk_interval(
+            self.rw,
+            o.rw_fm,
+            dt,
+            if o.rw_fm == 0.0 {
+                [0.0; 2]
+            } else {
+                [z(102, 0), z(107, 0)]
+            },
+        );
         self.rw = rw.endpoint;
         let flicker: f64 = self
             .flicker
             .iter_mut()
-            .zip(&o.flicker_tau_s)
             .enumerate()
-            .map(|(i, (pole, &tau))| {
+            .map(|(i, (pole, step, amplitude))| {
                 let key = i as u64;
-                pole.advance(
-                    o.flicker_amplitude(i),
-                    tau,
-                    dt,
-                    [z(108, key), z(103, key), z(109, key)],
-                )
-                .mean
+                pole.advance(*amplitude, *step, |index| z([108, 103, 109][index], key))
+                    .mean
             })
             .sum();
-        let supply = self.supply.advance(
-            o.supply_noise_v,
-            o.supply_correlation_s,
-            dt,
-            [z(110, 0), z(104, 0), z(111, 0)],
-        );
+        let supply = self
+            .supply
+            .advance(o.supply_noise_v, self.supply_step, |index| {
+                z([110, 104, 111][index], 0)
+            });
         let temp = 0.5f64.mul_add(crystal0 + crystal, -o.turnover_c);
         let free = o.supply_tempco_per_v.mul_add(
             supply.mean + effects.supply_v,
@@ -234,14 +257,23 @@ impl ClockPlant for Plant<'_> {
                         temp,
                         o.aging_per_s
                             .mul_add(0.5_f64.mul_add(dt, time_s), o.initial_fractional_frequency)
-                            + (o.white_fm_1s / dt.sqrt()).mul_add(z(105, 0), rw.mean)
+                            + (o.white_fm_1s / dt.sqrt()).mul_add(
+                                if o.white_fm_1s == 0.0 { 0.0 } else { z(105, 0) },
+                                rw.mean,
+                            )
                             + flicker,
                     ),
                 ),
             ),
         ) + effects.oscillator_frequency;
-        let applied = (o.actuator_noise / dt.sqrt()).mul_add(z(106, 0), actuation.mean)
-            + effects.actuator_frequency;
+        let applied = (o.actuator_noise / dt.sqrt()).mul_add(
+            if o.actuator_noise == 0.0 {
+                0.0
+            } else {
+                z(106, 0)
+            },
+            actuation.mean,
+        ) + effects.actuator_frequency;
         let frequency = free + applied;
         self.state = PlantSample {
             phase_s: frequency.mul_add(dt, self.state.phase_s),

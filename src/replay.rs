@@ -153,7 +153,7 @@ impl<'a> ReplayReceiver<'a> {
         Self {
             cfg,
             trace,
-            front_end: ReceiverFrontEnd::new(&cfg.rx),
+            front_end: ReceiverFrontEnd::new(cfg),
             previous: None,
             latency: FixLatency::new(cfg.rx.latency_epochs),
             epochs: EpochSequence::new(cfg.step_s * f64::from(cfg.receiver_period_steps)),
@@ -184,7 +184,7 @@ impl<'a> ReplayReceiver<'a> {
             ((epoch.time_s - time - epoch.dt).abs() < epoch.dt * 1e-7)
                 .then_some((phase - last) / epoch.dt + error)
         });
-        let (delay_phase_var, delay_rate_var) = ReceiverFrontEnd::variance(&self.cfg.rx, epoch.dt);
+        let (delay_phase_var, delay_rate_var) = self.front_end.noise_variance();
         let fix = Fix {
             time_s: epoch.time_s,
             phase_s: ReceiverFrontEnd::timestamp(self.cfg, epoch, phase + error_s),
@@ -210,7 +210,7 @@ impl<'a> ReplayReceiver<'a> {
 }
 impl TimingReceiver for ReplayReceiver<'_> {
     fn observe(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String> {
-        self.epochs.advance(epoch)?;
+        let epoch = self.epochs.advance(epoch)?;
         let fix = self.measure(epoch)?;
         Ok(self.latency.push(fix))
     }

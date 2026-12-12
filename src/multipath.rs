@@ -5,7 +5,7 @@
 //! Summing rank-one modes yields positive semidefinite cross-band covariance
 //! with different correlation times and arbitrary signed correlations.
 use crate::config::Signal;
-use crate::noise::{Ou, normal};
+use crate::noise::{Ou, OuStep, normal};
 use crate::signal::MAX_SIGNALS;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -86,6 +86,7 @@ impl Default for Model {
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedMode {
     correlation_s: f64,
+    active: bool,
     code: [f64; MAX_SIGNALS],
     carrier: [f64; MAX_SIGNALS],
 }
@@ -129,6 +130,7 @@ impl Model {
             }
             modes.push(ResolvedMode {
                 correlation_s: mode.correlation_s,
+                active: code.iter().chain(&carrier).any(|&gain| gain != 0.0),
                 code,
                 carrier,
             });
@@ -141,8 +143,25 @@ impl Model {
 }
 #[derive(Debug, Clone)]
 pub struct State {
-    model: Resolved,
+    sampling: Sampling,
     modes: Vec<Ou>,
+}
+
+/// Immutable resolved multipath process at a fixed sampling cadence.
+#[derive(Debug, Clone)]
+pub struct Sampling {
+    model: Resolved,
+    steps: Arc<[OuStep]>,
+}
+
+impl Sampling {
+    #[must_use = "the returned state contains independent residual process states"]
+    pub fn state(&self) -> State {
+        State {
+            sampling: self.clone(),
+            modes: vec![Ou::default(); self.steps.len()],
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Measurement {
@@ -154,13 +173,32 @@ pub struct CombinationVariance {
     pub code_m2: f64,
     pub carrier_difference_m2: f64,
 }
-impl Resolved {
-    #[must_use = "the returned state contains the current code and carrier residuals"]
-    pub fn state(&self) -> State {
-        State {
-            model: self.clone(),
-            modes: vec![Ou::default(); self.modes.len()],
+impl CombinationVariance {
+    pub(crate) fn at_elevation(self, sin_el: f64) -> Self {
+        Self {
+            code_m2: (self.code_m2 / sin_el) / sin_el,
+            carrier_difference_m2: (self.carrier_difference_m2 / sin_el) / sin_el,
         }
+    }
+}
+
+impl Resolved {
+    /// Precompute exact fixed-cadence transitions shared by satellite states.
+    ///
+    /// # Errors
+    /// Invalid sampling interval.
+    pub fn sampling(&self, dt: f64) -> Result<Sampling, String> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err("invalid multipath sampling interval".into());
+        }
+        Ok(Sampling {
+            model: self.clone(),
+            steps: self
+                .modes
+                .iter()
+                .map(|mode| OuStep::new(dt, mode.correlation_s))
+                .collect(),
+        })
     }
     /// Exact epoch covariance and adjacent carrier-difference variance of
     /// a linear frequency combination before tracking/Hatch dynamics.
@@ -230,26 +268,27 @@ impl Resolved {
 }
 impl State {
     #[must_use = "the returned multipath sample must be applied to observations"]
-    pub fn advance(&mut self, seed: u64, key: u64, sample: u64, dt: f64) -> Measurement {
+    pub fn advance(&mut self, seed: u64, key: u64, sample: u64) -> Measurement {
         let mut out = Measurement::default();
-        for (i, (state, mode)) in self
+        for (i, ((state, mode), step)) in self
             .modes
             .iter_mut()
-            .zip(self.model.modes.iter())
+            .zip(self.sampling.model.modes.iter())
+            .zip(self.sampling.steps.iter())
             .enumerate()
         {
-            let value = state.advance(
-                1.0,
-                mode.correlation_s,
-                dt,
+            if !mode.active {
+                continue;
+            }
+            let value = state.advance(1.0, *step, || {
                 normal(
                     seed,
                     14,
                     key ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
                     sample,
-                ),
-            );
-            for b in 0..MAX_SIGNALS {
+                )
+            });
+            for b in 0..self.sampling.model.bands {
                 out.code_m[b] = f64::mul_add(mode.code[b], value, out.code_m[b]);
                 out.carrier_m[b] = f64::mul_add(mode.carrier[b], value, out.carrier_m[b]);
             }

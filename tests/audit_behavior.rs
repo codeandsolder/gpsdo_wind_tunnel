@@ -576,3 +576,39 @@ fn receiver_solver_distinguishes_invalid_observation_from_rank_deficiency() -> R
     assert!(solve(&[], false, false, [0.0, f64::NAN]).is_err());
     Ok(())
 }
+
+#[test]
+fn fixed_ou_transitions_preserve_state_and_do_not_draw_disabled_noise() {
+    use gpsdo_wind_tunnel::noise::{IntegratedOu, IntegratedOuStep, Ou, OuStep};
+    let step = OuStep::new(1.0, 2.0);
+    let mut ou = Ou::default();
+    let mut draws = 0;
+    let first = ou.advance(2.0, step, || {
+        draws += 1;
+        0.5
+    });
+    assert!((first - 1.0).abs() < 1e-14);
+    let next = ou.advance(0.0, step, || {
+        draws += 1;
+        100.0
+    });
+    assert!((next - (-0.5_f64).exp()).abs() < 1e-14);
+    assert_eq!(draws, 1);
+
+    let step = IntegratedOuStep::new(1.0, 2.0);
+    let mut ou = IntegratedOu::default();
+    let mut initialized = 0;
+    let mut draw = |index| {
+        if index == 0 {
+            initialized += 1;
+        }
+        1.0
+    };
+    let _ = ou.advance(1.0, step, &mut draw);
+    let _ = ou.advance(1.0, step, &mut draw);
+    assert_eq!(initialized, 1);
+    let mut zero = IntegratedOu::default();
+    let value = zero.advance(0.0, step, |_| panic!("disabled noise must not sample"));
+    assert!(value.endpoint.abs() < f64::MIN_POSITIVE);
+    assert!(value.mean.abs() < f64::MIN_POSITIVE);
+}

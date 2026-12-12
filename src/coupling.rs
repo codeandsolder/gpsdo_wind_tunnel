@@ -1,6 +1,6 @@
 //! Reusable reduced-order perturbation ports. One physical source can feed
 //! multiple transfer functions, preserving the resulting correlation.
-use crate::noise::{Ou, normal};
+use crate::noise::{Ou, OuStep, normal};
 use crate::plant::PlantSample;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -258,12 +258,11 @@ impl<'a> Couplings<'a> {
                 );
             }
             if c.ou_sigma != 0.0 {
-                input += state.noise.advance(
-                    c.ou_sigma,
-                    c.ou_tau_s,
-                    dt,
-                    normal(self.seed, 200, i as u64, sample),
-                );
+                input += state
+                    .noise
+                    .advance(c.ou_sigma, OuStep::new(dt, c.ou_tau_s), || {
+                        normal(self.seed, 200, i as u64, sample)
+                    });
             }
             if c.sample_sigma != 0.0 {
                 input = c
