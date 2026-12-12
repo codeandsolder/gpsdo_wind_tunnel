@@ -357,9 +357,7 @@ impl ChannelContext<'_> {
             let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
                 track.model_state(t, epoch - r.nav_decode_latency_s)
             });
-            let Some((truth, predicted)) = truth.zip(predicted) else {
-                return None;
-            };
+            let (truth, predicted) = truth.zip(predicted)?;
             (
                 predicted.position_m,
                 truth.position_m,
