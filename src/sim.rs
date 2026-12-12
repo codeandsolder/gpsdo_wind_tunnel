@@ -1,6 +1,6 @@
 //! Scheduler and signal-path composition. Timestamp zero is the initial plant
 //! state; samples at t>0 represent the average frequency of the preceding step.
-use crate::config::Scenario;
+use crate::config::{Scenario, ValidatedScenario};
 use crate::control::{Discipline, Loop};
 use crate::coupling::{Couplings, Effects};
 use crate::numeric::count_f64;
@@ -48,6 +48,45 @@ struct SampleContext {
     dt: f64,
 }
 impl Sample {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if [
+            self.time_s,
+            self.phase_s,
+            self.core_phase_s,
+            self.core_fractional_frequency,
+            self.output_delay_s,
+            self.receiver_delay_s,
+            self.supply_v,
+            self.fractional_frequency,
+            self.free_frequency,
+            self.applied_frequency,
+            self.actuator_code_activity,
+            self.actuator_switching_phase_s,
+            self.command,
+            self.ambient_c,
+            self.oven_c,
+            self.crystal_c,
+            self.heater_w,
+        ]
+        .into_iter()
+        .chain(
+            [
+                self.fix_phase_s,
+                self.fix_frequency,
+                self.fix_sigma_s,
+                self.fix_age_s,
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .all(f64::is_finite)
+        {
+            Ok(())
+        } else {
+            Err(format!("nonfinite simulation sample at {} s", self.time_s))
+        }
+    }
+
     fn new(p: crate::plant::PlantSample, context: SampleContext) -> Self {
         let SampleContext {
             t,
@@ -98,20 +137,20 @@ impl Sample {
 /// # Errors
 /// Invalid scenario or receiver configuration.
 pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
-    cfg.validate()?;
-    let mut plant = Plant::new(cfg);
-    let mut discipline = Loop::new(cfg);
+    let validated = ValidatedScenario::new(cfg)?;
+    let mut plant = Plant::new(validated);
+    let mut discipline = Loop::new(validated);
     match &cfg.rx.source {
-        crate::replay::ReferenceSource::Model => simulate(
-            cfg,
+        crate::replay::ReferenceSource::Model => simulate_validated(
+            validated,
             &mut plant,
-            &mut GnssReceiver::new(cfg)?,
+            &mut GnssReceiver::from_validated(validated)?,
             &mut discipline,
         ),
-        crate::replay::ReferenceSource::Replay { trace } => simulate(
-            cfg,
+        crate::replay::ReferenceSource::Replay { trace } => simulate_validated(
+            validated,
             &mut plant,
-            &mut crate::replay::ReplayReceiver::new(cfg, trace),
+            &mut crate::replay::ReplayReceiver::new(validated, trace),
             &mut discipline,
         ),
     }
@@ -127,23 +166,33 @@ pub fn simulate(
     rx: &mut impl TimingReceiver,
     discipline: &mut impl Discipline,
 ) -> Result<Vec<Sample>, String> {
-    cfg.validate()?;
+    simulate_validated(ValidatedScenario::new(cfg)?, plant, rx, discipline)
+}
+
+fn simulate_validated(
+    validated: ValidatedScenario<'_>,
+    plant: &mut impl ClockPlant,
+    rx: &mut impl TimingReceiver,
+    discipline: &mut impl Discipline,
+) -> Result<Vec<Sample>, String> {
+    let cfg = validated.get();
     let steps = (cfg.duration_s / cfg.step_s)
         .round()
         .to_u64()
         .ok_or("simulation step count exceeds index range")?;
     let dt = cfg.step_s;
     let rx_dt = dt * f64::from(cfg.receiver_period_steps);
-    let mut rows = Vec::with_capacity(
-        usize::try_from(steps)
-            .map_err(|_| "simulation step count exceeds address space")?
-            .checked_add(1)
-            .ok_or("simulation step count exceeds address space")?,
-    );
+    let capacity = usize::try_from(steps)
+        .map_err(|_| "simulation step count exceeds address space")?
+        .checked_add(1)
+        .ok_or("simulation step count exceeds address space")?;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(capacity)
+        .map_err(|e| format!("cannot reserve {capacity} simulation samples: {e}"))?;
     let mut command = 0.0;
     let mut couplings = Couplings::new(&cfg.couplings, cfg.seed);
     let mut effects = couplings.advance(plant.state(), command, 0.0, 0.0, 0);
-    rows.push(Sample::new(
+    let initial = Sample::new(
         plant.state(),
         SampleContext {
             t: 0.0,
@@ -155,7 +204,9 @@ pub fn simulate(
             previous_output_delay_s: effects.output_delay_s,
             dt: 0.0,
         },
-    ));
+    );
+    initial.validate()?;
+    rows.push(initial);
     for n in 1..=steps {
         let t = count_f64(n) * dt;
         let previous_delay = effects.output_delay_s;
@@ -182,23 +233,23 @@ pub fn simulate(
         } else {
             None
         };
-        command = discipline.advance(fix, t, dt);
-        if ![
-            p.phase_s,
-            p.phase_s + effects.output_delay_s,
-            effects.receiver_delay_s,
-            p.fractional_frequency,
-            p.free_frequency,
-            p.applied_frequency,
-            p.crystal_c,
-            command,
-        ]
-        .iter()
-        .all(|v| v.is_finite())
+        if let Some(fix) = fix
+            && (!fix.time_s.is_finite()
+                || !(0.0..=t).contains(&fix.time_s)
+                || !fix.phase_s.is_finite()
+                || !fix.phase_sigma_s.is_finite()
+                || fix.phase_sigma_s < 0.0
+                || !fix.position_delta_m.iter().all(|v| v.is_finite())
+                || match (fix.frequency, fix.frequency_sigma) {
+                    (None, None) => false,
+                    (Some(f), Some(sigma)) => !f.is_finite() || !sigma.is_finite() || sigma < 0.0,
+                    _ => true,
+                })
         {
-            return Err(format!("simulation diverged at {t} s"));
+            return Err(format!("invalid receiver fix at {t} s"));
         }
-        rows.push(Sample::new(
+        command = discipline.advance(fix, t, dt);
+        let row = Sample::new(
             p,
             SampleContext {
                 t,
@@ -210,7 +261,9 @@ pub fn simulate(
                 previous_output_delay_s: previous_delay,
                 dt,
             },
-        ));
+        );
+        row.validate()?;
+        rows.push(row);
     }
     Ok(rows)
 }

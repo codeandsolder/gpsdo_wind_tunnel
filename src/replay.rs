@@ -3,12 +3,11 @@
 //! Input residuals are relative to an
 //! explicitly identified external comparison reference, not absolute clock truth.
 //! A rate record describes the interval ending at its phase epoch.
-use crate::config::Scenario;
+use crate::config::{Scenario, ValidatedScenario};
 use crate::numeric::count_f64;
-use crate::rx::{Fix, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
+use crate::rx::{Fix, FixLatency, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -143,18 +142,19 @@ pub struct ReplayReceiver<'a> {
     trace: &'a ReplayTrace,
     front_end: ReceiverFrontEnd,
     previous: Option<(f64, f64)>,
-    queue: VecDeque<Option<Fix>>,
+    latency: FixLatency,
 }
 
 impl<'a> ReplayReceiver<'a> {
     #[must_use = "the returned receiver contains the replay state"]
-    pub fn new(cfg: &'a Scenario, trace: &'a ReplayTrace) -> Self {
+    pub(crate) fn new(validated: ValidatedScenario<'a>, trace: &'a ReplayTrace) -> Self {
+        let cfg = validated.get();
         Self {
             cfg,
             trace,
             front_end: ReceiverFrontEnd::new(&cfg.rx),
             previous: None,
-            queue: VecDeque::new(),
+            latency: FixLatency::new(cfg.rx.latency_epochs),
         }
     }
     fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
@@ -204,11 +204,6 @@ impl<'a> ReplayReceiver<'a> {
 impl TimingReceiver for ReplayReceiver<'_> {
     fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
         let fix = self.measure(epoch);
-        self.queue.push_back(fix);
-        if self.queue.len() > self.cfg.rx.latency_epochs as usize {
-            self.queue.pop_front().flatten()
-        } else {
-            None
-        }
+        self.latency.push(fix)
     }
 }

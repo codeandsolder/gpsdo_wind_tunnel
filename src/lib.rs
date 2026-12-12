@@ -20,6 +20,7 @@ pub mod multipath;
 pub mod noise;
 pub mod noise_fit;
 mod numeric;
+mod numeric_csv;
 pub mod orbit;
 pub mod plant;
 mod regression;

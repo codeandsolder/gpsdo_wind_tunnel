@@ -154,40 +154,13 @@ impl Options {
 /// Invalid header, grid, timestamps or nonfinite measurements.
 pub fn read_phase(reader: impl BufRead, opt: &Options) -> Result<Vec<Option<f64>>, String> {
     opt.validate()?;
-    let mut lines = reader.lines();
-    let header = lines
-        .next()
-        .ok_or("empty phase CSV")?
-        .map_err(|e| e.to_string())?;
-    let fields: Vec<_> = header.split(',').map(str::trim).collect();
-    let unique = |name: &str| -> Result<usize, String> {
-        let indices: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| (*f == name).then_some(i))
-            .collect();
-        if let [i] = indices.as_slice() {
-            Ok(*i)
-        } else {
-            Err(format!("expected one CSV column {name}"))
-        }
-    };
-    let ti = unique("time_s")?;
-    let xi = unique(&opt.phase_column)?;
+    use crate::numeric_csv::{NumericCsv, number, optional_number};
+    let mut csv = NumericCsv::new(reader)?;
+    let columns = [csv.column("time_s")?, csv.column(&opt.phase_column)?];
     let mut origin = None;
     let mut samples = Vec::new();
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let row: Vec<_> = line.split(',').map(str::trim).collect();
-        if row.len() != fields.len() {
-            return Err("phase CSV row length differs from header".into());
-        }
-        let time = row[ti]
-            .parse::<f64>()
-            .map_err(|_| "invalid phase timestamp")?;
-        if !time.is_finite() {
-            return Err("nonfinite phase timestamp".into());
-        }
+    while let Some([time, phase]) = csv.next(columns)? {
+        let time = number(time, "time_s")?;
         let first = *origin.get_or_insert(time);
         let index = grid_index(time - first, opt.sample_period_s)
             .ok_or("phase timestamp off grid or record exceeds limit")?;
@@ -195,16 +168,7 @@ pub fn read_phase(reader: impl BufRead, opt: &Options) -> Result<Vec<Option<f64>
             return Err("unordered or duplicate phase timestamps".into());
         }
         samples.resize(index, None);
-        let phase = if row[xi].is_empty() {
-            None
-        } else {
-            let v = row[xi].parse::<f64>().map_err(|_| "invalid phase value")?;
-            if !v.is_finite() {
-                return Err("nonfinite phase value".into());
-            }
-            Some(v)
-        };
-        samples.push(phase);
+        samples.push(optional_number(phase, &opt.phase_column)?);
     }
     Ok(samples)
 }

@@ -1,6 +1,6 @@
 //! Reduced-order thermal and oscillator dynamics. Internal integration does not
 //! depend on the receiver cadence.
-use crate::config::Scenario;
+use crate::config::{Scenario, ValidatedScenario};
 use crate::noise::{IntegratedOu, Ou, normal, quantize, random_walk_interval};
 use std::f64::consts::TAU;
 
@@ -43,7 +43,8 @@ pub struct Plant<'a> {
 }
 impl<'a> Plant<'a> {
     #[must_use = "the returned plant owns the oscillator and thermal state"]
-    pub fn new(cfg: &'a Scenario) -> Self {
+    pub fn new(validated: ValidatedScenario<'a>) -> Self {
+        let cfg = validated.get();
         let o = &cfg.oscillator;
         let t = &cfg.thermal;
         let initial_heater = ((t.initial_oven_c - t.ambient_c) / t.heater_k_per_w)

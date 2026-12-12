@@ -439,6 +439,27 @@ fn finite(v: &serde_json::Value) -> bool {
     }
 }
 
+/// Borrowed scenario whose numerical and workload invariants have been checked.
+#[derive(Clone, Copy)]
+pub struct ValidatedScenario<'a>(&'a Scenario);
+
+impl<'a> ValidatedScenario<'a> {
+    /// Validate a scenario before constructing simulation components.
+    ///
+    /// # Errors
+    /// The scenario violates a numerical or workload invariant.
+    pub fn new(scenario: &'a Scenario) -> Result<Self, String> {
+        scenario.validate()?;
+        Ok(Self(scenario))
+    }
+
+    /// Access the immutable validated configuration.
+    #[must_use = "the returned reference is the validated configuration"]
+    pub const fn get(self) -> &'a Scenario {
+        self.0
+    }
+}
+
 impl Scenario {
     /// Validate numerical invariants and bound allocations before simulation.
     ///

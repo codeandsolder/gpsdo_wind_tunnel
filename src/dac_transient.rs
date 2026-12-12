@@ -79,44 +79,31 @@ pub struct Report {
 /// # Errors
 /// Malformed header or measurements, nonfinite or unordered data, or excessive input.
 pub fn read_measurements(reader: impl BufRead) -> Result<Vec<Measurement>, String> {
-    let mut lines = reader.lines();
-    let header = lines
-        .next()
-        .ok_or("empty transient CSV")?
-        .map_err(|e| e.to_string())?;
-    let fields: Vec<_> = header.split(',').map(str::trim).collect();
-    let lookup = |name: &str| -> Result<usize, String> {
-        let indices: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| (*f == name).then_some(i))
-            .collect();
-        if let [i] = indices.as_slice() {
-            Ok(*i)
-        } else {
-            Err(format!("expected one CSV column {name}"))
-        }
-    };
-    let ti = lookup("time_s")?;
-    let ci = lookup("code")?;
-    let pi = lookup("phase_s")?;
+    use crate::numeric_csv::{NumericCsv, number};
+    let mut csv = NumericCsv::new(reader)?;
+    let columns = [
+        csv.column("time_s")?,
+        csv.column("code")?,
+        csv.column("phase_s")?,
+    ];
     let mut out = Vec::new();
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
-        let row: Vec<_> = line.split(',').map(str::trim).collect();
-        if row.len() != fields.len() {
-            return Err("transient CSV row length differs from header".into());
-        }
+    while let Some([time, code, phase]) = csv.next(columns)? {
         out.push(Measurement {
-            time_s: row[ti].parse().map_err(|_| "invalid transient timestamp")?,
-            code: row[ci].parse().map_err(|_| "invalid transient DAC code")?,
-            phase_s: row[pi]
-                .parse()
-                .map_err(|_| "invalid transient phase value")?,
+            time_s: number(time, "time_s")?,
+            code: code.parse().map_err(|_| "invalid transient DAC code")?,
+            phase_s: number(phase, "phase_s")?,
         });
         if out.len() > 1_000_001 {
             return Err("transient record exceeds sample limit".into());
         }
+    }
+    if out
+        .windows(2)
+        .any(|p| p[0].time_s >= p[1].time_s || !(p[1].time_s - p[0].time_s).is_finite())
+    {
+        return Err(
+            "transient timestamps must be strictly increasing with finite intervals".into(),
+        );
     }
     Ok(out)
 }
