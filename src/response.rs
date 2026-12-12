@@ -444,3 +444,30 @@ pub fn analyze(cfg: &Scenario, points: usize) -> Result<Response, String> {
         points: out,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Frequency, LinearModel, Scenario};
+    use crate::config::{ControlMode, ObservationMode};
+
+    #[test]
+    fn slow_poles_retain_dc_gain_below_machine_epsilon() -> Result<(), String> {
+        let mut cfg = Scenario::default();
+        cfg.controller.mode = ControlMode::FreeRunning;
+        cfg.thermal.kp_w_per_k = 0.0;
+        cfg.thermal.ki_w_per_k_s = 0.0;
+        cfg.thermal.oven_tau_s = 1e20;
+        cfg.thermal.crystal_tau_s = 1e20;
+        cfg.rx.measurement_mode = ObservationMode::Code;
+        cfg.rx.signals[0].dll_bandwidth_hz = 2.5e-21;
+        let model = LinearModel::new(&cfg)?;
+        // At angular frequency 1/tau, a single pole has 1/sqrt(2)
+        // gain and two equal cascaded poles have 1/2 gain.
+        let cycles = 1e-20 / std::f64::consts::TAU;
+        let thermal = model.thermal_at(Frequency::new(cycles));
+        assert!((thermal.ambient - 0.5).abs() < 1e-14);
+        let clock = model.clock(cycles).ok_or("missing clock response")?;
+        assert!((clock.tracking - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-14);
+        Ok(())
+    }
+}

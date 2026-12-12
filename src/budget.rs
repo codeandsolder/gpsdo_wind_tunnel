@@ -199,11 +199,11 @@ impl<'a> BudgetModel<'a> {
                 ambient.add(self.ambient.amplitude(dt, f, path.norm()));
             }
             if sensor_enabled {
-                sensor += white_amplitude(
+                sensor.add(white_amplitude(
                     t.sensor_noise_k,
                     dt,
                     (common * thermal.sensor_complex).norm(),
-                );
+                ));
             }
         }
         [ambient.norm(), sensor.norm()]
@@ -277,11 +277,17 @@ fn square_norm(values: impl IntoIterator<Item = f64>) -> f64 {
 /// using the receiver-frequency remainder, not a nearly integral alias.
 fn trailing_average(cycles: f64, k: u32, m: u32) -> (f64, Complex) {
     let count = f64::from(m);
-    let unfolded = (cycles + f64::from(k)) / count;
-    let (base, index) = if unfolded > 0.5 {
-        (unfolded - 1.0, i64::from(k) - i64::from(m))
+    let unfolded = cycles + f64::from(k);
+    let wrapped = unfolded > 0.5 * count;
+    let index = if wrapped {
+        i64::from(k) - i64::from(m)
     } else {
-        (unfolded, i64::from(k))
+        i64::from(k)
+    };
+    let base = if wrapped {
+        (cycles - f64::from(m - k)) / count
+    } else {
+        unfolded / count
     };
     let half = PI * base;
     let numerator = (PI * cycles).sin();
@@ -416,6 +422,9 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
 fn spectrum_points(model: &BudgetModel<'_>, nyquist: f64) -> Result<Vec<BudgetPoint>, String> {
     let mut points = Vec::with_capacity(512);
     let low = (1.0 / model.cfg.duration_s / 100.0).min(nyquist * 1e-5);
+    if !low.is_finite() || low <= 0.0 {
+        return Err("unrepresentable output noise frequency grid".into());
+    }
     for k in 0..512 {
         let f = (low.ln() + (nyquist.ln() - low.ln()) * f64::from(k) / 511.0)
             .exp()
@@ -438,4 +447,33 @@ fn spectrum_points(model: &BudgetModel<'_>, nyquist: f64) -> Result<Vec<BudgetPo
         });
     }
     Ok(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Complex, TAU, trailing_average};
+
+    #[test]
+    fn alias_boxcar_matches_direct_finite_sum_at_each_alias() {
+        for m in [1, 2, 3, 5, 16, 31] {
+            for cycles in [1e-20, 1e-8, 0.123, 0.49, 0.5] {
+                let mut total_power = 0.0;
+                for k in 0..m {
+                    let (base, response) = trailing_average(cycles, k, m);
+                    let reference = (0..m)
+                        .map(|n| Complex::cis(-TAU * base * f64::from(n)))
+                        .sum::<Complex>()
+                        / f64::from(m);
+                    assert!((response - reference).norm() < 1e-13);
+                    total_power += response.norm_sqr();
+                    if k == 0 && cycles < 1e-10 {
+                        assert!(base > 0.0);
+                    }
+                }
+                // Independent aliases of white input have exactly conserved
+                // total boxcar PSD weight under this normalization.
+                assert!((total_power - 1.0).abs() < 1e-13);
+            }
+        }
+    }
 }
