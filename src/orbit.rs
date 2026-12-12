@@ -131,13 +131,13 @@ impl Constellation {
             eccentricity,
             mean_motion: (MU / semi_major).sqrt() / semi_major,
             transverse_radius: semi_major * eccentricity.mul_add(-eccentricity, 1.0).sqrt(),
-            inclination: [si, ci],
+            inclination: (si, ci).into(),
             slots,
         }
     }
 
     /// Propagated satellite position, absent for an invalid index or time.
-    #[must_use]
+    #[must_use = "the propagated position may be unavailable for an invalid index or time"]
     pub fn position(&self, id: u32, time_s: f64) -> Option<Vec3> {
         let slot = self.slots.get(id as usize)?;
         if !time_s.is_finite() {
@@ -165,7 +165,7 @@ impl Constellation {
     }
 
     /// Iterate transmit time, then rotate the transmit ECEF coordinate into receive ECEF.
-    #[must_use]
+    #[must_use = "the reception-frame position may be unavailable for invalid inputs"]
     pub fn received_position(&self, id: u32, t: f64, receiver: Vec3) -> Option<Vec3> {
         if !receiver.into_iter().all(f64::is_finite) {
             return None;
