@@ -44,11 +44,14 @@ fn identify_settling_and_signed_rectified_switching_from_heldout_phase_steps() -
             f64::mul_add(
                 baseline,
                 dt,
-                target * dt
-                    + (x - target) * tau * (1.0 - e)
-                    + tail * (1.0 - decay)
-                    + signed * change
-                    + absolute * change.abs(),
+                f64::mul_add(
+                    absolute,
+                    change.abs(),
+                    target * dt
+                        + (x - target) * tau * (1.0 - e)
+                        + tail * (1.0 - decay)
+                        + signed * change,
+                ),
             ),
         );
         x = (x - target).mul_add(e, target);

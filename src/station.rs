@@ -507,6 +507,16 @@ struct Arc {
     carrier_m: f64,
     windup: f64,
 }
+
+#[derive(Clone, Copy)]
+struct CarrierContext {
+    old: Option<Arc>,
+    time_s: f64,
+    geometry_state: Geometry,
+    base: f64,
+    ant: [f64; 2],
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 struct VariantStats {
     train: Stats,
@@ -715,6 +725,39 @@ impl<W: Write> Processor<'_, W> {
         let raw = combination(self.weights, [band_a - base, band_b - base]);
         let bias = raw - combination(self.weights, bias_pair.into());
         let corrected = bias - combination(self.weights, ant);
+        let rate = self.carrier_rate(
+            observation,
+            CarrierContext {
+                old,
+                time_s,
+                geometry_state,
+                base,
+                ant,
+            },
+        );
+        self.selected += 1;
+        Some(Obs {
+            raw_m: raw,
+            bias_m: bias,
+            corrected_m: corrected,
+            elevation_deg: elevation,
+            cn0_dbhz: cn0,
+            wet_map,
+            rate_mps: rate,
+        })
+    }
+    fn carrier_rate(
+        &mut self,
+        observation: SatelliteObservation,
+        context: CarrierContext,
+    ) -> Option<f64> {
+        let CarrierContext {
+            old,
+            time_s,
+            geometry_state,
+            base,
+            ant,
+        } = context;
         let mut rate = None;
         if let [Some(band_a), Some(band_b)] = observation.phase_cycles
             && observation.lli.iter().all(|v| v & 2 == 0)
@@ -746,17 +789,37 @@ impl<W: Write> Processor<'_, W> {
                 );
             }
         }
-        self.selected += 1;
-        Some(Obs {
-            raw_m: raw,
-            bias_m: bias,
-            corrected_m: corrected,
-            elevation_deg: elevation,
-            cn0_dbhz: cn0,
-            wet_map,
-            rate_mps: rate,
-        })
+        rate
     }
+    fn estimate_rate(&mut self, obs: &[Obs]) -> (Option<f64>, usize) {
+        let mut rates: Vec<_> = obs.iter().filter_map(|o| o.rate_mps).collect();
+        rates.sort_by(f64::total_cmp);
+        let mut rate = None;
+        let mut rate_n = 0;
+        if rates.len() >= self.opt.min_satellites {
+            let median = rates[rates.len() / 2];
+            let mut sum = 0.0;
+            let mut weight = 0.0;
+            for o in obs {
+                if let Some(v) = o.rate_mps {
+                    if (v - median).abs() * self.opt.period_s > self.opt.carrier_outlier_m {
+                        self.outliers += 1;
+                        continue;
+                    }
+                    let w = o.sin_el().powi(2);
+                    sum = f64::mul_add(w, v, sum);
+                    weight += w;
+                    rate_n += 1;
+                }
+            }
+            if rate_n >= self.opt.min_satellites && weight > 0.0 {
+                rate = Some(sum / weight / C);
+                self.rates += 1;
+            }
+        }
+        (rate, rate_n)
+    }
+
     fn finalize_training(&mut self) {
         if self.training_finalized {
             return;
@@ -842,31 +905,7 @@ impl<W: Write> Processor<'_, W> {
                 }
             }
         }
-        let mut rates: Vec<_> = obs.iter().filter_map(|o| o.rate_mps).collect();
-        rates.sort_by(f64::total_cmp);
-        let mut rate = None;
-        let mut rate_n = 0;
-        if rates.len() >= self.opt.min_satellites {
-            let median = rates[rates.len() / 2];
-            let mut sum = 0.0;
-            let mut weight = 0.0;
-            for o in &obs {
-                if let Some(v) = o.rate_mps {
-                    if (v - median).abs() * self.opt.period_s > self.opt.carrier_outlier_m {
-                        self.outliers += 1;
-                        continue;
-                    }
-                    let w = o.sin_el().powi(2);
-                    sum = f64::mul_add(w, v, sum);
-                    weight += w;
-                    rate_n += 1;
-                }
-            }
-            if rate_n >= self.opt.min_satellites && weight > 0.0 {
-                rate = Some(sum / weight / C);
-                self.rates += 1;
-            }
-        }
+        let (rate, rate_n) = self.estimate_rate(&obs);
         // Integral across complete intervals between exact published station
         // clock epochs. Never interpolate reference values through gaps.
         if let Some((reference_t, expected)) = self.reference_integral {

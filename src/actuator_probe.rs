@@ -157,6 +157,21 @@ fn sample_probe(cfg: &Scenario, opt: Options) -> Result<ProbeTrace, String> {
     })
 }
 
+fn strongest_peaks(points: &[SpectralPoint]) -> Vec<SpectralPoint> {
+    let mut peaks: Vec<_> = points
+        .windows(3)
+        .filter(|&p| {
+            p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
+                && p[1].phase_psd_rad2_per_hz >= p[2].phase_psd_rad2_per_hz
+                && p[1].phase_psd_rad2_per_hz > 0.0
+        })
+        .map(|p| p[1].clone())
+        .collect();
+    peaks.sort_by(|a, b| b.phase_psd_rad2_per_hz.total_cmp(&a.phase_psd_rad2_per_hz));
+    peaks.truncate(10);
+    peaks
+}
+
 /// Characterize a constant requested tuning command.
 ///
 /// Choose the observation cadence independently. The analog state is integrated at exact DAC
@@ -231,17 +246,7 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
             },
         })
         .collect();
-    let mut peaks: Vec<_> = points
-        .windows(3)
-        .filter(|&p| {
-            p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
-                && p[1].phase_psd_rad2_per_hz >= p[2].phase_psd_rad2_per_hz
-                && p[1].phase_psd_rad2_per_hz > 0.0
-        })
-        .map(|p| p[1].clone())
-        .collect();
-    peaks.sort_by(|a, b| b.phase_psd_rad2_per_hz.total_cmp(&a.phase_psd_rad2_per_hz));
-    peaks.truncate(10);
+    let peaks = strongest_peaks(&points);
     let radians = rms * conversion;
     let report=Report{
         options:opt,modulation:o.actuator_modulation,carrier_hz:o.nominal_hz,

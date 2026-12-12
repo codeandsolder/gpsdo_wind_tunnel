@@ -405,6 +405,19 @@ struct Product {
     frame: String,
     series: BTreeMap<String, ProductTrack>,
 }
+fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
+    let x = line
+        .get(start..end)
+        .ok_or("truncated SP3 numeric field")?
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "invalid SP3 numeric field")?;
+    if !x.is_finite() {
+        return Err("nonfinite SP3 field".into());
+    }
+    Ok(x)
+}
+
 fn parse_sp3(content: &str) -> Result<Product, String> {
     let mut lines = content.lines();
     let first = lines.next().ok_or("empty SP3 file")?;
@@ -450,24 +463,12 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 .get(1..4)
                 .ok_or("truncated satellite record")?
                 .to_owned();
-            let field = |start: usize, end: usize| -> Result<f64, String> {
-                let x = line
-                    .get(start..end)
-                    .ok_or("truncated SP3 numeric field")?
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| "invalid SP3 numeric field")?;
-                if !x.is_finite() {
-                    return Err("nonfinite SP3 field".into());
-                }
-                Ok(x)
-            };
             let pos = [
-                field(4, 18)? * 1000.0,
-                field(18, 32)? * 1000.0,
-                field(32, 46)? * 1000.0,
+                sp3_field(line, 4, 18)? * 1000.0,
+                sp3_field(line, 18, 32)? * 1000.0,
+                sp3_field(line, 32, 46)? * 1000.0,
             ];
-            let clock = field(46, 60)?;
+            let clock = sp3_field(line, 46, 60)?;
             let flags = line.as_bytes();
             let time_s = epoch.ok_or("SP3 record before epoch")?;
             let track = series.entry(name.clone()).or_insert_with(|| ProductTrack {

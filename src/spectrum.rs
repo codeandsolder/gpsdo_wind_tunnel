@@ -50,15 +50,81 @@ pub struct Spectrum {
     pub cross: Vec<CrossSpectrum>,
 }
 
-/// Periodic Hann window, per-segment mean removal, one-sided normalization.
-///
-/// Every accepted segment must contain finite values for every signal.
-/// Cross terms use exactly the same window and segment selection as autos.
-///
-/// # Errors
-/// Invalid grid, mismatched signal lengths, duplicate names or no complete
-/// segments. Zero power yields a missing coherence/transfer, not a fake zero.
-pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, String> {
+struct WelchAccumulation {
+    auto: Vec<Vec<f64>>,
+    cross: Vec<Vec<Complex<f64>>>,
+    pairs: Vec<(usize, usize)>,
+    accepted: usize,
+}
+
+fn accumulate(
+    signals: &[Signal<'_>],
+    cfg: WelchConfig,
+    window: &[f64],
+) -> Result<WelchAccumulation, String> {
+    let n = cfg.segment_samples;
+    let hop = cfg.hop_samples;
+    let count = signals.len();
+    let bins = n / 2 + 1;
+    let len = signals.first().ok_or("no spectral signals")?.values.len();
+    let mut planner = FftPlanner::new();
+    let fft = planner.plan_fft_forward(n);
+    let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+    let mut transforms = vec![vec![Complex::default(); n]; count];
+    let mut auto = vec![vec![0.0; bins]; count];
+    let pairs: Vec<_> = (0..count)
+        .flat_map(|i| (i + 1..count).map(move |j| (i, j)))
+        .collect();
+    let mut cross = vec![vec![Complex::default(); bins]; pairs.len()];
+    let mut accepted = 0;
+    for start in (0..=len - n).step_by(hop) {
+        let range = start..start + n;
+        if signals.iter().any(|s| {
+            s.values[range.clone()]
+                .iter()
+                .any(|v| !v.is_some_and(f64::is_finite))
+        }) {
+            continue;
+        }
+        accepted += 1;
+        for (i, s) in signals.iter().enumerate() {
+            let data = &s.values[range.clone()];
+            // Mean removal before windowing; avoids leaking DC offsets into
+            // nearby bins. Missing data was rejected above.
+            let mean = data.iter().flatten().sum::<f64>() / count_f64(n);
+            for ((out, sample), w) in transforms[i].iter_mut().zip(data).zip(window) {
+                *out = Complex::new((sample.unwrap_or_default() - mean) * w, 0.0);
+            }
+            fft.process_with_scratch(&mut transforms[i], &mut scratch);
+            for (p, value) in auto[i].iter_mut().zip(&transforms[i][..bins]) {
+                *p += value.norm_sqr();
+            }
+        }
+        for (&(i, j), spectrum) in pairs.iter().zip(&mut cross) {
+            for ((out, x), y) in spectrum
+                .iter_mut()
+                .zip(&transforms[i][..bins])
+                .zip(&transforms[j][..bins])
+            {
+                *out += x.conj() * y;
+            }
+        }
+    }
+    if accepted == 0 {
+        return Err("no complete jointly valid Welch segment".into());
+    }
+    Ok(WelchAccumulation {
+        auto,
+        cross,
+        pairs,
+        accepted,
+    })
+}
+
+fn validate_welch(
+    signals: &[Signal<'_>],
+    cfg: WelchConfig,
+) -> Result<(usize, usize, usize, usize), String> {
     let n = cfg.segment_samples;
     let hop = cfg.hop_samples;
     let count = signals.len();
@@ -92,6 +158,19 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
                 .into(),
         );
     }
+    Ok((n, hop, candidates, bins))
+}
+
+/// Periodic Hann window, per-segment mean removal, one-sided normalization.
+///
+/// Every accepted segment must contain finite values for every signal.
+/// Cross terms use exactly the same window and segment selection as autos.
+///
+/// # Errors
+/// Invalid grid, mismatched signal lengths, duplicate names or no complete
+/// segments. Zero power yields a missing coherence/transfer, not a fake zero.
+pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, String> {
+    let (n, hop, candidates, bins) = validate_welch(signals, cfg)?;
     let window: Vec<_> = (0..n)
         .map(|i| {
             0.5f64.mul_add(
@@ -102,52 +181,12 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         .collect();
     let energy: f64 = window.iter().map(|w| w * w).sum();
     let weight_sum: f64 = window.iter().sum();
-    let mut planner = FftPlanner::new();
-    let fft = planner.plan_fft_forward(n);
-    let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
-    let mut transforms = vec![vec![Complex::default(); n]; count];
-    let mut auto = vec![vec![0.0; bins]; count];
-    let pairs: Vec<_> = (0..count)
-        .flat_map(|i| (i + 1..count).map(move |j| (i, j)))
-        .collect();
-    let mut cross = vec![vec![Complex::default(); bins]; pairs.len()];
-    let mut accepted = 0;
-    for start in (0..=len - n).step_by(hop) {
-        let range = start..start + n;
-        if signals.iter().any(|s| {
-            s.values[range.clone()]
-                .iter()
-                .any(|v| !v.is_some_and(f64::is_finite))
-        }) {
-            continue;
-        }
-        accepted += 1;
-        for (i, s) in signals.iter().enumerate() {
-            let data = &s.values[range.clone()];
-            // Mean removal before windowing; avoids leaking DC offsets into
-            // nearby bins. Missing data was rejected above.
-            let mean = data.iter().flatten().sum::<f64>() / count_f64(n);
-            for ((out, sample), w) in transforms[i].iter_mut().zip(data).zip(&window) {
-                *out = Complex::new((sample.unwrap_or_default() - mean) * w, 0.0);
-            }
-            fft.process_with_scratch(&mut transforms[i], &mut scratch);
-            for (p, value) in auto[i].iter_mut().zip(&transforms[i][..bins]) {
-                *p += value.norm_sqr();
-            }
-        }
-        for (&(i, j), spectrum) in pairs.iter().zip(&mut cross) {
-            for ((out, x), y) in spectrum
-                .iter_mut()
-                .zip(&transforms[i][..bins])
-                .zip(&transforms[j][..bins])
-            {
-                *out += x.conj() * y;
-            }
-        }
-    }
-    if accepted == 0 {
-        return Err("no complete jointly valid Welch segment".into());
-    }
+    let WelchAccumulation {
+        mut auto,
+        cross,
+        pairs,
+        accepted,
+    } = accumulate(signals, cfg, &window)?;
     let density_scale = cfg.step_s / (energy * count_f64(accepted));
     let scale = |k: usize| {
         if k == 0 || k == n / 2 {

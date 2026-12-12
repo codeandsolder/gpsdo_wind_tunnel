@@ -219,14 +219,11 @@ fn monotonic(points: &[Point], weights: &[usize], slope: f64) -> Vec<Point> {
     calibrated
 }
 
-/// Fit training-only static transfer and compare chronological held-out
-/// readings. Physical transfer can be nonmonotonic; inverse calibration
-/// must be strictly monotonic and is a constrained approximation.
-///
-/// # Errors
-/// Invalid data, insufficient measured knots or repeat counts, unsupported
-/// rail coverage, or invalid calibration.
-pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+fn validate_training(
+    o: &Oscillator,
+    opt: &Options,
+    measurements: &[Measurement],
+) -> Result<f64, String> {
     Actuator::validate(o, 1.0)?;
     let limit = (o.actuator_range / o.actuator_step).floor();
     if o.actuator_step <= 0.0
@@ -247,6 +244,26 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     {
         return Err("invalid static DAC calibration options or measurements".into());
     }
+    Ok(limit)
+}
+
+struct TrainingCurve {
+    cut: usize,
+    zero: f64,
+    points: Vec<Point>,
+    by_code: BTreeMap<i64, CodeStats>,
+    max_gap: u64,
+    physical: Curve,
+    calibrated: Vec<Point>,
+    calibration: Curve,
+    slope: f64,
+}
+fn training_curve(
+    o: &Oscillator,
+    opt: &Options,
+    measurements: &[Measurement],
+) -> Result<TrainingCurve, String> {
+    let limit = validate_training(o, opt, measurements)?;
     let cut = measurements.partition_point(|m| m.time_s < opt.training_end_s);
     if cut == 0 || cut >= measurements.len() {
         return Err("both training and held-out DAC measurements required".into());
@@ -318,6 +335,39 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     if !slope.is_finite() || slope <= 0.0 {
         return Err("DAC endpoint slope must be positive".into());
     }
+    Ok(TrainingCurve {
+        cut,
+        zero,
+        points,
+        by_code,
+        max_gap,
+        physical,
+        calibrated,
+        calibration,
+        slope,
+    })
+}
+
+/// Fit training-only static transfer and compare chronological held-out
+/// readings. Physical transfer can be nonmonotonic; inverse calibration
+/// must be strictly monotonic and is a constrained approximation.
+///
+/// # Errors
+/// Invalid data, insufficient measured knots or repeat counts, unsupported
+/// rail coverage, or invalid calibration.
+pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+    let TrainingCurve {
+        cut,
+        zero,
+        points,
+        by_code,
+        max_gap,
+        physical,
+        calibrated,
+        calibration,
+        slope,
+    } = training_curve(o, &opt, measurements)?;
+    let first = points.first().ok_or("missing first DAC point")?;
     let mut codes = Vec::new();
     let mut projection = 0.0;
     let mut max_inl = 0.0_f64;

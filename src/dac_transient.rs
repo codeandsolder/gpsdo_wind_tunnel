@@ -215,15 +215,11 @@ fn compare(
     }
 }
 
-/// Identify the analog time constant and switching response.
-///
-/// Fit linear coefficients from the training portion of a continuous, fully logged DAC sequence.
-/// The first code is assumed settled, with no pending switching tail.
-///
-/// # Errors
-/// Invalid inputs, unexcited/rank-deficient design, excessive workload, or
-/// nonfinite fitted coefficients.
-pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+fn prepare_features(
+    o: &Oscillator,
+    opt: &Options,
+    measurements: &[Measurement],
+) -> Result<(Vec<Feature>, usize), String> {
     Actuator::validate(o, 1.0)?;
     let limit = (o.actuator_range / o.actuator_step).floor();
     if o.actuator_step <= 0.0
@@ -295,6 +291,14 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     {
         return Err("training contains no DAC transition".into());
     }
+    Ok((features, cut))
+}
+
+fn build_intervals(
+    o: &Oscillator,
+    measurements: &[Measurement],
+    cut: usize,
+) -> Result<(Vec<Interval>, f64, f64), String> {
     let time0 = measurements[0].time_s;
     let center = (measurements[cut].time_s - time0).mul_add(0.5, time0);
     let target =
@@ -330,9 +334,23 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     }) {
         return Err("nonfinite transient interval".into());
     }
+    Ok((intervals, center, target(measurements[0].code)))
+}
+
+/// Identify the analog time constant and switching response.
+///
+/// Fit linear coefficients from the training portion of a continuous, fully logged DAC sequence.
+/// The first code is assumed settled, with no pending switching tail.
+///
+/// # Errors
+/// Invalid inputs, unexcited/rank-deficient design, excessive workload, or
+/// nonfinite fitted coefficients.
+pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result<Report, String> {
+    let (features, cut) = prepare_features(o, &opt, measurements)?;
+    let count = measurements.len() - 1;
+    let (intervals, center, initial) = build_intervals(o, measurements, cut)?;
     let columns = feature_columns(&intervals, &features, &opt.switching_poles);
     let qr = Qr::new(&columns, cut)?;
-    let initial = target(measurements[0].code);
     let mut best = None::<(f64, f64, Vec<f64>, Vec<f64>)>;
     let mut candidates = Vec::new();
     for &tau in &opt.actuator_tau_candidates_s {

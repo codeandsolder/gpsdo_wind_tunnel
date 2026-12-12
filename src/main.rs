@@ -71,41 +71,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [cmd] if cmd == "default" => default()?,
         [cmd] if cmd == "default-study" => default_study()?,
         [cmd, archive, out, mode, rest @ ..] if cmd == "export-wroc-reference" => {
-            export_wroc_reference(archive, out, mode, rest)?
+            export_wroc_reference(archive, out, mode, rest)?;
         }
         [cmd, trace, out] if cmd == "import-replay" => import_replay(trace, out)?,
         [cmd, base, options, phase, out] if cmd == "fit-oscillator" => {
-            fit_oscillator(base, options, phase, out)?
+            fit_oscillator(base, options, phase, out)?;
         }
         [cmd, base, options, temperatures, out] if cmd == "fit-thermal" => {
-            fit_thermal(base, options, temperatures, out)?
+            fit_thermal(base, options, temperatures, out)?;
         }
         [cmd, base, options, phase, out] if cmd == "fit-dac-transient" => {
-            fit_dac_transient(base, options, phase, out)?
+            fit_dac_transient(base, options, phase, out)?;
         }
         [cmd, base, options, measurements, out] if cmd == "calibrate-dac" => {
-            calibrate_dac(base, options, measurements, out)?
+            calibrate_dac(base, options, measurements, out)?;
         }
         [cmd, path, poles, out] if cmd == "fit-variogram" => fit_variogram(path, poles, out)?,
         [cmd, scenario, options, out] if cmd == "actuator-probe" => {
-            actuator_probe(scenario, options, out)?
+            actuator_probe(scenario, options, out)?;
         }
         [cmd, report, epochs, variant, period, offset, out] if cmd == "station-replay" => {
-            station_replay(report, epochs, variant, period, offset, out)?
+            station_replay(report, epochs, variant, period, offset, out)?;
         }
         [cmd, sp3, clock, options, out, files @ ..] if cmd == "station-signal-profile" => {
-            station_signal_profile(sp3, clock, options, out, files)?
+            station_signal_profile(sp3, clock, options, out, files)?;
         }
         [cmd, base, min, out, reports @ ..] if cmd == "apply-station-profile" => {
-            apply_station_profile(base, min, out, reports)?
+            apply_station_profile(base, min, out, reports)?;
         }
         [cmd, sp3, clock, bias, antenna, options, out, files @ ..]
             if cmd == "station-observations" =>
         {
-            station_observations([sp3, clock, bias, antenna], options, out, files)?
+            station_observations([sp3, clock, bias, antenna], options, out, files)?;
         }
         [cmd, first, second, period, lags, out, files @ ..] if cmd == "calibrate-rinex" => {
-            calibrate_rinex(first, second, period, lags, out, files)?
+            calibrate_rinex(first, second, period, lags, out, files)?;
         }
         [cmd, truth, out, args @ ..] if cmd == "import-products" => import_files(truth, out, args)?,
         [cmd, truth, out] if cmd == "import-sp3" => {

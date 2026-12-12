@@ -238,16 +238,16 @@ pub fn export(
             }
             *samples
                 .get_mut(i)
-                .ok_or("replay grid index outside trace")? =
-                if let Some(rate_error) = row.rate_error.filter(|_| i > 0 && rate_sigma > 0.0) {
+                .ok_or("replay grid index outside trace")? = row
+                .rate_error
+                .filter(|_| i > 0 && rate_sigma > 0.0)
+                .map_or(ReplaySample::Phase { error_s: error }, |rate_error| {
                     rate_count += 1;
                     ReplaySample::PhaseAndRate {
                         error_s: error,
                         rate_error,
                     }
-                } else {
-                    ReplaySample::Phase { error_s: error }
-                };
+                });
             phase_count += 1;
         }
     }

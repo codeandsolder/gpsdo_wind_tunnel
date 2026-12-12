@@ -36,6 +36,7 @@ pub struct Sample {
     pub receiver_epoch: bool,
     pub outage: bool,
 }
+#[derive(Clone, Copy)]
 struct SampleContext {
     t: f64,
     command: f64,

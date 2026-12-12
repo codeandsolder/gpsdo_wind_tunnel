@@ -124,6 +124,100 @@ fn band(signal: &str) -> Option<&'static str> {
     }
 }
 
+#[derive(Default)]
+struct PatternReader {
+    dazi: f64,
+    zenith: [f64; 3],
+    freq: Option<(String, Pattern)>,
+}
+
+impl PatternReader {
+    fn consume(
+        &mut self,
+        label: &str,
+        data: &str,
+        line: &str,
+        current: &mut Option<Antenna>,
+    ) -> Result<(), String> {
+        match label {
+            "DAZI" => {
+                self.dazi = *numbers(data)?.first().ok_or("ANTEX DAZI missing")?;
+            }
+            "ZEN1 / ZEN2 / DZEN" => {
+                self.zenith = numbers(data)?
+                    .try_into()
+                    .map_err(|_| "expected three ANTEX zenith values")?;
+            }
+            "START OF FREQUENCY" => {
+                let name = data.trim().to_owned();
+                self.freq = if matches!(name.as_str(), "G01" | "G02" | "G05") {
+                    Some((
+                        name,
+                        Pattern {
+                            offset_m: [f64::NAN; 3],
+                            zenith: self.zenith,
+                            dazi: self.dazi,
+                            noazi: Vec::new(),
+                            azimuth: Vec::new(),
+                        },
+                    ))
+                } else {
+                    None
+                };
+            }
+            "NORTH / EAST / UP" => {
+                if let Some((_, p)) = &mut self.freq {
+                    let v: [f64; 3] = numbers(data)?
+                        .try_into()
+                        .map_err(|_| "invalid ANTEX offset")?;
+                    p.offset_m = v.map(|v| v * 1e-3);
+                }
+            }
+            "END OF FREQUENCY" => {
+                if let Some((name, p)) = self.freq.take() {
+                    if !p.valid() || p.offset_m.iter().any(|v| !v.is_finite()) {
+                        return Err(format!("invalid ANTEX grid for {name}"));
+                    }
+                    if current
+                        .as_mut()
+                        .ok_or("ANTEX frequency outside block")?
+                        .patterns
+                        .insert(name, p)
+                        .is_some()
+                    {
+                        return Err("duplicate ANTEX frequency".into());
+                    }
+                }
+            }
+            // Grid rows extend past the standard 80-column label field.
+            _ => {
+                if let Some((_, p)) = &mut self.freq {
+                    let prefix = line.get(..8).unwrap_or(line).trim();
+                    if prefix == "NOAZI" {
+                        p.noazi = numbers(line.get(8..).ok_or("truncated ANTEX NOAZI")?)?
+                            .into_iter()
+                            .map(|v| v * 1e-3)
+                            .collect();
+                    } else if let Ok(az) = prefix.parse::<f64>() {
+                        if p.dazi <= 0.0
+                            || (count_f64(p.azimuth.len())).mul_add(-p.dazi, az).abs() > 1e-7
+                        {
+                            return Err("unordered ANTEX azimuth grid".into());
+                        }
+                        p.azimuth.push(
+                            numbers(line.get(8..).ok_or("truncated ANTEX azimuth row")?)?
+                                .into_iter()
+                                .map(|v| v * 1e-3)
+                                .collect(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Antennas {
     pub(crate) fn parse(
         text: &str,
@@ -135,9 +229,7 @@ impl Antennas {
         let mut in_header = true;
         let mut current = None::<Antenna>;
         let mut wanted = false;
-        let mut dazi = 0.0;
-        let mut zenith = [0.0; 3];
-        let mut freq = None::<(String, Pattern)>;
+        let mut patterns = PatternReader::default();
         let mut out = Self {
             satellites: BTreeMap::new(),
             receivers: Vec::new(),
@@ -170,9 +262,7 @@ impl Antennas {
                 "START OF ANTENNA" => {
                     current = Some(Antenna::default());
                     wanted = false;
-                    dazi = 0.0;
-                    zenith = [0.0; 3];
-                    freq = None;
+                    patterns = PatternReader::default();
                 }
                 "TYPE / SERIAL NO" => {
                     let a = current.as_mut().ok_or("ANTEX antenna type outside block")?;
@@ -204,55 +294,6 @@ impl Antennas {
                         &mut current.as_mut().ok_or("ANTEX model outside block")?.model,
                     );
                 }
-                "DAZI" => {
-                    dazi = *numbers(data)?.first().ok_or("ANTEX DAZI missing")?;
-                }
-                "ZEN1 / ZEN2 / DZEN" => {
-                    zenith = numbers(data)?
-                        .try_into()
-                        .map_err(|_| "expected three ANTEX zenith values")?;
-                }
-                "START OF FREQUENCY" => {
-                    let name = data.trim().to_owned();
-                    freq = if matches!(name.as_str(), "G01" | "G02" | "G05") {
-                        Some((
-                            name,
-                            Pattern {
-                                offset_m: [f64::NAN; 3],
-                                zenith,
-                                dazi,
-                                noazi: Vec::new(),
-                                azimuth: Vec::new(),
-                            },
-                        ))
-                    } else {
-                        None
-                    };
-                }
-                "NORTH / EAST / UP" => {
-                    if let Some((_, p)) = &mut freq {
-                        let v: [f64; 3] = numbers(data)?
-                            .try_into()
-                            .map_err(|_| "invalid ANTEX offset")?;
-                        p.offset_m = v.map(|v| v * 1e-3);
-                    }
-                }
-                "END OF FREQUENCY" => {
-                    if let Some((name, p)) = freq.take() {
-                        if !p.valid() || p.offset_m.iter().any(|v| !v.is_finite()) {
-                            return Err(format!("invalid ANTEX grid for {name}"));
-                        }
-                        if current
-                            .as_mut()
-                            .ok_or("ANTEX frequency outside block")?
-                            .patterns
-                            .insert(name, p)
-                            .is_some()
-                        {
-                            return Err("duplicate ANTEX frequency".into());
-                        }
-                    }
-                }
                 "END OF ANTENNA" => {
                     let a = current.take().ok_or("unmatched ANTEX end")?;
                     wanted = false;
@@ -273,30 +314,7 @@ impl Antennas {
                         out.receivers.push(a);
                     }
                 }
-                // Grid rows extend past the standard 80-column label field.
-                _ => {
-                    if let Some((_, p)) = &mut freq {
-                        let prefix = line.get(..8).unwrap_or(line).trim();
-                        if prefix == "NOAZI" {
-                            p.noazi = numbers(line.get(8..).ok_or("truncated ANTEX NOAZI")?)?
-                                .into_iter()
-                                .map(|v| v * 1e-3)
-                                .collect();
-                        } else if let Ok(az) = prefix.parse::<f64>() {
-                            if p.dazi <= 0.0
-                                || (count_f64(p.azimuth.len())).mul_add(-p.dazi, az).abs() > 1e-7
-                            {
-                                return Err("unordered ANTEX azimuth grid".into());
-                            }
-                            p.azimuth.push(
-                                numbers(line.get(8..).ok_or("truncated ANTEX azimuth row")?)?
-                                    .into_iter()
-                                    .map(|v| v * 1e-3)
-                                    .collect(),
-                            );
-                        }
-                    }
-                }
+                _ => patterns.consume(label, data, line, &mut current)?,
             }
         }
         if in_header || out.receivers.is_empty() || out.satellites.is_empty() {
@@ -367,6 +385,7 @@ impl Antennas {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct CorrectionGeometry {
     pub time_s: f64,
     pub ray: Vec3,
@@ -416,7 +435,7 @@ pub fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
     let lon = 0.020f64
         .mul_add(
             (2.0 * g).sin(),
-            1.915f64.mul_add(g.sin(), 280.460 + 0.985_647_4 * tt),
+            1.915f64.mul_add(g.sin(), 0.985_647_4f64.mul_add(tt, 280.460)),
         )
         .to_radians();
     let obliquity = 0.000_000_4f64.mul_add(-tt, 23.439).to_radians();

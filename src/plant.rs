@@ -73,21 +73,23 @@ impl<'a> Plant<'a> {
     }
 }
 
-impl ClockPlant for Plant<'_> {
-    fn state(&self) -> PlantSample {
-        self.state
-    }
+struct ThermalStep {
+    ambient: f64,
+    heater: f64,
+    oven: f64,
+    crystal: f64,
+    crystal0: f64,
+}
 
-    fn advance(
+impl Plant<'_> {
+    fn advance_thermal(
         &mut self,
-        command: f64,
         sample: u64,
         time_s: f64,
         dt: f64,
         effects: crate::coupling::Effects,
-    ) -> PlantSample {
+    ) -> ThermalStep {
         let t = &self.cfg.thermal;
-        let o = &self.cfg.oscillator;
         let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
         let ambient = t.ambient_daily_amplitude_k.mul_add(
             (TAU * time_s / t.ambient_period_s).sin(),
@@ -132,6 +134,38 @@ impl ClockPlant for Plant<'_> {
             dt,
             [t.oven_tau_s, t.crystal_tau_s],
         );
+        ThermalStep {
+            ambient,
+            heater,
+            oven,
+            crystal,
+            crystal0,
+        }
+    }
+}
+
+impl ClockPlant for Plant<'_> {
+    fn state(&self) -> PlantSample {
+        self.state
+    }
+
+    fn advance(
+        &mut self,
+        command: f64,
+        sample: u64,
+        time_s: f64,
+        dt: f64,
+        effects: crate::coupling::Effects,
+    ) -> PlantSample {
+        let o = &self.cfg.oscillator;
+        let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
+        let ThermalStep {
+            ambient,
+            heater,
+            oven,
+            crystal,
+            crystal0,
+        } = self.advance_thermal(sample, time_s, dt, effects);
         let rw = random_walk_interval(self.rw, o.rw_fm, dt, [z(102, 0), z(107, 0)]);
         self.rw = rw.endpoint;
         let flicker: f64 = self
@@ -163,12 +197,13 @@ impl ClockPlant for Plant<'_> {
                 temp.powi(3),
                 o.quadratic_tempco_per_k2.mul_add(
                     temp.powi(2),
-                    o.initial_fractional_frequency
-                        + o.aging_per_s * (time_s + 0.5 * dt)
-                        + o.white_fm_1s / dt.sqrt() * z(105, 0)
-                        + rw.mean
-                        + flicker
-                        + o.linear_tempco_per_k * temp,
+                    o.linear_tempco_per_k.mul_add(
+                        temp,
+                        o.aging_per_s
+                            .mul_add(0.5_f64.mul_add(dt, time_s), o.initial_fractional_frequency)
+                            + (o.white_fm_1s / dt.sqrt()).mul_add(z(105, 0), rw.mean)
+                            + flicker,
+                    ),
                 ),
             ),
         ) + effects.oscillator_frequency;

@@ -269,13 +269,7 @@ fn fit_candidate(
     })
 }
 
-/// Fit the two-node oven/crystal model. Chronological training selects
-/// the time constants; held-out observations only evaluate the chosen fit.
-///
-/// # Errors
-/// Invalid measurement record, missing initial temperatures, inadequate
-/// excitation, invalid grid, excessive work or no physical candidate.
-pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report, String> {
+fn validate_measurements(opt: &Options, rows: &[Measurement]) -> Result<bool, String> {
     let crystal = !opt.crystal_tau_candidates_s.is_empty();
     let grid_ok = |g: &[f64]| {
         g.len() <= 128
@@ -308,6 +302,19 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
     {
         return Err("invalid thermal fit data or options".into());
     }
+    Ok(crystal)
+}
+
+struct PreparedFit {
+    crystal: bool,
+    initial: [f64; 2],
+    basis: Vec<Basis>,
+    training: Vec<Observation>,
+    heldout: Vec<Observation>,
+    crystal_grid: Vec<f64>,
+}
+fn prepare_fit(cfg: &Scenario, opt: &Options, rows: &[Measurement]) -> Result<PreparedFit, String> {
+    let crystal = validate_measurements(opt, rows)?;
     let initial_oven = rows[0].oven_c.ok_or("initial oven measurement missing")?;
     let initial_crystal = if crystal {
         rows[0]
@@ -370,6 +377,32 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
     {
         return Err("thermal candidate workload exceeds limit".into());
     }
+    Ok(PreparedFit {
+        crystal,
+        initial,
+        basis,
+        training,
+        heldout,
+        crystal_grid,
+    })
+}
+
+/// Fit the two-node oven/crystal model. Chronological training selects
+/// the time constants; held-out observations only evaluate the chosen fit.
+///
+/// # Errors
+/// Invalid measurement record, missing initial temperatures, inadequate
+/// excitation, invalid grid, excessive work or no physical candidate.
+pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report, String> {
+    let PreparedFit {
+        crystal,
+        initial,
+        basis,
+        training,
+        heldout,
+        crystal_grid,
+    } = prepare_fit(cfg, &opt, rows)?;
+    let [initial_oven, initial_crystal] = initial;
     let last_training = training.last().ok_or("missing training temperature")?.index;
     let training_rows = &rows[..=last_training];
     let mut best = None::<Fit>;

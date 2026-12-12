@@ -8,14 +8,116 @@ fn record(data: &str, label: &str) -> String {
     format!("{data:<60}{label}\n")
 }
 
-/// A fixed surveyed station with independently specified code biases,
-/// receiver antenna offsets, neutral delay, dispersive code/phase and
-/// a drifting clock. The simulated satellite positions are static; the
-/// transmit ECEF coordinates are constructed to give known receive ranges.
-#[test]
-fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_clock_epochs()
--> Result<(), Box<dyn std::error::Error>> {
+struct StationFixture {
+    sp3: String,
+    clk: String,
+    bias: String,
+    antex: String,
+    rinex: String,
+    options: Options,
+}
+fn synthetic_observations(
+    rays: &[[f64; 3]],
+    range: f64,
+    sat_clock: f64,
+    antenna_type: &str,
+) -> Result<String, std::fmt::Error> {
     let f = [1_575_420_000.0_f64, 1_227_600_000.0];
+    let receiver_clock = |t: f64| 1e-10f64.mul_add(t, 10e-9);
+    let mut rinex = record(
+        "     3.04           OBSERVATION DATA    G: GPS",
+        "RINEX VERSION / TYPE",
+    );
+    for (data, label) in [
+        ("TEST".to_owned(), "MARKER NAME"),
+        ("12345M001".into(), "MARKER NUMBER"),
+        (
+            format!("{:<20}{antenna_type:<20}", "SERIAL"),
+            "ANT # / TYPE",
+        ),
+        ("0".into(), "RCV CLOCK OFFS APPL"),
+        (
+            "G    6 C1C L1C S1C C2W L2W S2W".into(),
+            "SYS / # / OBS TYPES",
+        ),
+        ("2026 11 28 0 0 0 GPS".into(), "TIME OF FIRST OBS"),
+        ("DBHZ".into(), "SIGNAL STRENGTH UNIT"),
+        (String::new(), "END OF HEADER"),
+    ] {
+        rinex += &record(&data, label);
+    }
+    for t in 1..=11 {
+        writeln!(rinex, "> 2026 11 28 00 00 {t:02}.0000000  0  4")?;
+        for (i, ray) in rays.iter().enumerate() {
+            let (trop, _) = neutral_delay(0.0, 0.0, 1013.25, 0.1, ray[0]);
+            let base = C.mul_add(receiver_clock(f64::from(t)) - sat_clock, range) + trop;
+            let iono = 0.1f64.mul_add(f64::from(t), 5.0);
+            let d = iono * (f[0] / f[1]).powi(2);
+            let p1 = 0.1f64.mul_add(-ray[0], 4e-9f64.mul_add(C, base + iono));
+            let p2 = 0.2f64.mul_add(-ray[0], base + d);
+            let l1 = (0.1f64.mul_add(-ray[0], base - iono) + 30.0) * f[0] / C;
+            let l2 = (0.2f64.mul_add(-ray[0], base - d) + 80.0) * f[1] / C;
+            // Lose all carrier arcs at one epoch, but code remains available.
+            let lli = i32::from(t == 8);
+            writeln!(
+                rinex,
+                "G{:02}{p1:14.3}  {l1:14.3}{lli}7{:14.3}  {p2:14.3}  {l2:14.3}{lli}7{:14.3}  ",
+                i + 1,
+                45.0,
+                44.0
+            )?;
+        }
+    }
+    Ok(rinex)
+}
+
+fn synthetic_calibration_products(antenna_type: &str) -> Result<(String, String), std::fmt::Error> {
+    let mut bias = String::from(
+        " BIAS_MODE ABSOLUTE\n TIME_SYSTEM G\n APC_MODEL IGS20_TEST\n SATELLITE_CLOCK_REFERENCE_OBSERVABLES G C1W C2W\n+BIAS/SOLUTION\n",
+    );
+    for i in 1..=4 {
+        writeln!(
+            bias,
+            " OSB  G{i:03} G{i:02}           C1C       2026:332:00000 2026:333:00000 ns       4.0 0.1"
+        )?;
+        writeln!(
+            bias,
+            " OSB  G{i:03} G{i:02}           C2W       2026:332:00000 2026:333:00000 ns       0.0 0.1"
+        )?;
+    }
+    bias.push_str("-BIAS/SOLUTION\n");
+    let mut antex = record("1.4 M", "ANTEX VERSION / SYST")
+        + &record("A", "PCV TYPE / REFANT")
+        + &record("", "END OF HEADER");
+    for i in 0..=4 {
+        antex += &record("", "START OF ANTENNA");
+        let name = if i == 0 {
+            format!("{antenna_type:<20}{:<20}", "")
+        } else {
+            format!(
+                "{:<20}{:<20}{:<10}",
+                "BLOCK TEST",
+                format!("G{i:02}"),
+                format!("G{i:03}")
+            )
+        };
+        antex += &record(&name, "TYPE / SERIAL NO");
+        antex += &record("IGS20_TEST", "SINEX CODE");
+        antex += &record("0.0", "DAZI");
+        antex += &record("0.0 90.0 90.0", "ZEN1 / ZEN2 / DZEN");
+        for (band, up) in [("G01", 100.0), ("G02", 200.0)] {
+            antex += &record(band, "START OF FREQUENCY");
+            let offset = if i == 0 { up } else { 0.0 };
+            antex += &record(&format!("0.0 0.0 {offset}"), "NORTH / EAST / UP");
+            antex.push_str("   NOAZI   0.0   0.0\n");
+            antex += &record(band, "END OF FREQUENCY");
+        }
+        antex += &record("", "END OF ANTENNA");
+    }
+    Ok((bias, antex))
+}
+
+fn station_fixture() -> Result<StationFixture, Box<dyn std::error::Error>> {
     let station = [6_378_137.0, 0.0, 0.0];
     let range = 20_000_000.0;
     let earth_angle = 7.292_115_146_7e-5 * range / C;
@@ -74,92 +176,8 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         }
     }
     sp3.push_str("EOF\n");
-    let mut bias = String::from(
-        " BIAS_MODE ABSOLUTE\n TIME_SYSTEM G\n APC_MODEL IGS20_TEST\n SATELLITE_CLOCK_REFERENCE_OBSERVABLES G C1W C2W\n+BIAS/SOLUTION\n",
-    );
-    for i in 1..=4 {
-        writeln!(
-            bias,
-            " OSB  G{i:03} G{i:02}           C1C       2026:332:00000 2026:333:00000 ns       4.0 0.1"
-        )?;
-        writeln!(
-            bias,
-            " OSB  G{i:03} G{i:02}           C2W       2026:332:00000 2026:333:00000 ns       0.0 0.1"
-        )?;
-    }
-    bias.push_str("-BIAS/SOLUTION\n");
-    let mut antex = record("1.4 M", "ANTEX VERSION / SYST")
-        + &record("A", "PCV TYPE / REFANT")
-        + &record("", "END OF HEADER");
-    for i in 0..=4 {
-        antex += &record("", "START OF ANTENNA");
-        let name = if i == 0 {
-            format!("{antenna_type:<20}{:<20}", "")
-        } else {
-            format!(
-                "{:<20}{:<20}{:<10}",
-                "BLOCK TEST",
-                format!("G{i:02}"),
-                format!("G{i:03}")
-            )
-        };
-        antex += &record(&name, "TYPE / SERIAL NO");
-        antex += &record("IGS20_TEST", "SINEX CODE");
-        antex += &record("0.0", "DAZI");
-        antex += &record("0.0 90.0 90.0", "ZEN1 / ZEN2 / DZEN");
-        for (band, up) in [("G01", 100.0), ("G02", 200.0)] {
-            antex += &record(band, "START OF FREQUENCY");
-            let offset = if i == 0 { up } else { 0.0 };
-            antex += &record(&format!("0.0 0.0 {offset}"), "NORTH / EAST / UP");
-            antex.push_str("   NOAZI   0.0   0.0\n");
-            antex += &record(band, "END OF FREQUENCY");
-        }
-        antex += &record("", "END OF ANTENNA");
-    }
-    let mut rinex = record(
-        "     3.04           OBSERVATION DATA    G: GPS",
-        "RINEX VERSION / TYPE",
-    );
-    for (data, label) in [
-        ("TEST".to_owned(), "MARKER NAME"),
-        ("12345M001".into(), "MARKER NUMBER"),
-        (
-            format!("{:<20}{antenna_type:<20}", "SERIAL"),
-            "ANT # / TYPE",
-        ),
-        ("0".into(), "RCV CLOCK OFFS APPL"),
-        (
-            "G    6 C1C L1C S1C C2W L2W S2W".into(),
-            "SYS / # / OBS TYPES",
-        ),
-        ("2026 11 28 0 0 0 GPS".into(), "TIME OF FIRST OBS"),
-        ("DBHZ".into(), "SIGNAL STRENGTH UNIT"),
-        (String::new(), "END OF HEADER"),
-    ] {
-        rinex += &record(&data, label);
-    }
-    for t in 1..=11 {
-        writeln!(rinex, "> 2026 11 28 00 00 {t:02}.0000000  0  4")?;
-        for (i, ray) in rays.iter().enumerate() {
-            let (trop, _) = neutral_delay(0.0, 0.0, 1013.25, 0.1, ray[0]);
-            let base = C.mul_add(receiver_clock(f64::from(t)) - sat_clock, range) + trop;
-            let iono = 0.1f64.mul_add(f64::from(t), 5.0);
-            let d = iono * (f[0] / f[1]).powi(2);
-            let p1 = 0.1f64.mul_add(-ray[0], 4e-9f64.mul_add(C, base + iono));
-            let p2 = 0.2f64.mul_add(-ray[0], base + d);
-            let l1 = (0.1f64.mul_add(-ray[0], base - iono) + 30.0) * f[0] / C;
-            let l2 = (0.2f64.mul_add(-ray[0], base - d) + 80.0) * f[1] / C;
-            // Lose all carrier arcs at one epoch, but code remains available.
-            let lli = i32::from(t == 8);
-            writeln!(
-                rinex,
-                "G{:02}{p1:14.3}  {l1:14.3}{lli}7{:14.3}  {p2:14.3}  {l2:14.3}{lli}7{:14.3}  ",
-                i + 1,
-                45.0,
-                44.0
-            )?;
-        }
-    }
+    let (bias, antex) = synthetic_calibration_products(antenna_type)?;
+    let rinex = synthetic_observations(&rays, range, sat_clock, antenna_type)?;
     let options = Options {
         station: "TEST00POL".into(),
         antenna_type: antenna_type.into(),
@@ -176,6 +194,31 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         carrier_outlier_m: 0.1,
         provenance: "Synthetic controlled observation fixture".into(),
     };
+    Ok(StationFixture {
+        sp3,
+        clk,
+        bias,
+        antex,
+        rinex,
+        options,
+    })
+}
+
+/// A fixed surveyed station with independently specified code biases,
+/// receiver antenna offsets, neutral delay, dispersive code/phase and
+/// a drifting clock. The simulated satellite positions are static; the
+/// transmit ECEF coordinates are constructed to give known receive ranges.
+#[test]
+fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_clock_epochs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let StationFixture {
+        sp3,
+        clk,
+        bias,
+        antex,
+        rinex,
+        options,
+    } = station_fixture()?;
     let mut csv = Vec::new();
     let inputs = || Inputs {
         sp3: &sp3,
@@ -221,6 +264,36 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         slip_columns[8].is_empty(),
         "carrier arc must break on loss-of-lock"
     );
+    let mut bad = options;
+    bad.clock_reference = ["C1C".into(), "C2W".into()];
+    assert!(analyze(inputs(), bad, [Cursor::new(&rinex)], Vec::new()).is_err());
+    Ok(())
+}
+
+#[test]
+fn station_replay_respects_sparse_clock_epochs_and_carrier_arcs()
+-> Result<(), Box<dyn std::error::Error>> {
+    let StationFixture {
+        sp3,
+        clk,
+        bias,
+        antex,
+        rinex,
+        options,
+    } = station_fixture()?;
+    let mut csv = Vec::new();
+    let report = analyze(
+        Inputs {
+            sp3: &sp3,
+            clock: &clk,
+            bias: &bias,
+            antenna: &antex,
+        },
+        options,
+        [Cursor::new(&rinex)],
+        &mut csv,
+    )?;
+    let csv = String::from_utf8(csv)?;
     let (trace, export) = gpsdo_wind_tunnel::station_replay::export(
         &report,
         Cursor::new(&csv),
@@ -243,6 +316,18 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         trace.samples[2],
         gpsdo_wind_tunnel::replay::ReplaySample::PhaseAndRate { .. }
     ));
+    Ok(())
+}
+
+#[test]
+fn station_signal_profiles_recover_relative_band_gain() -> Result<(), Box<dyn std::error::Error>> {
+    let StationFixture {
+        sp3,
+        clk,
+        rinex,
+        options,
+        ..
+    } = station_fixture()?;
     let profile = gpsdo_wind_tunnel::station::analyze_profiles(
         &sp3,
         &clk,
@@ -269,7 +354,7 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
         serde_json::from_value(serde_json::to_value(profile)?)?;
     let mut base = gpsdo_wind_tunnel::config::Scenario::default();
     base.rx.signals.push(gpsdo_wind_tunnel::config::Signal {
-        carrier_hz: f[1],
+        carrier_hz: 1_227_600_000.0,
         ..Default::default()
     });
     let (cfg, validation) = gpsdo_wind_tunnel::station_profile::apply(base, &[profile], 1)?;
@@ -280,9 +365,6 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
             .iter()
             .all(|b| b.heldout_rms_error_db.is_some_and(|v| v < 1e-12))
     );
-    let mut bad = options;
-    bad.clock_reference = ["C1C".into(), "C2W".into()];
-    assert!(analyze(inputs(), bad, [Cursor::new(&rinex)], Vec::new()).is_err());
     Ok(())
 }
 

@@ -164,6 +164,24 @@ fn solve_projected(
     })
 }
 
+fn zero_fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> JointFit {
+    JointFit {
+        modes: taus
+            .iter()
+            .map(|&correlation_s| ModeFit {
+                correlation_s,
+                covariance_m2: [0.0; 3],
+                longest_lag_contribution_m2: [0.0; 3],
+            })
+            .collect(),
+        lags_s: points.iter().map(|p| p.0).collect(),
+        predicted_covariance_m2: vec![[0.0; 3]; points.len()],
+        relative_frobenius_rms_error: 0.0,
+        iterations: 0,
+        converged: true,
+    }
+}
+
 /// Fit the positive-semidefinite variogram model.
 ///
 /// V(t) = sum `Q_j` (1-exp(-t/tau_j)), `Q_j` PSD, minimizing relative
@@ -197,21 +215,7 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
         .map(|(_, v)| norm(internal(*v)))
         .fold(0.0_f64, f64::max);
     if scale == 0.0 {
-        return Ok(JointFit {
-            modes: taus
-                .iter()
-                .map(|&correlation_s| ModeFit {
-                    correlation_s,
-                    covariance_m2: [0.0; 3],
-                    longest_lag_contribution_m2: [0.0; 3],
-                })
-                .collect(),
-            lags_s: points.iter().map(|p| p.0).collect(),
-            predicted_covariance_m2: vec![[0.0; 3]; points.len()],
-            relative_frobenius_rms_error: 0.0,
-            iterations: 0,
-            converged: true,
-        });
+        return Ok(zero_fit(points, taus));
     }
     if scale <= 0.0 || !scale.is_finite() {
         return Err("zero or nonfinite variogram".into());

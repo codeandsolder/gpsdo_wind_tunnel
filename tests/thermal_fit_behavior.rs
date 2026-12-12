@@ -34,7 +34,7 @@ fn fixture() -> Vec<Measurement> {
         let a = (-dt / to).exp();
         let b = (-dt / tc).exp();
         crystal = ((oven - target) * to / (to - tc))
-            .mul_add(a - b, f64::mul_add((crystal - target), b, target));
+            .mul_add(a - b, f64::mul_add(crystal - target, b, target));
         oven = (oven - target).mul_add(a, target);
         t += dt;
     }

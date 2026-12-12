@@ -140,7 +140,11 @@ fn surveyed_wls_and_position_recovery() -> Result<(), String> {
             elevation_deg: 60.0,
             cn0_dbhz: 45.0,
             line_of_sight: l,
-            code_residual_m: f64::mul_add(l[2], -4.0, f64::mul_add(l[1], 3.0, 7.0 - l[0] * 2.0)),
+            code_residual_m: f64::mul_add(
+                l[2],
+                -4.0,
+                f64::mul_add(l[1], 3.0, f64::mul_add(l[0], -2.0, 7.0)),
+            ),
             carrier_residual_m: 0.0,
             range_rate_residual_mps: None,
             code_sigma_m: 1.0,
@@ -989,36 +993,12 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
     Ok(())
 }
 
-#[test]
-fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differences()
--> Result<(), String> {
-    use gpsdo_wind_tunnel::{
-        calibration::{CalibrationConfig, analyze, multipath_combinations},
-        orbit::C,
-        signal::ionosphere_scale,
-    };
-    use std::{fmt::Write as _, io::Cursor};
-    let f = [1_575_420_000.0, 1_227_600_000.0];
-    let a = f.map(ionosphere_scale);
-    let observable = |t: f64| {
-        let geometry = t.mul_add(t, 123.456f64.mul_add(t, 20_000_000.0));
-        let iono = 0.3f64.mul_add(t, 10.0);
-        let code = [
-            0.1f64.mul_add(t, f64::mul_add(a[0], iono, geometry) + 1.5),
-            0.2f64.mul_add(-t, f64::mul_add(a[1], iono, geometry) - 0.7),
-        ];
-        let phase = [
-            f64::mul_add(a[0], -iono, geometry) + 100.0,
-            f64::mul_add(a[1], -iono, geometry) - 50.0,
-        ];
-        (code, phase)
-    };
-    let (p, l) = observable(0.0);
-    let first = multipath_combinations(p, l, f);
-    let (p, l) = observable(10.0);
-    let last = multipath_combinations(p, l, f);
-    assert!((last[0] - first[0] - 1.0).abs() < 1e-7);
-    assert!((last[1] - first[1] + 2.0).abs() < 1e-7);
+fn multipath_rinex_fixture(
+    f: [f64; 2],
+    observable: impl Fn(f64) -> ([f64; 2], [f64; 2]),
+) -> Result<String, String> {
+    use gpsdo_wind_tunnel::orbit::C;
+    use std::fmt::Write as _;
     let mut rinex = String::new();
     for (data, label) in [
         (
@@ -1057,6 +1037,39 @@ fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differ
         )
         .map_err(|e| e.to_string())?;
     }
+    Ok(rinex)
+}
+
+#[test]
+fn raw_rinex_multipath_calibration_cancels_geometry_and_refuses_cross_arc_differences()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        calibration::{CalibrationConfig, analyze, multipath_combinations},
+        signal::ionosphere_scale,
+    };
+    use std::io::Cursor;
+    let f = [1_575_420_000.0, 1_227_600_000.0];
+    let a = f.map(ionosphere_scale);
+    let observable = |t: f64| {
+        let geometry = t.mul_add(t, 123.456f64.mul_add(t, 20_000_000.0));
+        let iono = 0.3f64.mul_add(t, 10.0);
+        let code = [
+            0.1f64.mul_add(t, f64::mul_add(a[0], iono, geometry) + 1.5),
+            0.2f64.mul_add(-t, f64::mul_add(a[1], iono, geometry) - 0.7),
+        ];
+        let phase = [
+            f64::mul_add(a[0], -iono, geometry) + 100.0,
+            f64::mul_add(a[1], -iono, geometry) - 50.0,
+        ];
+        (code, phase)
+    };
+    let (p, l) = observable(0.0);
+    let first = multipath_combinations(p, l, f);
+    let (p, l) = observable(10.0);
+    let last = multipath_combinations(p, l, f);
+    assert!((last[0] - first[0] - 1.0).abs() < 1e-7);
+    assert!((last[1] - first[1] + 2.0).abs() < 1e-7);
+    let rinex = multipath_rinex_fixture(f, observable)?;
     let report = analyze(
         [Cursor::new(rinex)],
         CalibrationConfig {

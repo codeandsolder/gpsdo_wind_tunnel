@@ -85,6 +85,31 @@ struct Header {
     phase: [Option<usize>; 2],
     cn0: [Option<usize>; 2],
 }
+fn select_observables(
+    metadata: Metadata,
+    types: &[String],
+    signals: &[String; 2],
+    dbhz: bool,
+) -> Result<Header, String> {
+    let lookup = |prefix: char, s: &str| types.iter().position(|v| *v == format!("{prefix}{s}"));
+    let code = [lookup('C', &signals[0]), lookup('C', &signals[1])];
+    let phase = [lookup('L', &signals[0]), lookup('L', &signals[1])];
+    if code.iter().any(Option::is_none) || phase.iter().any(Option::is_none) {
+        return Err("selected GPS code/carrier observables absent from header".into());
+    }
+    let cn0 = if dbhz {
+        [lookup('S', &signals[0]), lookup('S', &signals[1])]
+    } else {
+        [None; 2]
+    };
+    Ok(Header {
+        metadata,
+        code,
+        phase,
+        cn0,
+    })
+}
+
 fn header(
     first: &str,
     lines: &mut impl Iterator<Item = std::io::Result<String>>,
@@ -172,24 +197,7 @@ fn header(
                 if !gps || count != Some(types.len()) || types.len() > 128 {
                     return Err("missing GPS time or inconsistent observation types".into());
                 }
-                let lookup =
-                    |prefix: char, s: &str| types.iter().position(|v| *v == format!("{prefix}{s}"));
-                let code = [lookup('C', &signals[0]), lookup('C', &signals[1])];
-                let phase = [lookup('L', &signals[0]), lookup('L', &signals[1])];
-                if code.iter().any(Option::is_none) || phase.iter().any(Option::is_none) {
-                    return Err("selected GPS code/carrier observables absent from header".into());
-                }
-                let cn0 = if dbhz {
-                    [lookup('S', &signals[0]), lookup('S', &signals[1])]
-                } else {
-                    [None; 2]
-                };
-                return Ok(Header {
-                    metadata,
-                    code,
-                    phase,
-                    cn0,
-                });
+                return select_observables(metadata, &types, signals, dbhz);
             }
             _ => {}
         }
