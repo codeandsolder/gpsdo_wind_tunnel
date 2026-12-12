@@ -1,5 +1,6 @@
 //! Static tuning transfer tables. Measured physical transfer and known
 //! calibration are distinct: only the latter participates in code selection.
+use crate::dynamics::StepCache;
 use crate::numeric::code_f64;
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
@@ -72,27 +73,90 @@ impl Curve {
         }
     }
 
-    /// Inverse coordinate on a strictly monotonic calibrated transfer.
-    pub(crate) fn inverse(&self, target: f64, step: f64, limit: f64) -> f64 {
-        match self {
-            Self::Linear => (target / step).clamp(-limit, limit),
-            Self::Table { points } => {
-                let i = points.partition_point(|p| p.fractional_frequency < target);
-                if i == 0 {
-                    return -limit;
-                }
-                let Some(b) = points.get(i) else {
-                    return limit;
-                };
-                let a = points[i - 1];
-                let f = crate::numeric::fraction(
-                    a.fractional_frequency,
-                    b.fractional_frequency,
-                    target,
-                );
-                f.mul_add(code_f64(b.code - a.code), code_f64(a.code))
-                    .clamp(-limit, limit)
+    /// Bracket a requested calibrated frequency by adjacent integer codes.
+    /// The inverse search identifies the measured segment; both adjacent
+    /// code values are interpolated within that same segment.
+    pub(crate) fn bracket(&self, target: f64, step: f64, limit: f64) -> CodeBracket {
+        let Self::Table { points } = self else {
+            let code = (target / step).clamp(-limit, limit);
+            return CodeBracket {
+                lo: code.floor(),
+                hi: code.ceil(),
+                low: code.floor() * step,
+                high: code.ceil() * step,
+            };
+        };
+        let i = points.partition_point(|p| p.fractional_frequency < target);
+        if i == 0 {
+            return CodeBracket::at(points[0]);
+        }
+        let Some(&b) = points.get(i) else {
+            return CodeBracket::at(points[points.len() - 1]);
+        };
+        let a = points[i - 1];
+        let f = crate::numeric::fraction(a.fractional_frequency, b.fractional_frequency, target);
+        let width = code_f64(b.code - a.code);
+        let start = code_f64(a.code);
+        let coord = f.mul_add(width, start).clamp(start, code_f64(b.code));
+        let value = |code| {
+            crate::numeric::lerp(
+                a.fractional_frequency,
+                b.fractional_frequency,
+                (code - start) / width,
+            )
+        };
+        let mut lo = coord.floor();
+        let mut hi = coord.ceil();
+        let mut low = value(lo);
+        let mut high = value(hi);
+        if target >= low && target <= high {
+            return CodeBracket { lo, hi, low, high };
+        }
+        // The inverse coordinate can lose a fractional code at large
+        // offsets. Search only the measured segment if its initial
+        // estimate fails to bracket the target in physical units.
+        if target < low {
+            hi = lo;
+            high = low;
+            lo = start;
+            low = a.fractional_frequency;
+        } else {
+            lo = hi;
+            low = high;
+            hi = code_f64(b.code);
+            high = b.fractional_frequency;
+        }
+        while hi - lo > 1.0 {
+            let mid = lo.midpoint(hi).floor();
+            let frequency = value(mid);
+            if frequency < target {
+                lo = mid;
+                low = frequency;
+            } else {
+                hi = mid;
+                high = frequency;
             }
+        }
+        CodeBracket { lo, hi, low, high }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CodeBracket {
+    pub lo: f64,
+    pub hi: f64,
+    pub low: f64,
+    pub high: f64,
+}
+
+impl CodeBracket {
+    fn at(point: Point) -> Self {
+        let code = code_f64(point.code);
+        Self {
+            lo: code,
+            hi: code,
+            low: point.fractional_frequency,
+            high: point.fractional_frequency,
         }
     }
 }
@@ -159,28 +223,58 @@ pub(crate) fn validate_dynamics(
     Ok(())
 }
 
+/// Exact remaining-area transition for an exponentially decaying switching
+/// tail. The small surviving tail is evaluated directly rather than by
+/// subtracting an almost equal integrated area.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TailStep {
+    decay: f64,
+    response: f64,
+}
+
+impl TailStep {
+    pub(crate) fn new(dt: f64, tau: f64) -> Self {
+        let r = -dt / tau;
+        Self {
+            decay: r.exp(),
+            response: -r.exp_m1(),
+        }
+    }
+
+    pub(crate) fn integrate(self, remaining: &mut f64) -> f64 {
+        let phase = *remaining * self.response;
+        *remaining *= self.decay;
+        phase
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Transient {
     pole: SwitchingPole,
-    /// Remaining integrated phase of an exponentially decaying transient.
     remaining_s: f64,
+    cached: StepCache<TailStep>,
 }
 impl Transient {
     pub(crate) const fn new(pole: SwitchingPole) -> Self {
         Self {
             pole,
             remaining_s: 0.0,
+            cached: StepCache::new(),
         }
     }
+
     pub(crate) fn transition(&mut self, change: f64) {
         self.remaining_s += self
             .pole
             .absolute_area_s_per_lsb
             .mul_add(change.abs(), self.pole.signed_area_s_per_lsb * change);
     }
+
     pub(crate) fn integrate(&mut self, dt: f64) -> f64 {
-        let phase = self.remaining_s * -(-dt / self.pole.tau_s).exp_m1();
-        self.remaining_s -= phase;
-        phase
+        if self.remaining_s == 0.0 {
+            return 0.0;
+        }
+        let step = self.cached.get(dt, |dt| TailStep::new(dt, self.pole.tau_s));
+        step.integrate(&mut self.remaining_s)
     }
 }

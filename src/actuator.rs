@@ -1,6 +1,7 @@
 //! Clocked DAC modulation and exact first-order analog tuning response.
 use crate::actuator_curve::{Curve, Transient};
 use crate::config::{Oscillator, ValidatedScenario};
+use crate::dynamics::{FirstOrderStep, StepCache};
 use crate::noise::uniform;
 use crate::numeric::count_f64;
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,8 @@ pub struct Output {
 
 pub struct Actuator<'a> {
     range: f64,
+    rails: [f64; 2],
+    limit: f64,
     step: f64,
     gain: f64,
     tau: f64,
@@ -73,6 +76,8 @@ pub struct Actuator<'a> {
     code: f64,
     residual: f64,
     endpoint: f64,
+    target: f64,
+    cached_transition: StepCache<FirstOrderStep>,
     tick: u64,
     end_s: f64,
     duration_s: f64,
@@ -146,7 +151,7 @@ impl<'a> Actuator<'a> {
     }
 
     pub(crate) fn rails(&self) -> [f64; 2] {
-        Self::bounds(self.range, self.step, self.calibration)
+        self.rails
     }
 
     /// Construct a physical tuning path with a bounded simulation horizon.
@@ -165,8 +170,15 @@ impl<'a> Actuator<'a> {
     }
 
     fn construct(o: &'a Oscillator, seed: u64, duration_s: f64) -> Self {
+        let limit = if o.actuator_step == 0.0 {
+            0.0
+        } else {
+            (o.actuator_range / o.actuator_step).floor()
+        };
         Self {
             range: o.actuator_range,
+            rails: Self::bounds(o.actuator_range, o.actuator_step, &o.actuator_calibration),
+            limit,
             step: o.actuator_step,
             gain: o.actuator_gain,
             tau: o.actuator_tau_s,
@@ -185,6 +197,8 @@ impl<'a> Actuator<'a> {
             code: 0.0,
             residual: 0.0,
             endpoint: 0.0,
+            target: o.actuator_gain * o.actuator_transfer.value(0.0, o.actuator_step),
+            cached_transition: StepCache::new(),
             tick: 0,
             end_s: 0.0,
             duration_s,
@@ -197,6 +211,7 @@ impl<'a> Actuator<'a> {
         let mut a = Self::from_validated(validated);
         a.gain = 1.0;
         a.transfer = a.calibration;
+        a.target = a.transfer.value(0.0, a.step);
         let known = &validated.get().oscillator.actuator_dynamic_calibration;
         a.tau = known.tau_s;
         a.switch_phase = known.absolute_impulse_s_per_lsb;
@@ -212,8 +227,12 @@ impl<'a> Actuator<'a> {
 
     fn stochastic_code(&self, desired: f64) -> f64 {
         let lo = desired.floor();
+        let fraction = desired - lo;
+        if fraction == 0.0 {
+            return lo;
+        }
         let draw = uniform(self.seed, 112, 0, self.tick);
-        lo + f64::from(u8::from(draw < desired - lo))
+        lo + f64::from(u8::from(draw < fraction))
     }
 
     #[expect(
@@ -221,7 +240,7 @@ impl<'a> Actuator<'a> {
         reason = "integral DAC coordinates and exact half-code ties specify the rounding rule"
     )]
     fn update_code(&mut self, command: f64) -> f64 {
-        let limit = (self.range / self.step).floor();
+        let limit = self.limit;
         let code = if matches!(self.calibration, Curve::Linear) {
             let wanted = (command / self.step).clamp(-limit, limit);
 
@@ -243,8 +262,7 @@ impl<'a> Actuator<'a> {
         } else {
             // Residual in calibrated fractional-frequency units, not code
             // units: code-area conservation alone is insufficient with DNL.
-            let min = self.calibration.value(-limit, self.step);
-            let max = self.calibration.value(limit, self.step);
+            let [min, max] = self.rails;
             let wanted = command.clamp(min, max);
             let feedback = matches!(
                 self.modulation,
@@ -255,43 +273,44 @@ impl<'a> Actuator<'a> {
             } else {
                 wanted
             };
-            let coord = self.calibration.inverse(adjusted, self.step, limit);
-            let lo = coord.floor();
-            let hi = coord.ceil();
-            let a = self.calibration.value(lo, self.step);
-            let b = self.calibration.value(hi, self.step);
-            let code = if lo == hi {
-                lo
+            let bracket = self.calibration.bracket(adjusted, self.step, limit);
+            let (code, actual) = if bracket.lo == bracket.hi || bracket.low == bracket.high {
+                (bracket.lo, bracket.low)
             } else {
-                let fraction = ((adjusted - a) / (b - a)).clamp(0.0, 1.0);
-                match self.modulation {
+                let fraction = crate::numeric::fraction(
+                    bracket.low,
+                    bracket.high,
+                    adjusted.clamp(bracket.low, bracket.high),
+                )
+                .clamp(0.0, 1.0);
+                let high = match self.modulation {
                     Modulation::Nearest | Modulation::ErrorFeedback { .. } => {
-                        if fraction > 0.5 || (fraction == 0.5 && coord >= 0.0) {
-                            hi
-                        } else {
-                            lo
-                        }
+                        fraction > 0.5 || (fraction == 0.5 && bracket.lo >= 0.0)
                     }
                     Modulation::Stochastic { .. } | Modulation::DitheredFeedback { .. } => {
-                        self.stochastic_code(lo + fraction)
+                        uniform(self.seed, 112, 0, self.tick) < fraction
                     }
+                };
+                if high {
+                    (bracket.hi, bracket.high)
+                } else {
+                    (bracket.lo, bracket.low)
                 }
             };
             if feedback {
-                self.residual = adjusted - self.calibration.value(code, self.step);
+                self.residual = adjusted - actual;
             }
             code
         };
         let change = code - self.code;
-        self.code = code;
-        for transient in &mut self.transients {
-            transient.transition(change);
+        if change != 0.0 {
+            self.code = code;
+            self.target = self.gain * self.transfer.value(code, self.step);
+            for transient in &mut self.transients {
+                transient.transition(change);
+            }
         }
         change
-    }
-
-    fn target(&self) -> f64 {
-        self.gain * self.transfer.value(self.code, self.step)
     }
 
     fn switching_integral(&mut self, dt: f64) -> f64 {
@@ -299,7 +318,10 @@ impl<'a> Actuator<'a> {
     }
 
     fn integrate(&mut self, target: f64, dt: f64) -> f64 {
-        let interval = crate::dynamics::first_order(self.endpoint, target, dt, self.tau);
+        let step = self
+            .cached_transition
+            .get(dt, |dt| FirstOrderStep::new(dt, self.tau));
+        let interval = step.advance(self.endpoint, target);
         self.endpoint = interval.endpoint;
         interval.mean * dt
     }
@@ -356,7 +378,7 @@ impl<'a> Actuator<'a> {
                 }
                 let boundary = if next >= end - tolerance { end } else { next };
                 let dt = boundary - cursor;
-                integral += self.integrate(self.target(), dt);
+                integral += self.integrate(self.target, dt);
                 switching_phase_s += self.switching_integral(dt);
                 cursor = boundary;
                 if cursor == end {
@@ -366,7 +388,7 @@ impl<'a> Actuator<'a> {
         } else {
             let change = self.update_code(command);
             activity = change.abs();
-            integral = self.integrate(self.target(), dt);
+            integral = self.integrate(self.target, dt);
             switching_phase_s = self
                 .switch_signed_phase
                 .mul_add(change, self.switch_phase * activity)

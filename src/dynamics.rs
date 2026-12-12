@@ -2,6 +2,31 @@
 use crate::noise::Interval;
 use crate::numeric::lerp;
 
+/// A bounded exact-cadence cache, useful for logged intervals that are
+/// usually uniform but may include arbitrary gaps or partial DAC ticks.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StepCache<T> {
+    last: Option<(u64, T)>,
+}
+
+impl<T: Copy> StepCache<T> {
+    pub(crate) const fn new() -> Self {
+        Self { last: None }
+    }
+
+    pub(crate) fn get(&mut self, dt: f64, make: impl FnOnce(f64) -> T) -> T {
+        let key = dt.to_bits();
+        match self.last {
+            Some((cached, value)) if cached == key => value,
+            _ => {
+                let value = make(dt);
+                self.last = Some((key, value));
+                value
+            }
+        }
+    }
+}
+
 /// Exact coefficients of a constant-input first-order system over one interval.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstOrderStep {
