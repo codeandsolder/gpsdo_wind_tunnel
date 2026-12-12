@@ -1,7 +1,7 @@
 //! Shared reader for unquoted numeric measurement CSVs.
 use std::io::BufRead;
 
-pub(crate) struct NumericCsv<R> {
+pub struct NumericCsv<R> {
     reader: R,
     fields: Vec<String>,
     buffer: String,
@@ -9,7 +9,7 @@ pub(crate) struct NumericCsv<R> {
 }
 
 impl<R: BufRead> NumericCsv<R> {
-    pub(crate) fn new(mut reader: R) -> Result<Self, String> {
+    pub fn new(mut reader: R) -> Result<Self, String> {
         let mut header = String::new();
         if reader.read_line(&mut header).map_err(|e| e.to_string())? == 0 {
             return Err("empty measurement CSV".into());
@@ -27,7 +27,7 @@ impl<R: BufRead> NumericCsv<R> {
         })
     }
 
-    pub(crate) fn column(&self, name: &str) -> Result<usize, String> {
+    pub fn column(&self, name: &str) -> Result<usize, String> {
         let mut matches = self
             .fields
             .iter()
@@ -41,7 +41,7 @@ impl<R: BufRead> NumericCsv<R> {
 
     /// The selected column indices come from the header; a fixed array avoids
     /// allocating a separate vector of fields for every sample.
-    pub(crate) fn next<const N: usize>(
+    pub fn next<const N: usize>(
         &mut self,
         columns: [usize; N],
     ) -> Result<Option<[&str; N]>, String> {
@@ -81,7 +81,7 @@ impl<R: BufRead> NumericCsv<R> {
     }
 }
 
-pub(crate) fn number(value: &str, name: &str) -> Result<f64, String> {
+pub fn number(value: &str, name: &str) -> Result<f64, String> {
     let v = value
         .parse::<f64>()
         .map_err(|_| format!("invalid numeric column {name}"))?;
@@ -92,7 +92,7 @@ pub(crate) fn number(value: &str, name: &str) -> Result<f64, String> {
     }
 }
 
-pub(crate) fn optional_number(value: &str, name: &str) -> Result<Option<f64>, String> {
+pub fn optional_number(value: &str, name: &str) -> Result<Option<f64>, String> {
     if value.is_empty() {
         Ok(None)
     } else {

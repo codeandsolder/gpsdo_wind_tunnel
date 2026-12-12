@@ -426,10 +426,10 @@ fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>,
             .chunks(chunk)
             .map(|group| {
                 scope.spawn(move || {
+                    let mut cfg = cfg.clone();
                     group
                         .iter()
                         .map(|&seed| {
-                            let mut cfg = cfg.clone();
                             cfg.seed = seed;
                             let rows = run(&cfg)?;
                             summarize(

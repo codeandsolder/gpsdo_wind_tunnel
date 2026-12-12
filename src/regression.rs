@@ -18,14 +18,14 @@ impl Qr {
         if columns.is_empty() || count < columns.len() || columns.iter().any(|c| c.len() < count) {
             return Err("invalid regression dimensions".into());
         }
-        let mut q: Vec<Vec<f64>> = Vec::new();
         let n = columns.len();
+        let mut q: Vec<Vec<f64>> = Vec::with_capacity(n);
         let mut r = vec![vec![0.0; n]; n];
-        let mut scales = Vec::new();
+        let mut scales = Vec::with_capacity(n);
         let mut min_diag = 1.0_f64;
         for (j, col) in columns.iter().enumerate() {
             let col = &col[..count];
-            let scale = dot(col, col).sqrt();
+            let scale = col.iter().copied().fold(0.0, f64::hypot);
             if !scale.is_finite() || scale <= 0.0 {
                 return Err("unexcited regression column".into());
             }
@@ -58,7 +58,10 @@ impl Qr {
             min_diag,
         })
     }
-    pub(crate) fn solve(&self, y: &[f64]) -> Vec<f64> {
+    pub(crate) fn solve(&self, y: &[f64]) -> Result<Vec<f64>, String> {
+        if self.q.first().is_none_or(|q| q.len() != y.len()) || y.iter().any(|v| !v.is_finite()) {
+            return Err("invalid regression observation vector".into());
+        }
         let n = self.q.len();
         let mut x: Vec<_> = self.q.iter().map(|q| dot(q, y)).collect();
         for j in (0..n).rev() {
@@ -66,6 +69,10 @@ impl Qr {
             x[j] = (x[j] - known) / self.r[j][j];
         }
         x.iter_mut().zip(&self.scales).for_each(|(v, s)| *v /= s);
-        x
+        if x.iter().all(|v| v.is_finite()) {
+            Ok(x)
+        } else {
+            Err("nonfinite regression coefficients".into())
+        }
     }
 }

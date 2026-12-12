@@ -229,7 +229,7 @@ fn fit_candidate(
         .map(|o| (o.value - base[o.index][o.sensor]) * o.weight)
         .collect();
     let qr = Qr::new(&design, training.len())?;
-    let coefficients = qr.solve(&y);
+    let coefficients = qr.solve(&y)?;
     if coefficients.iter().any(|v| !v.is_finite()) || coefficients[0] <= 0.0 {
         return Err("nonpositive heater gain or nonfinite thermal coefficients".into());
     }

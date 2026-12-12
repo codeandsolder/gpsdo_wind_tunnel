@@ -1,6 +1,7 @@
 //! Convert exact-reference station comparisons into simulator error traces.
 //! Do not reconstruct a 1 Hz absolute reference from sparse published clocks.
 use crate::numeric::count_f64;
+use crate::numeric_csv::{NumericCsv, number, optional_number};
 use crate::replay::{ReplaySample, ReplayTrace};
 use crate::station::Report;
 use num_traits::ToPrimitive;
@@ -66,7 +67,6 @@ fn read_epochs(
         "learned_weights_wet_prior" => "learned_wet_clock_s",
         _ => return Err("unknown station replay variant".into()),
     };
-    use crate::numeric_csv::{NumericCsv, number, optional_number};
     let mut csv = NumericCsv::new(reader)?;
     let columns = [
         csv.column("time_s")?,

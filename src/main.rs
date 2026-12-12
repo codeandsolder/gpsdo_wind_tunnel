@@ -22,13 +22,24 @@ fn write_json(path: &Path, v: &impl Serialize) -> Result<(), Box<dyn std::error:
     w.flush()?;
     Ok(())
 }
+/// Format a present numeric CSV cell without allocating a temporary string.
+struct OptionalCell(Option<f64>);
+
+impl std::fmt::Display for OptionalCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(value) = self.0 {
+            write!(f, "{value:.15e}")?;
+        }
+        Ok(())
+    }
+}
+
 fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Error>> {
     let mut w = BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         w,
         "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage,core_phase_s,core_fractional_frequency,output_delay_s,receiver_delay_s,supply_v,actuator_code_activity,actuator_switching_phase_s"
     )?;
-    let opt = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
     for r in rows {
         writeln!(
             w,
@@ -43,10 +54,10 @@ fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Err
             r.oven_c,
             r.crystal_c,
             r.heater_w,
-            opt(r.fix_phase_s),
-            opt(r.fix_frequency),
-            opt(r.fix_sigma_s),
-            opt(r.fix_age_s),
+            OptionalCell(r.fix_phase_s),
+            OptionalCell(r.fix_frequency),
+            OptionalCell(r.fix_sigma_s),
+            OptionalCell(r.fix_age_s),
             r.satellites,
             r.receiver_epoch,
             r.outage,

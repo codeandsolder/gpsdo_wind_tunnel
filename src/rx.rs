@@ -26,7 +26,11 @@ pub fn rf_budget(rx: &Receiver) -> RfBudget {
     let mut loss = 0.0;
     for stage in &rx.stages {
         if stage.noise_figure_db > 0.0 {
-            let term = (stage.noise_figure_db * DB_TO_NEPER).exp_m1().ln() - gain_db * DB_TO_NEPER;
+            let term = f64::mul_add(
+                gain_db,
+                -DB_TO_NEPER,
+                (stage.noise_figure_db * DB_TO_NEPER).exp_m1().ln(),
+            );
             let high = log_factor.max(term);
             let low = log_factor.min(term);
             log_factor = high + (low - high).exp().ln_1p();

@@ -4,6 +4,7 @@
 //! the interval-integrated processes used by the simulator.
 use crate::config::Scenario;
 use crate::numeric::count_f64;
+use crate::numeric_csv::{NumericCsv, number, optional_number};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
@@ -154,7 +155,6 @@ impl Options {
 /// Invalid header, grid, timestamps or nonfinite measurements.
 pub fn read_phase(reader: impl BufRead, opt: &Options) -> Result<Vec<Option<f64>>, String> {
     opt.validate()?;
-    use crate::numeric_csv::{NumericCsv, number, optional_number};
     let mut csv = NumericCsv::new(reader)?;
     let columns = [csv.column("time_s")?, csv.column(&opt.phase_column)?];
     let mut origin = None;

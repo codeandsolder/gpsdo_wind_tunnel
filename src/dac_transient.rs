@@ -347,7 +347,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             .zip(&analog)
             .map(|(i, a)| i.observed_phase_s - a)
             .collect();
-        let coefficients = qr.solve(&y);
+        let coefficients = qr.solve(&y)?;
         let training = compare(&intervals, &analog, &columns, &coefficients, 0, cut);
         let rms = training.phase_increment_rms_s;
         if !rms.is_finite() || coefficients.iter().any(|v| !v.is_finite()) {
