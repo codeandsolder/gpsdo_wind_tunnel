@@ -202,3 +202,120 @@ impl SquareSum {
         self.scale * self.normalized.sqrt()
     }
 }
+
+/// Independently scaled online two-variable moments. Correlation and
+/// regression use dimensionless centered sums without forming a product
+/// of physical variances or an unrepresentable physical covariance.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Bivariate {
+    pub n: u64,
+    scale: [f64; 2],
+    mean: [f64; 2],
+    m2: [f64; 3],
+}
+
+impl Bivariate {
+    pub fn add(&mut self, values: [f64; 2]) -> Result<(), String> {
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err("nonfinite bivariate sample".into());
+        }
+        self.n = self
+            .n
+            .checked_add(1)
+            .ok_or("bivariate sample count overflow")?;
+        let mut ratios = [1.0; 2];
+        for i in 0..2 {
+            if values[i].abs() > self.scale[i] {
+                ratios[i] = self.scale[i] / values[i].abs();
+                self.scale[i] = values[i].abs();
+                self.mean[i] *= ratios[i];
+            }
+        }
+        self.m2[0] *= ratios[0].powi(2);
+        self.m2[1] *= ratios[1].powi(2);
+        self.m2[2] *= ratios[0] * ratios[1];
+        let scaled: [f64; 2] = std::array::from_fn(|i| {
+            if self.scale[i] > 0.0 {
+                values[i] / self.scale[i]
+            } else {
+                0.0
+            }
+        });
+        let delta: [f64; 2] = std::array::from_fn(|i| scaled[i] - self.mean[i]);
+        for (mean, d) in self.mean.iter_mut().zip(delta) {
+            *mean += d / count_f64(self.n);
+        }
+        self.m2[0] = delta[0].mul_add(scaled[0] - self.mean[0], self.m2[0]);
+        self.m2[1] = delta[1].mul_add(scaled[1] - self.mean[1], self.m2[1]);
+        self.m2[2] = delta[0].mul_add(scaled[1] - self.mean[1], self.m2[2]);
+        Ok(())
+    }
+
+    pub fn mean(self) -> Option<[f64; 2]> {
+        (self.n > 0).then(|| std::array::from_fn(|i| self.scale[i] * self.mean[i].clamp(-1.0, 1.0)))
+    }
+
+    pub fn covariance(self) -> Result<Option<[f64; 3]>, String> {
+        if self.n < 2 {
+            return Ok(None);
+        }
+        let count = count_f64(self.n - 1);
+        let [sx, sy] = self.scale;
+        let [xx, yy, xy] = self.m2;
+        let cov = [
+            positive_product([xx.max(0.0), sx, sx], [count]),
+            positive_product([yy.max(0.0), sy, sy], [count]),
+            positive_product([xy.abs(), sx, sy], [count]).copysign(xy),
+        ];
+        if cov.iter().any(|v| !v.is_finite()) {
+            return Err("unrepresentable sample covariance".into());
+        }
+        Ok(Some(cov))
+    }
+
+    pub fn correlation(self) -> Option<f64> {
+        let [xx, yy, xy] = self.m2;
+        (xx > 0.0 && yy > 0.0).then(|| (xy / xx.sqrt() / yy.sqrt()).clamp(-1.0, 1.0))
+    }
+
+    pub fn slope(self) -> Option<f64> {
+        (self.n >= 3 && self.m2[0] > 0.0)
+            .then(|| {
+                positive_product(
+                    [self.m2[2].abs(), self.scale[1]],
+                    [self.m2[0], self.scale[0]],
+                )
+                .copysign(self.m2[2])
+            })
+            .filter(|s| s.is_finite())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bivariate;
+
+    #[test]
+    fn bivariate_regression_and_correlation_survive_incompatible_physical_scales()
+    -> Result<(), String> {
+        let mut stats = Bivariate::default();
+        for x in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+            stats.add([x * 1e150, x * -1e-150])?;
+        }
+        let cov = stats.covariance()?.ok_or("missing covariance")?;
+        assert!((cov[0] / 1e300 - 2.5).abs() < 1e-13);
+        assert!((cov[1] / 1e-300 - 2.5).abs() < 1e-13);
+        assert!((cov[2] + 2.5).abs() < 1e-13);
+        assert!((stats.correlation().ok_or("missing correlation")? + 1.0).abs() < 1e-13);
+        assert!((stats.slope().ok_or("missing slope")? / 1e-300 + 1.0).abs() < 1e-13);
+
+        let mut huge = Bivariate::default();
+        for x in [-1e200, 0.0, 1e200] {
+            huge.add([x, x])?;
+        }
+        assert!(huge.covariance().is_err());
+        assert!((huge.slope().ok_or("missing slope")? - 1.0).abs() < 1e-13);
+        assert!((huge.correlation().ok_or("missing correlation")? - 1.0).abs() < 1e-13);
+        Ok(())
+    }
+}

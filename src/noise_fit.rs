@@ -3,7 +3,7 @@
 //! Uniformly sampled phase observations determine the noise parameters. Exact continuous-time Allan variance kernels correspond to
 //! the interval-integrated processes used by the simulator.
 use crate::config::Scenario;
-use crate::numeric::{Moments as ScalarMoments, SquareSum, count_f64, positive_product};
+use crate::numeric::{Bivariate, Moments as ScalarMoments, SquareSum, count_f64, positive_product};
 use crate::numeric_csv::{NumericCsv, number, optional_number};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
@@ -178,33 +178,21 @@ pub fn read_phase(reader: impl BufRead, opt: &Options) -> Result<Vec<Option<f64>
     Ok(samples)
 }
 
-#[derive(Debug, Default)]
-struct Moments {
-    n: usize,
-    mx: f64,
-    my: f64,
-    xx: f64,
-    xy: f64,
-}
-impl Moments {
-    fn add(&mut self, x: f64, y: f64) {
-        self.n += 1;
-        let dx = x - self.mx;
-        let dy = y - self.my;
-        self.mx += dx / count_f64(self.n);
-        self.my += dy / count_f64(self.n);
-        self.xx = dx.mul_add(x - self.mx, self.xx);
-        self.xy = dx.mul_add(y - self.my, self.xy);
-    }
-}
-fn drift(samples: &[Option<f64>], dt: f64) -> Option<f64> {
-    let mut m = Moments::default();
+fn drift(samples: &[Option<f64>], dt: f64) -> Result<f64, String> {
+    let mut m = Bivariate::default();
     for (i, p) in samples.windows(2).enumerate() {
         if let [Some(a), Some(b)] = p {
-            m.add((count_f64(i) + 0.5) * dt, (b - a) / dt);
+            let difference = b - a;
+            let frequency = if difference.is_finite() {
+                difference / dt
+            } else {
+                b / dt - a / dt
+            };
+            m.add([(count_f64(i) + 0.5) * dt, frequency])?;
         }
     }
-    (m.n >= 3 && m.xx > 0.0).then_some(m.xy / m.xx)
+    m.slope()
+        .ok_or("insufficient or unrepresentable training frequency drift".into())
 }
 #[derive(Debug, Clone, Copy)]
 struct Allan {
@@ -222,7 +210,6 @@ fn arcs(samples: &[Option<f64>]) -> Vec<&[Option<f64>]> {
 }
 fn allan(arcs: &[&[Option<f64>]], dt: f64, lag: usize, aging: f64) -> Result<Allan, String> {
     let tau = dt * count_f64(lag);
-    let mut terms = 0;
     let mut disjoint = 0;
     let mut stats = ScalarMoments::default();
     for arc in arcs {
@@ -237,12 +224,11 @@ fn allan(arcs: &[&[Option<f64>]], dt: f64, lag: usize, aging: f64) -> Result<All
             let last = arc[i + 2 * lag].unwrap_or_default();
             let difference = crate::metrics::allan_difference(first, middle, last, tau);
             stats.add(aging.mul_add(-tau, difference) * std::f64::consts::FRAC_1_SQRT_2)?;
-            terms += 1;
         }
     }
     Ok(Allan {
         deviation: stats.rms().unwrap_or(0.0),
-        terms,
+        terms: stats.n,
         disjoint,
     })
 }
@@ -277,7 +263,13 @@ fn fit_components(
         .fold(0.0_f64, f64::max);
     let known_peak = observations
         .iter()
-        .map(|(tau, _, _)| known * Component::WhitePhase.root_kernel(*tau))
+        .map(|(tau, _, _)| {
+            if known == 0.0 {
+                0.0
+            } else {
+                known * Component::WhitePhase.root_kernel(*tau)
+            }
+        })
         .fold(0.0_f64, f64::max);
     let scale = if peak == 0.0 { known_peak } else { peak };
     let roots: Vec<Vec<f64>> = components
@@ -401,7 +393,7 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
     let (training, heldout) = samples.split_at(cut);
     let dt = opt.sample_period_s;
     let aging = if opt.remove_linear_frequency_drift {
-        drift(training, dt).ok_or("insufficient training data to estimate frequency drift")?
+        drift(training, dt)?
     } else {
         0.0
     };
@@ -446,7 +438,9 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
     for (tau, tr, he) in observations {
         let mut sum = SquareSum::default();
         for c in &fitted {
-            sum.add(c.amplitude * c.component.root_kernel(tau));
+            if c.amplitude > 0.0 {
+                sum.add(c.amplitude * c.component.root_kernel(tau));
+            }
         }
         let prediction = sum.norm();
         et.add(relative_variance_error(prediction, tr.deviation, scale)?)?;
@@ -473,7 +467,7 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
         maximum_kernel_cosine:max_cos,iterations,converged,
         assumptions:vec![
             "Phase samples are seconds of error relative to a stated reference. Any reference noise or environmental effects in the record can be attributed to the fitted model; this is not automatically intrinsic oscillator noise.".into(),
-            "Exact continuous-time Allan variance kernels for independent white phase observation noise, white FM, Brownian FM and stationary OU FM. Fit uses relative variance residuals equally weighted by lag. Overlapping Allan estimates are correlated; disjoint counts are coverage diagnostics, not statistical confidence intervals.".into(),
+            "Exact continuous-time Allan variance kernels for independent white phase observation noise, white FM, Brownian FM and stationary OU FM. Fit uses relative variance residuals equally weighted by lag, with a variance floor relative to the largest observed training variance (1e-12 of that variance). Overlapping Allan estimates are correlated; disjoint counts are coverage diagnostics, not statistical confidence intervals.".into(),
             "Chronological training only; held-out phase records are not used in fitting or drift removal. Missing samples break continuous arcs. Optional training frequency drift removal can absorb random-walk or environmental trends, not necessarily deterministic aging.".into(),
             "High kernel cosine or comparable fit errors can indicate non-identifiability. Model extrapolation beyond observed lags is not qualified. White phase measurement noise and removed drift are reported, not automatically injected as oscillator frequency noise.".into(),
         ]})
