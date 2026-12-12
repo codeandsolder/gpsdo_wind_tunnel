@@ -401,3 +401,48 @@ fn metrics_preserve_large_representable_rms_without_squaring_raw_values() -> Res
     assert!(report.stability[0].overlapping_adev.abs() < f64::MIN_POSITIVE);
     Ok(())
 }
+
+#[test]
+fn ionosphere_free_weights_survive_extreme_precision_ratios() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        config::Signal,
+        signal::{ionosphere_scale, weights},
+    };
+    let mut signals = [
+        Signal {
+            cn0_offset_db: 100.0,
+            ..Signal::default()
+        },
+        Signal {
+            carrier_hz: 1_227_600_000.0,
+            cn0_offset_db: -100.0,
+            ..Signal::default()
+        },
+        Signal {
+            carrier_hz: 1_176_450_000.0,
+            cn0_offset_db: -100.0,
+            ..Signal::default()
+        },
+    ];
+    let dual = weights(&signals, 0b011).ok_or("missing extreme dual-band weights")?;
+    let a = ionosphere_scale(signals[0].carrier_hz);
+    let b = ionosphere_scale(signals[1].carrier_hz);
+    assert!((dual[0] - b / (b - a)).abs() < 1e-12);
+    let all = weights(&signals, 0b111).ok_or("missing extreme three-band weights")?;
+    assert!((all.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    assert!(
+        signals
+            .iter()
+            .zip(all)
+            .map(|(s, w)| w * ionosphere_scale(s.carrier_hz))
+            .sum::<f64>()
+            .abs()
+            < 1e-12
+    );
+    for signal in &mut signals {
+        signal.code_rms_bandwidth_hz *= 1e155;
+    }
+    let scaled = weights(&signals, 0b111).ok_or("missing weights after common rescaling")?;
+    assert!(all.iter().zip(scaled).all(|(a, b)| (a - b).abs() < 1e-12));
+    Ok(())
+}

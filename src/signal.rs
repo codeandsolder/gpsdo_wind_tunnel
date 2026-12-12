@@ -52,35 +52,46 @@ pub fn weights(signals: &[Signal], mask: u16) -> Option<[f64; MAX_SIGNALS]> {
     if mask.count_ones() < 2 {
         return None;
     }
-    let mut precision = [0.0; MAX_SIGNALS];
+    let mut log_precision = [f64::NEG_INFINITY; MAX_SIGNALS];
     let mut scale = [0.0; MAX_SIGNALS];
-    let mut total = 0.0;
-    let mut mean = 0.0;
     for (i, s) in signals.iter().enumerate() {
         if mask & (1 << i) == 0 {
             continue;
         }
-        // Common code noise constants cancel out of the constrained solve.
-        let p = s.code_rms_bandwidth_hz.powi(2) * 10_f64.powf(s.cn0_offset_db / 10.0)
-            / s.dll_bandwidth_hz;
+        let p = (std::f64::consts::LN_10 / 10.0).mul_add(
+            s.cn0_offset_db,
+            2.0 * s.code_rms_bandwidth_hz.ln() - s.dll_bandwidth_hz.ln(),
+        );
         let a = ionosphere_scale(s.carrier_hz);
-        precision[i] = p;
+        if !p.is_finite() || !a.is_finite() || a <= 0.0 || s.carrier_hz <= 0.0 {
+            return None;
+        }
+        log_precision[i] = p;
         scale[i] = a;
-        total += p;
-        mean = p.mul_add(a, mean);
     }
-    mean /= total;
-    let variance = precision
-        .iter()
-        .zip(scale)
-        .map(|(&p, a)| p * (a - mean).powi(2))
-        .sum::<f64>()
-        / total;
-    if !variance.is_finite() || variance <= 0.0 {
-        return None;
+    // Cauchy-Binet expansion of the two-constraint weighted normal equations:
+    // the optimum is a mixture of two-band IF combinations, weighted by
+    // p_i p_j (a_j-a_i)^2. This avoids subtracting nearly equal moments
+    // when the strongest band dominates the precision by many decades.
+    let pairs = || {
+        (0..signals.len()).flat_map(|i| {
+            (i + 1..signals.len()).filter_map(move |j| {
+                let d = scale[j] - scale[i];
+                let log_weight = 2.0_f64.mul_add(d.abs().ln(), log_precision[i] + log_precision[j]);
+                log_weight.is_finite().then_some((i, j, d, log_weight))
+            })
+        })
+    };
+    let max_log = pairs().map(|(_, _, _, log)| log).reduce(f64::max)?;
+    let mut total = 0.0;
+    for (i, j, d, log_weight) in pairs() {
+        let w = (log_weight - max_log).exp();
+        total += w;
+        result[i] = w.mul_add(scale[j] / d, result[i]);
+        result[j] = w.mul_add(-scale[i] / d, result[j]);
     }
-    for i in 0..signals.len() {
-        result[i] = precision[i] / total * (1.0 - mean * (scale[i] - mean) / variance);
+    for w in &mut result {
+        *w /= total;
     }
     // Reject numerically unresolved constraints (e.g. extreme precision ratios).
     let gain = result.iter().sum::<f64>();

@@ -366,6 +366,7 @@ impl ReceiverFrontEnd {
 pub struct GnssReceiver<'a> {
     cfg: &'a Scenario,
     channels: Vec<Channel>,
+    combination_weights: Vec<Option<[f64; signal::MAX_SIGNALS]>>,
     site: Vec3,
     assumed_site: Vec3,
     up: Vec3,
@@ -386,6 +387,7 @@ struct ChannelContext<'a> {
     up: Vec3,
     budget: RfBudget,
     multipath: &'a crate::multipath::Resolved,
+    combination_weights: &'a [Option<[f64; signal::MAX_SIGNALS]>],
     epoch: ReceiverEpoch,
     iono: f64,
     tropo: f64,
@@ -592,7 +594,7 @@ impl ChannelContext<'_> {
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
         let (bands, mask) = self.track_bands(ch, &geometry);
-        let Some(weights) = signal::weights(&r.signals, mask) else {
+        let Some(weights) = self.combination_weights[usize::from(mask)] else {
             ch.reset_arc();
             return None;
         };
@@ -700,6 +702,9 @@ impl<'a> GnssReceiver<'a> {
             channels: (0..count)
                 .map(|_| Channel::new(cfg.rx.signals.len(), &multipath))
                 .collect(),
+            combination_weights: (0..=signal::full_mask(cfg.rx.signals.len()))
+                .map(|mask| signal::weights(&cfg.rx.signals, mask))
+                .collect(),
             site,
             assumed_site: add(site, cfg.site.survey_error_m),
             up,
@@ -754,6 +759,7 @@ impl<'a> GnssReceiver<'a> {
             up: self.up,
             budget: self.budget,
             multipath: &self.multipath,
+            combination_weights: &self.combination_weights,
             epoch,
             iono,
             tropo,
