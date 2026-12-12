@@ -4,7 +4,7 @@
 //! geometry, neutral atmosphere and first-order ionosphere. Their variograms
 //! characterize the remaining code/phase multipath and tracking noise.
 use crate::ephemeris::Epoch;
-use crate::numeric::{count_f64, floor_bin};
+use crate::numeric::{Bivariate, count_f64, floor_bin};
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
 use num_traits::ToPrimitive;
@@ -45,39 +45,13 @@ pub fn multipath_combinations(
     std::array::from_fn(|i| f64::mul_add(a[i], iono_free, code_m[i] - carrier_m[i]))
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-struct Covariance {
-    n: u64,
-    mean: [f64; 2],
-    m2: [f64; 3],
-}
-impl Covariance {
-    fn add(&mut self, x: [f64; 2]) {
-        self.n += 1;
-        let delta = std::array::from_fn::<_, 2, _>(|i| x[i] - self.mean[i]);
-        for (m, d) in self.mean.iter_mut().zip(delta) {
-            *m += d / count_f64(self.n);
-        }
-        self.m2[0] = f64::mul_add(delta[0], x[0] - self.mean[0], self.m2[0]);
-        self.m2[1] = f64::mul_add(delta[1], x[1] - self.mean[1], self.m2[1]);
-        self.m2[2] = f64::mul_add(delta[0], x[1] - self.mean[1], self.m2[2]);
-    }
-    fn summary(&self) -> CovarianceSummary {
-        let covariance = if self.n > 1 {
-            Some(self.m2.map(|x| x / count_f64(self.n - 1)))
-        } else {
-            None
-        };
-        let correlation = covariance.and_then(|[x, y, xy]| {
-            (x > 0.0 && y > 0.0).then(|| (xy / (x * y).sqrt()).clamp(-1.0, 1.0))
-        });
-        CovarianceSummary {
-            count: self.n,
-            mean: (self.n > 0).then_some(self.mean),
-            covariance,
-            correlation,
-        }
-    }
+fn summary(stats: Bivariate) -> Result<CovarianceSummary, String> {
+    Ok(CovarianceSummary {
+        count: stats.n,
+        mean: stats.mean(),
+        covariance: stats.covariance()?,
+        correlation: stats.correlation(),
+    })
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CovarianceSummary {
@@ -130,8 +104,8 @@ struct Point {
 }
 struct LagAccumulator {
     lag: usize,
-    aggregate: Covariance,
-    bins: BTreeMap<i32, Covariance>,
+    aggregate: Bivariate,
+    bins: BTreeMap<i32, Bivariate>,
 }
 struct Analyzer {
     cfg: CalibrationConfig,
@@ -140,7 +114,7 @@ struct Analyzer {
     last_epoch: Option<i64>,
     history: BTreeMap<String, VecDeque<Point>>,
     lags: Vec<LagAccumulator>,
-    cn0: Covariance,
+    cn0: Bivariate,
     documents: u64,
     epochs: u64,
     matched: u64,
@@ -173,7 +147,7 @@ impl Analyzer {
             .iter()
             .map(|&lag| LagAccumulator {
                 lag,
-                aggregate: Covariance::default(),
+                aggregate: Bivariate::default(),
                 bins: BTreeMap::new(),
             })
             .collect();
@@ -184,7 +158,7 @@ impl Analyzer {
             last_epoch: None,
             history: BTreeMap::new(),
             lags,
-            cn0: Covariance::default(),
+            cn0: Bivariate::default(),
             documents: 0,
             epochs: 0,
             matched: 0,
@@ -221,7 +195,7 @@ impl Analyzer {
         phase_cycles: [f64; 2],
         lli: [u8; 2],
         cn0: Option<[f64; 2]>,
-    ) {
+    ) -> Result<(), String> {
         if lli.iter().any(|v| v & 1 != 0) {
             self.slips += 1;
             self.history.remove(sat);
@@ -229,17 +203,16 @@ impl Analyzer {
         if lli.iter().any(|v| v & 2 != 0) {
             self.half_cycle += 1;
             self.history.remove(sat);
-            return;
+            return Ok(());
         }
         let phase = std::array::from_fn(|i| phase_cycles[i] * C / self.frequency[i]);
         let mp = multipath_combinations(code, phase, self.frequency);
         if !mp.iter().all(|v| v.is_finite()) {
-            self.history.remove(sat);
-            return;
+            return Err(format!("nonfinite multipath combination for {sat}"));
         }
         self.matched += 1;
         if let Some(cn0) = cn0 {
-            self.cn0.add(cn0);
+            self.cn0.add(cn0)?;
         }
         let history = self.history.entry(sat.into()).or_default();
         if history.back().is_some_and(|last| last.index + 1 != index) {
@@ -257,11 +230,11 @@ impl Analyzer {
                 continue;
             }
             let delta = std::array::from_fn(|i| (mp[i] - old.mp[i]) / 2.0_f64.sqrt());
-            lag.aggregate.add(delta);
+            lag.aggregate.add(delta)?;
             if let Some((a, b)) = cn0.zip(old.cn0) {
                 let min = a[0].min(a[1]).min(b[0]).min(b[1]);
                 if let Some(bin) = floor_bin(min, 5) {
-                    lag.bins.entry(bin).or_default().add(delta);
+                    lag.bins.entry(bin).or_default().add(delta)?;
                 }
             }
         }
@@ -269,6 +242,7 @@ impl Analyzer {
         if history.len() > self.lags.last().map_or(0, |l| l.lag) {
             history.pop_front();
         }
+        Ok(())
     }
     fn report(self) -> Result<CalibrationReport, String> {
         if self.matched == 0 || self.lags.iter().all(|l| l.aggregate.n < 2) {
@@ -277,18 +251,24 @@ impl Analyzer {
         let lags: Vec<_> = self
             .lags
             .into_iter()
-            .map(|l| LagStatistics {
-                lag_s: count_f64(l.lag) * self.cfg.period_s,
-                aggregate: l.aggregate.summary(),
-                by_min_cn0_dbhz: l.bins.into_iter().map(|(k, v)| (k, v.summary())).collect(),
+            .map(|l| {
+                Ok(LagStatistics {
+                    lag_s: count_f64(l.lag) * self.cfg.period_s,
+                    aggregate: summary(l.aggregate)?,
+                    by_min_cn0_dbhz: l
+                        .bins
+                        .into_iter()
+                        .map(|(k, v)| Ok((k, summary(v)?)))
+                        .collect::<Result<_, String>>()?,
+                })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         let fit = std::array::from_fn(|band| fit_variogram(&lags, band));
         let joint = refit_lags(&lags, None)?;
         Ok(CalibrationReport{signals:self.cfg.signals,frequency_hz:self.frequency,period_s:self.cfg.period_s,
             documents:self.documents,epochs:self.epochs,matched_observations:self.matched,carrier_arcs:self.arcs,
-            flagged_lock_losses:self.slips,rejected_half_cycle:self.half_cycle,cn0_dbhz:self.cn0.summary(),
-            cn0_second_minus_first_mean_db:(self.cn0.n>0).then_some(self.cn0.mean[1]-self.cn0.mean[0]),
+            flagged_lock_losses:self.slips,rejected_half_cycle:self.half_cycle,cn0_dbhz:summary(self.cn0)?,
+            cn0_second_minus_first_mean_db:self.cn0.mean().map(|[a, b]| b-a),
             lags,effective_variogram_fit:fit,effective_joint_fit:joint,assumptions:vec![
                 "GPS RINEX 3, explicit GPS timestamps, exact sample cadence; selected paired code/carrier observations only.".into(),
                 "Code-minus-carrier multipath combinations cancel geometry, clocks, neutral atmosphere and first-order ionosphere. Carrier ambiguities and constant hardware biases cancel only within uninterrupted arcs.".into(),
@@ -345,19 +325,23 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
     if points.len() < 3 {
         return None;
     }
-    let low = points.first()?.0 / 10.0;
-    let high = points.last()?.0 * 10.0;
+    let low = points.first()?.0.ln() - 10.0_f64.ln();
+    let high = points.last()?.0.ln() + 10.0_f64.ln();
+    let scale = points.iter().map(|(_, v)| *v).fold(f64::INFINITY, f64::min);
     let mut best = None::<VariogramFit>;
     for step in 0..=160 {
-        let tau = low * (high / low).powf(f64::from(step) / 160.0);
+        let tau = crate::numeric::lerp(low, high, f64::from(step) / 160.0).exp();
+        if !tau.is_finite() || tau <= 0.0 {
+            continue;
+        }
         let mut aa = 0.0;
         let mut ab = 0.0;
         let mut bb = 0.0;
         let mut ay = 0.0;
         let mut by = 0.0;
         for &(t, v) in &points {
-            let a = 1.0 / v;
-            let b = -(-t / tau).exp_m1() / v;
+            let a = scale / v;
+            let b = a * -(-t / tau).exp_m1();
             aa = f64::mul_add(a, a, aa);
             ab = f64::mul_add(a, b, ab);
             bb = f64::mul_add(b, b, bb);
@@ -376,14 +360,25 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
         for (white, ou) in candidates {
             let err = (points
                 .iter()
-                .map(|&(t, v)| (f64::mul_add(ou, -(-t / tau).exp_m1(), white) / v - 1.0).powi(2))
+                .map(|&(t, v)| {
+                    f64::mul_add(
+                        f64::mul_add(ou, -(-t / tau).exp_m1(), white),
+                        scale / v,
+                        -1.0,
+                    )
+                    .powi(2)
+                })
                 .sum::<f64>()
                 / count_f64(points.len()))
             .sqrt();
-            if err.is_finite() && best.as_ref().is_none_or(|b| err < b.relative_rms_error) {
+            if err.is_finite()
+                && (white * scale).is_finite()
+                && (ou * scale).is_finite()
+                && best.as_ref().is_none_or(|b| err < b.relative_rms_error)
+            {
                 best = Some(VariogramFit {
-                    white_variance_m2: white,
-                    ou_variance_m2: ou,
+                    white_variance_m2: white * scale,
+                    ou_variance_m2: ou * scale,
                     ou_tau_s: tau,
                     relative_rms_error: err,
                     tau_at_search_boundary: step == 0 || step == 160,
@@ -420,7 +415,7 @@ fn consume(reader: impl BufRead, analyzer: &mut Analyzer) -> Result<(), String> 
                         [Some(a), Some(b)] => Some([a, b]),
                         _ => None,
                     };
-                    analyzer.point(&o.satellite, index, [a, b], [c, d], o.lli, cn0);
+                    analyzer.point(&o.satellite, index, [a, b], [c, d], o.lli, cn0)?;
                 }
             }
         }
@@ -444,4 +439,38 @@ pub fn analyze(
         analyzer.history.clear();
     }
     analyzer.report()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CovarianceSummary, LagStatistics, fit_variogram};
+    #[test]
+    fn scalar_variogram_fit_is_invariant_to_absolute_variance_units() -> Result<(), String> {
+        let lags = |scale: f64| {
+            [0.1_f64, 0.5, 1.0, 5.0, 10.0, 50.0]
+                .into_iter()
+                .map(|lag_s| {
+                    let v = scale * 0.8_f64.mul_add(-(-lag_s / 5.0).exp_m1(), 0.2);
+                    LagStatistics {
+                        lag_s,
+                        aggregate: CovarianceSummary {
+                            count: 100,
+                            mean: Some([0.0; 2]),
+                            covariance: Some([v, v, 0.0]),
+                            correlation: Some(0.0),
+                        },
+                        by_min_cn0_dbhz: std::collections::BTreeMap::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let reference = fit_variogram(&lags(1.0), 0).ok_or("missing reference fit")?;
+        for scale in [1e-250, 1e250] {
+            let fitted = fit_variogram(&lags(scale), 0).ok_or("missing scaled fit")?;
+            assert!((fitted.white_variance_m2 / scale - reference.white_variance_m2).abs() < 1e-12);
+            assert!((fitted.ou_variance_m2 / scale - reference.ou_variance_m2).abs() < 1e-12);
+            assert!((fitted.ou_tau_s / reference.ou_tau_s - 1.0).abs() < 1e-12);
+        }
+        Ok(())
+    }
 }

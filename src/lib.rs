@@ -23,6 +23,7 @@ mod numeric;
 mod numeric_csv;
 pub mod orbit;
 pub mod plant;
+mod projected;
 mod regression;
 pub mod replay;
 pub mod response;

@@ -248,17 +248,21 @@ fn welch_rejects_overflow_and_trace_analysis_rejects_invalid_cadence() -> Result
         segment_samples: 8,
         hop_samples: 4,
     };
+    let signal = |values| Signal {
+        name: "phase",
+        unit: "s",
+        values,
+    };
+    let dc = welch(&[signal(&values)], cfg)?;
     assert!(
-        welch(
-            &[Signal {
-                name: "phase",
-                unit: "s",
-                values: &values
-            }],
-            cfg
-        )
-        .is_err()
+        dc.auto[0]
+            .density
+            .iter()
+            .all(|v| v.abs() < f64::MIN_POSITIVE)
     );
+    let alternating =
+        std::array::from_fn::<_, 8, _>(|i| Some(if i % 2 == 0 { f64::MAX } else { -f64::MAX }));
+    assert!(welch(&[signal(&alternating)], cfg).is_err());
     let mut scenario = short_scenario();
     let rows = run(&scenario)?;
     scenario.receiver_period_steps = 0;
@@ -686,4 +690,69 @@ fn prepared_coupling_uses_exact_interval_means_and_endpoint_states() -> Result<(
     let next = coupling.advance(plant.state(), 0.0, 2.0, 2)?;
     assert!((next.output_delay_s + (-1.0_f64).exp() - 1.0).abs() < 1e-14);
     Ok(())
+}
+
+#[test]
+fn welch_normalizes_before_squaring_and_keeps_transfer_below_psd_range() -> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
+    let n = 64;
+    let cfg = WelchConfig {
+        step_s: 1.0,
+        segment_samples: n,
+        hop_samples: n,
+    };
+    for amplitude in [1e-200, 1e150] {
+        let x: Vec<_> = (0..128)
+            .map(|i| Some(amplitude * (std::f64::consts::TAU * f64::from(i) / 8.0).cos()))
+            .collect();
+        let y: Vec<_> = x.iter().map(|v| v.map(|v| 3.0 * v)).collect();
+        let spectrum = welch(
+            &[
+                Signal {
+                    name: "x",
+                    unit: "V",
+                    values: &x,
+                },
+                Signal {
+                    name: "y",
+                    unit: "V",
+                    values: &y,
+                },
+            ],
+            cfg,
+        )?;
+        let bin = 8;
+        assert!((spectrum.cross[0].coherence[bin].ok_or("missing coherence")? - 1.0).abs() < 1e-12);
+        assert!(
+            (spectrum.cross[0].transfer_real[bin].ok_or("missing transfer")? - 3.0).abs() < 1e-12
+        );
+        if amplitude > 1.0 {
+            let power = spectrum.auto[0].density.iter().sum::<f64>() * spectrum.resolution_hz;
+            assert!(((power / amplitude) / amplitude - 0.5).abs() < 1e-12);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn welch_treats_nonfinite_samples_as_errors_not_missing_windows() {
+    use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
+    let mut x = [Some(0.0); 16];
+    x[1] = Some(f64::INFINITY);
+    let signal = Signal {
+        name: "x",
+        unit: "V",
+        values: &x,
+    };
+    assert!(
+        welch(
+            &[signal],
+            WelchConfig {
+                step_s: 1.0,
+                segment_samples: 8,
+                hop_samples: 8
+            }
+        )
+        .is_err()
+    );
 }
