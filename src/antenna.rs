@@ -335,25 +335,19 @@ impl Antennas {
         matches.next().is_none().then_some(found)
     }
     fn receiver(&self, serial: &str, time_s: f64) -> Option<&Antenna> {
-        let mut matches = self
+        let valid = self
             .receivers
             .iter()
             .filter(|a| time_s >= a.start_s && time_s <= a.end_s);
-        let valid: Vec<_> = matches.by_ref().collect();
-        let exact: Vec<_> = valid
-            .iter()
-            .copied()
-            .filter(|a| !a.serial.is_empty() && a.serial == serial)
-            .collect();
-        match exact.as_slice() {
-            [a] => Some(*a),
-            [] => {
-                let mut generic = valid.into_iter().filter(|a| a.serial.is_empty());
-                let found = generic.next()?;
-                generic.next().is_none().then_some(found)
-            }
-            _ => None,
+        let mut exact = valid
+            .clone()
+            .filter(|a| !a.serial.is_empty() && a.serial == serial);
+        if let Some(found) = exact.next() {
+            return exact.next().is_none().then_some(found);
         }
+        let mut generic = valid.filter(|a| a.serial.is_empty());
+        let found = generic.next()?;
+        generic.next().is_none().then_some(found)
     }
 
     pub(crate) fn corrections(

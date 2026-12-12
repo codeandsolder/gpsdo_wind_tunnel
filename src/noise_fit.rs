@@ -258,7 +258,17 @@ fn residual(columns: &[Vec<f64>], x: &[f64], y: &[f64]) -> Vec<f64> {
 /// Column normalization makes amplitudes in different units comparable.
 /// Return squared amplitudes, convergence, iteration count and kernel cosine.
 fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64), String> {
-    let scale: Vec<_> = columns.iter().map(|c| dot(c, c).sqrt()).collect();
+    if y.iter().any(|v| !v.is_finite())
+        || columns
+            .iter()
+            .any(|c| c.len() != y.len() || c.iter().any(|v| !v.is_finite()))
+    {
+        return Err("invalid Allan least-squares system".into());
+    }
+    let scale: Vec<_> = columns
+        .iter()
+        .map(|c| c.iter().copied().fold(0.0, f64::hypot))
+        .collect();
     if scale.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err("unresolved Allan kernel column".into());
     }
@@ -297,12 +307,18 @@ fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64),
         let mut next = step(&accelerated);
         let mut residuals = residual(&normalized, &next, y);
         let mut cost = dot(&residuals, &residuals);
+        if !cost.is_finite() {
+            return Err("nonfinite Allan fit objective".into());
+        }
         if cost > objective * (1.0 + 1e-13) {
             momentum = 1.0;
             accelerated.clone_from(&solution);
             next = step(&accelerated);
             residuals = residual(&normalized, &next, y);
             cost = dot(&residuals, &residuals);
+            if !cost.is_finite() {
+                return Err("nonfinite Allan fit objective after restart".into());
+            }
         }
         // Check the projected gradient at the actual iterate, rather than
         // mistaking a small accelerated step for optimality.
@@ -384,27 +400,23 @@ fn fit_components(
             )
         })
         .collect();
+    let scale = weights.iter().copied().fold(0.0_f64, f64::max);
     let columns: Vec<Vec<_>> = components
         .iter()
         .map(|c| {
             observations
                 .iter()
                 .zip(&weights)
-                .map(|((tau, _, _), w)| w * c.kernel(*tau))
+                .map(|((tau, _, _), w)| (w / scale) * c.kernel(*tau))
                 .collect()
         })
         .collect();
     let (vars, converged, iterations, max_cos) = if max_var == 0.0 && known == 0.0 {
         (vec![0.0; components.len()], true, 0, 0.0)
     } else {
-        // Rescale columns before the normalizer to avoid overflow in dot
-        // products for very small measured phase errors.
-        let scale = weights.iter().copied().fold(0.0_f64, f64::max);
-        let scaled: Vec<Vec<_>> = columns
-            .iter()
-            .map(|c| c.iter().map(|v| v / scale).collect())
-            .collect();
-        let (x, converged, iterations, max_cos) = nnls(&scaled, &y)?;
+        // Normalize the weights before multiplying by kernels, not afterwards:
+        // the unnormalized products can overflow for small measured errors.
+        let (x, converged, iterations, max_cos) = nnls(&columns, &y)?;
         (
             x.into_iter().map(|v| v / scale).collect(),
             converged,
