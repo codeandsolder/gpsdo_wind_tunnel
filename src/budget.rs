@@ -65,20 +65,17 @@ impl SampledOu {
         }
     }
 
-    fn power(&self, dt: f64, f: Frequency, gain: f64) -> f64 {
+    fn amplitude(&self, dt: f64, f: Frequency, gain: f64) -> f64 {
         let denominator = f.pole(self.step.response).norm();
         positive_product(
             [
-                2.0,
-                dt,
-                self.sigma,
+                std::f64::consts::SQRT_2,
+                dt.sqrt(),
                 self.sigma,
                 self.step.innovation,
-                self.step.innovation,
-                gain,
                 gain,
             ],
-            [denominator, denominator],
+            [denominator],
         )
     }
 }
@@ -98,7 +95,7 @@ impl IntegratedSource {
         }
     }
 
-    fn power(&self, dt: f64, f: Frequency, gain: f64, conversion: f64) -> f64 {
+    fn amplitude(&self, dt: f64, f: Frequency, gain: f64, conversion: f64) -> f64 {
         if self.sigma == 0.0 || gain == 0.0 || conversion == 0.0 {
             return 0.0;
         }
@@ -110,15 +107,11 @@ impl IntegratedSource {
         let amplitude = coeff.bridge.hypot(h.norm());
         positive_product(
             [
-                2.0,
-                dt,
-                self.sigma,
+                std::f64::consts::SQRT_2,
+                dt.sqrt(),
                 self.sigma,
                 gain,
-                gain,
                 conversion.abs(),
-                conversion.abs(),
-                amplitude,
                 amplitude,
             ],
             [],
@@ -183,7 +176,7 @@ impl<'a> BudgetModel<'a> {
         })
     }
 
-    fn thermal_power(&self, cycles: f64, clock: crate::response::ClockTransfers) -> [f64; 2] {
+    fn thermal_amplitude(&self, cycles: f64, clock: crate::response::ClockTransfers) -> [f64; 2] {
         let t = &self.cfg.thermal;
         let dt = self.cfg.step_s;
         let ambient_enabled = t.ambient_noise_k > 0.0 && (self.slope != 0.0 || self.tempco != 0.0);
@@ -192,8 +185,8 @@ impl<'a> BudgetModel<'a> {
             return [0.0; 2];
         }
         let m = self.cfg.receiver_period_steps;
-        let mut ambient = 0.0;
-        let mut sensor = 0.0;
+        let mut ambient = SquareSum::default();
+        let mut sensor = SquareSum::default();
         for k in 0..m {
             let (base_cycles, average) = trailing_average(cycles, k, m);
             let f = Frequency::new(base_cycles);
@@ -203,74 +196,79 @@ impl<'a> BudgetModel<'a> {
             if ambient_enabled {
                 let path = common * thermal.ambient_complex
                     + clock.reference_bias * Complex::from(self.tempco);
-                ambient += self.ambient.power(dt, f, path.norm());
+                ambient.add(self.ambient.amplitude(dt, f, path.norm()));
             }
             if sensor_enabled {
-                sensor += white_power(
+                sensor += white_amplitude(
                     t.sensor_noise_k,
                     dt,
                     (common * thermal.sensor_complex).norm(),
                 );
             }
         }
-        [ambient, sensor]
+        [ambient.norm(), sensor.norm()]
     }
 
-    fn source_psd(&self, frequency_hz: f64) -> Option<[f64; SOURCES.len()]> {
+    fn source_amplitudes(&self, frequency_hz: f64) -> Option<[f64; SOURCES.len()]> {
         let o = &self.cfg.oscillator;
         let cycles = frequency_hz * self.period;
         let f = Frequency::new(cycles);
         let clock = self.linear.clock(frequency_hz)?;
         let free = clock.free_frequency;
         let reference = clock.reference;
-        let [ambient, sensor] = self.thermal_power(cycles, clock);
-        let flicker = self
-            .flicker
-            .iter()
-            .map(|mode| mode.power(self.period, f, free, 1.0))
-            .sum();
-        let rf_delay = self
-            .rf_delay
-            .iter()
-            .map(|mode| mode.power(self.period, f, reference))
-            .sum();
+        let [ambient, sensor] = self.thermal_amplitude(cycles, clock);
+        let flicker = square_norm(
+            self.flicker
+                .iter()
+                .map(|mode| mode.amplitude(self.period, f, free, 1.0)),
+        );
+        let rf_delay = square_norm(
+            self.rf_delay
+                .iter()
+                .map(|mode| mode.amplitude(self.period, f, reference)),
+        );
         // Brownian FM bridge and endpoint innovations are independent.
         let (sin, cos) = (PI * cycles).sin_cos();
         let rw = positive_product(
             [
-                2.0,
-                o.rw_fm,
+                std::f64::consts::SQRT_2,
                 o.rw_fm,
                 self.period,
-                self.period,
                 free,
-                free,
-                (cos * 0.5).hypot(sin / 12.0_f64.sqrt()).powi(2),
+                (cos * 0.5).hypot(sin / 12.0_f64.sqrt()),
             ],
-            [sin.abs(), sin.abs()],
+            [sin.abs()],
         );
         Some([
-            white_power(o.white_fm_1s, 1.0, free),
+            white_amplitude(o.white_fm_1s, 1.0, free),
             flicker,
             rw,
             self.supply
-                .power(self.period, f, free, o.supply_tempco_per_v),
-            white_power(o.actuator_noise, 1.0, free),
+                .amplitude(self.period, f, free, o.supply_tempco_per_v),
+            white_amplitude(o.actuator_noise, 1.0, free),
             ambient,
             sensor,
-            white_power(
+            white_amplitude(
                 self.cfg.rx.timestamp_jitter_s,
                 self.period,
                 clock.measurement,
             ),
-            self.common_clock.power(self.period, f, reference),
+            self.common_clock.amplitude(self.period, f, reference),
             rf_delay,
         ])
     }
 }
 
-fn white_power(sigma: f64, dt: f64, gain: f64) -> f64 {
-    positive_product([2.0, dt, sigma, sigma, gain, gain], [])
+fn white_amplitude(sigma: f64, dt: f64, gain: f64) -> f64 {
+    positive_product([std::f64::consts::SQRT_2, dt.sqrt(), sigma, gain], [])
+}
+
+fn square_norm(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut norm = SquareSum::default();
+    for value in values {
+        norm.add(value);
+    }
+    norm.norm()
 }
 
 /// M-point trailing boxcar at one alias of the receiver frequency.
@@ -355,16 +353,18 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
     let root_df = df.sqrt();
     for k in 0..bins {
         let f = (count_f64(k) + 0.5) * df;
-        let psd = model.source_psd(f).ok_or("missing linear transfer")?;
-        if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        let amplitudes = model
+            .source_amplitudes(f)
+            .ok_or("missing linear transfer")?;
+        if amplitudes.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("nonfinite linear noise spectrum".into());
         }
-        let amplitudes = psd.map(f64::sqrt);
         for (&tau, row) in taus_s.iter().zip(&mut variance) {
             let window = (PI * (f * tau)).sin();
-            let weighting = 8.0_f64.sqrt() * window.powi(2);
+            let window = window.abs();
             for (sum, amplitude) in row.iter_mut().zip(amplitudes) {
-                let value = positive_product([amplitude, weighting, root_df], [tau]);
+                let value =
+                    positive_product([amplitude, 8.0_f64.sqrt(), window, window, root_df], [tau]);
                 if !value.is_finite() {
                     return Err("unrepresentable integrated Allan contribution".into());
                 }
@@ -420,7 +420,10 @@ fn spectrum_points(model: &BudgetModel<'_>, nyquist: f64) -> Result<Vec<BudgetPo
         let f = (low.ln() + (nyquist.ln() - low.ln()) * f64::from(k) / 511.0)
             .exp()
             .min(nyquist);
-        let psd = model.source_psd(f).ok_or("missing linear transfer")?;
+        let amplitudes = model
+            .source_amplitudes(f)
+            .ok_or("missing linear transfer")?;
+        let psd = amplitudes.map(|a| a * a);
         if psd.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Err("nonfinite output noise spectrum".into());
         }

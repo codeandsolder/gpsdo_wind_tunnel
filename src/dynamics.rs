@@ -13,7 +13,12 @@ pub struct FirstOrderStep {
 
 impl FirstOrderStep {
     pub fn new(dt: f64, tau: f64) -> Self {
-        Self::from_ratio(dt / tau)
+        let ratio = dt / tau;
+        let mut step = Self::from_ratio(ratio);
+        if ratio.is_infinite() {
+            step.mean_gain = tau / dt;
+        }
+        step
     }
 
     pub fn from_ratio(r: f64) -> Self {

@@ -1503,9 +1503,9 @@ fn integer_intervention_rejects_rounded_source() -> Result<(), String> {
 fn analytical_noise_budget_preserves_tiny_nonzero_allan_deviation() -> Result<(), String> {
     let mut cfg = no_noise();
     cfg.controller.mode = ControlMode::FreeRunning;
-    cfg.oscillator.white_fm_1s = 1e-162;
+    cfg.oscillator.white_fm_1s = 1e-200;
     let budget = gpsdo_wind_tunnel::budget::analyze(&cfg, &[10.0], 4096)?;
-    assert!((budget.allan[0].total_adev / 1e-162 - 1.0 / 10.0_f64.sqrt()).abs() < 0.02);
+    assert!((budget.allan[0].total_adev / 1e-200 - 1.0 / 10.0_f64.sqrt()).abs() < 1e-6);
     Ok(())
 }
 
