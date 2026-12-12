@@ -1,4 +1,5 @@
 //! Isolated, sampled phase-modulation characterization of the tuning path.
+//!
 //! The comparison is an ideal continuous actuator with the same analog gain
 //! and pole. Neither GNSS nor intrinsic oscillator noise enters this test.
 use crate::{
@@ -127,7 +128,7 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
         let b = ideal.advance(opt.command, start, dt);
         let error = a.mean - b.mean;
         if i >= warmup {
-            phase += error * dt;
+            phase = error.mul_add(dt, phase);
             phase_samples.push(phase);
             freq_samples.push(error);
             activity += a.code_activity;
@@ -189,12 +190,12 @@ pub fn characterize(cfg: &Scenario, opt: Options) -> Result<ResultData, String> 
         .collect();
     let mut peaks: Vec<_> = points
         .windows(3)
-        .filter_map(|p| {
+        .filter(|&p| {
             (p[1].phase_psd_rad2_per_hz > p[0].phase_psd_rad2_per_hz
                 && p[1].phase_psd_rad2_per_hz >= p[2].phase_psd_rad2_per_hz
                 && p[1].phase_psd_rad2_per_hz > 0.0)
-                .then(|| p[1].clone())
         })
+        .map(|p| p[1].clone())
         .collect();
     peaks.sort_by(|a, b| b.phase_psd_rad2_per_hz.total_cmp(&a.phase_psd_rad2_per_hz));
     peaks.truncate(10);

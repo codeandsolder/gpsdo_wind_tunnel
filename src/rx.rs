@@ -12,6 +12,7 @@ pub struct RfBudget {
     pub noise_figure_db: f64,
     pub implementation_loss_db: f64,
 }
+#[must_use = "the returned cascade budget determines receiver sensitivity"]
 pub fn rf_budget(rx: &Receiver) -> RfBudget {
     let mut gain = 1.0;
     let mut factor = 1.0;
@@ -77,7 +78,7 @@ impl Channel {
             hatch_age: 0.0,
         }
     }
-    fn reset_arc(&mut self) {
+    const fn reset_arc(&mut self) {
         self.mask = 0;
         self.hatch = None;
         self.hatch_age = 0.0;
@@ -153,7 +154,7 @@ fn track_band(
     let dll_tau = 1.0 / (4.0 * signal.dll_bandwidth_hz);
     let pll_tau = 1.0 / (4.0 * signal.pll_bandwidth_hz);
     let track = |prev: Option<f64>, target: f64, tau: f64| {
-        prev.map_or(target, |v| v + -(-dt / tau).exp_m1() * (target - v))
+        prev.map_or(target, |v| (-(-dt / tau).exp_m1()).mul_add(target - v, v))
     };
     let code_track = track(band.code_track, code, dll_tau);
     let carrier_track = track(band.carrier_track, carrier, pll_tau);
@@ -247,30 +248,36 @@ impl ReceiverFrontEnd {
     pub(crate) fn delay(&mut self, cfg: &Scenario, epoch: ReceiverEpoch) -> f64 {
         let mut delay = epoch.extra_delay_s - cfg.rx.calibrated_delay_s;
         for (i, (state, stage)) in self.states.iter_mut().zip(&cfg.rx.stages).enumerate() {
-            delay += stage.delay_s
-                + stage.delay_tempco_s_per_k * (epoch.temperature_c - cfg.thermal.ambient_c)
-                + state.advance(
-                    stage.delay_noise_s,
-                    stage.delay_correlation_s,
-                    epoch.dt,
-                    normal(cfg.seed, 4, i as u64, epoch.sample),
-                );
+            delay += f64::mul_add(
+                stage.delay_tempco_s_per_k,
+                epoch.temperature_c - cfg.thermal.ambient_c,
+                stage.delay_s,
+            ) + state.advance(
+                stage.delay_noise_s,
+                stage.delay_correlation_s,
+                epoch.dt,
+                normal(cfg.seed, 4, i as u64, epoch.sample),
+            );
         }
         delay
     }
     pub(crate) fn timestamp(&self, cfg: &Scenario, epoch: ReceiverEpoch, phase: f64) -> f64 {
         quantize(
-            phase + cfg.rx.timestamp_jitter_s * normal(cfg.seed, 18, 0, epoch.sample),
+            cfg.rx
+                .timestamp_jitter_s
+                .mul_add(normal(cfg.seed, 18, 0, epoch.sample), phase),
             cfg.rx.timestamp_resolution_s,
         )
     }
     pub(crate) fn variance(&self, rx: &Receiver, dt: f64) -> (f64, f64) {
-        let phase = rx.timestamp_jitter_s.powi(2)
-            + rx.timestamp_resolution_s.powi(2) / 12.0
-            + rx.stages
-                .iter()
-                .map(|s| s.delay_noise_s.powi(2))
-                .sum::<f64>();
+        let phase = rx.timestamp_jitter_s.mul_add(
+            rx.timestamp_jitter_s,
+            rx.timestamp_resolution_s.powi(2) / 12.0,
+        ) + rx
+            .stages
+            .iter()
+            .map(|s| s.delay_noise_s.powi(2))
+            .sum::<f64>();
         let rate = 2.0
             * rx.stages
                 .iter()
@@ -325,6 +332,7 @@ impl<'a> GnssReceiver<'a> {
         })
     }
 
+    #[must_use = "the returned slice contains the most recent receiver observations"]
     pub fn observations(&self) -> &[Observation] {
         &self.observations
     }
@@ -437,9 +445,10 @@ impl<'a> GnssReceiver<'a> {
             ) / (true_distance + norm(estimated_vector));
             let iono_mapping = signal::ionosphere_mapping(sin_el, s.ionosphere_shell_height_m);
             let tropo_mapping = signal::troposphere_mapping(sin_el);
-            let nondispersive = geometric
-                + C * (phase_s - clock - clock_residual - common + delay)
-                + tropo * tropo_mapping;
+            let nondispersive = tropo.mul_add(
+                tropo_mapping,
+                geometric + C * (phase_s - clock - clock_residual - common + delay),
+            );
             let mut bands: [Option<BandMeasurement>; MAX_SIGNALS] = [None; MAX_SIGNALS];
             let mut mask = 0_u16;
             for (b, (state, signal)) in ch.bands.iter_mut().zip(&r.signals).enumerate() {
@@ -452,10 +461,14 @@ impl<'a> GnssReceiver<'a> {
                     seed,
                     key ^ signal.carrier_hz.to_bits().rotate_left(17),
                     cn0_dbhz + signal.cn0_offset_db + signal.elevation_gain.relative_db(sin_el),
-                    nondispersive + dispersive + mp.code_m[b] / sin_el + C * signal.code_bias_s,
-                    nondispersive - dispersive
-                        + mp.carrier_m[b] / sin_el
-                        + C * signal.carrier_bias_s,
+                    C.mul_add(
+                        signal.code_bias_s,
+                        nondispersive + dispersive + mp.code_m[b] / sin_el,
+                    ),
+                    C.mul_add(
+                        signal.carrier_bias_s,
+                        nondispersive - dispersive + mp.carrier_m[b] / sin_el,
+                    ),
                 );
                 if bands[b].is_some() {
                     mask |= 1 << b;
@@ -477,15 +490,21 @@ impl<'a> GnssReceiver<'a> {
                     continue;
                 };
                 let w = weights[b];
-                raw_code += w * band.code;
-                raw_carrier += w * band.carrier;
-                delta = delta.zip(band.delta).map(|(a, d)| a + w * d);
+                raw_code = f64::mul_add(w, band.code, raw_code);
+                raw_carrier = f64::mul_add(w, band.carrier, raw_carrier);
+                delta = delta.zip(band.delta).map(|(a, d)| f64::mul_add(w, d, a));
                 code_var += (w * band.code_sigma).powi(2);
                 // OU tracking noise: adjacent differences are correlated.
-                carrier_var += 2.0
-                    * (w * band.carrier_sigma).powi(2)
-                    * -(-4.0 * r.signals[b].pll_bandwidth_hz * dt).exp_m1();
-                dispersive_gain += w * signal::ionosphere_scale(r.signals[b].carrier_hz);
+                carrier_var = f64::mul_add(
+                    (2.0 * (w * band.carrier_sigma).powi(2)),
+                    -(-4.0 * r.signals[b].pll_bandwidth_hz * dt).exp_m1(),
+                    carrier_var,
+                );
+                dispersive_gain = f64::mul_add(
+                    w,
+                    signal::ionosphere_scale(r.signals[b].carrier_hz),
+                    dispersive_gain,
+                );
                 cn0_dbhz = cn0_dbhz.min(band.cn0_dbhz);
             }
             // A slipped individual band may reacquire at the same epoch.
@@ -502,7 +521,7 @@ impl<'a> GnssReceiver<'a> {
                     ch.hatch_age = (ch.hatch_age + dt).min(r.hatch_window_s);
                     let alpha = (dt / ch.hatch_age).min(1.0);
                     ch.hatch.zip(delta).map_or(raw_code, |(old, d)| {
-                        alpha * raw_code + (1.0 - alpha) * (old + d)
+                        f64::mul_add((1.0 - alpha), old + d, alpha * raw_code)
                     })
                 }
             };
@@ -510,18 +529,19 @@ impl<'a> GnssReceiver<'a> {
             // Shared atmosphere is accounted for in the joint covariance
             // rather than being incorrectly averaged as independent noise.
             let mp_variance = self.multipath.combination_variance(weights, dt, sin_el);
-            let sigma = (code_var
-                + s.ephemeris_sigma_m.powi(2)
-                + (C * s.satellite_clock_sigma_s).powi(2)
-                + mp_variance.code_m2)
+            let sigma = ((C * s.satellite_clock_sigma_s).mul_add(
+                C * s.satellite_clock_sigma_s,
+                code_var + s.ephemeris_sigma_m.powi(2),
+            ) + mp_variance.code_m2)
                 .sqrt()
                 .max(1e-6);
-            let rate_sigma = (carrier_var
-                + 2.0 * s.ephemeris_sigma_m.powi(2) * -(-dt / s.ephemeris_correlation_s).exp_m1()
-                + 2.0
-                    * (C * s.satellite_clock_sigma_s).powi(2)
-                    * -(-dt / s.satellite_clock_correlation_s).exp_m1()
-                + mp_variance.carrier_difference_m2)
+            let rate_sigma = ((2.0 * (C * s.satellite_clock_sigma_s).powi(2)).mul_add(
+                -(-dt / s.satellite_clock_correlation_s).exp_m1(),
+                carrier_var
+                    + 2.0
+                        * s.ephemeris_sigma_m.powi(2)
+                        * -(-dt / s.ephemeris_correlation_s).exp_m1(),
+            ) + mp_variance.carrier_difference_m2)
                 .sqrt()
                 / dt;
             self.observations.push(Observation {
@@ -562,7 +582,9 @@ impl<'a> GnssReceiver<'a> {
             None
         };
         let (phase_var, rate_var) = self.front_end.variance(r, dt);
-        let common_phase_var = s.common_clock_sigma_s.powi(2) + phase_var;
+        let common_phase_var = s
+            .common_clock_sigma_s
+            .mul_add(s.common_clock_sigma_s, phase_var);
         let common_rate_var =
             2.0 * s.common_clock_sigma_s.powi(2) * -(-dt / s.common_clock_correlation_s).exp_m1()
                 / dt.powi(2)
@@ -612,8 +634,8 @@ fn qr_row(
         r[k][k] = norm;
         for j in k + 1..=MAX_COLUMNS {
             let old = r[k][j];
-            r[k][j] = c * old + s * row[j];
-            row[j] = c * row[j] - s * old;
+            r[k][j] = s.mul_add(row[j], c * old);
+            row[j] = s.mul_add(-old, c * row[j]);
         }
     }
 }
@@ -623,7 +645,7 @@ fn qr_row(
 /// augmented least-squares system with their Gaussian priors. For carrier
 /// increments, the caller supplies the corresponding rate-domain sigmas.
 /// A zero prior sigma disables the mode rather than creating infinite weight.
-#[must_use]
+#[must_use = "the returned solution contains the estimated receiver clock and position"]
 pub fn solve(
     obs: &[Observation],
     position: bool,

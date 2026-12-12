@@ -152,6 +152,7 @@ fn trace_value(trace: &[TracePoint], t: f64) -> f64 {
     a.value + (b.value - a.value) * (t - a.time_s) / (b.time_s - a.time_s)
 }
 impl<'a> Couplings<'a> {
+    #[must_use = "the returned coupling engine owns the disturbance state"]
     pub fn new(cfg: &'a [Coupling], seed: u64) -> Self {
         Self {
             cfg,
@@ -183,25 +184,28 @@ impl<'a> Couplings<'a> {
     ) -> Effects {
         let mut effects = Effects::default();
         for (i, (c, state)) in self.cfg.iter().zip(&mut self.state).enumerate() {
-            let input = match c.input {
-                Input::External => 0.0,
-                Input::AmbientC => plant.ambient_c,
-                Input::OvenC => plant.oven_c,
-                Input::CrystalC => plant.crystal_c,
-                Input::HeaterW => plant.heater_w,
-                Input::Command => command,
-                Input::SupplyV => plant.supply_v,
-            } - c.reference
-                + c.bias
-                + trace_value(&c.trace, time_s)
-                + c.sine_amplitude * (TAU * time_s / c.sine_period_s).sin()
-                + state.noise.advance(
-                    c.ou_sigma,
-                    c.ou_tau_s,
-                    dt,
-                    normal(self.seed, 200, i as u64, sample),
-                )
-                + c.sample_sigma * normal(self.seed, 201, i as u64, sample);
+            let input = f64::mul_add(
+                c.sample_sigma,
+                normal(self.seed, 201, i as u64, sample),
+                match c.input {
+                    Input::External => 0.0,
+                    Input::AmbientC => plant.ambient_c,
+                    Input::OvenC => plant.oven_c,
+                    Input::CrystalC => plant.crystal_c,
+                    Input::HeaterW => plant.heater_w,
+                    Input::Command => command,
+                    Input::SupplyV => plant.supply_v,
+                } - c.reference
+                    + c.bias
+                    + trace_value(&c.trace, time_s)
+                    + c.sine_amplitude * (TAU * time_s / c.sine_period_s).sin()
+                    + state.noise.advance(
+                        c.ou_sigma,
+                        c.ou_tau_s,
+                        dt,
+                        normal(self.seed, 200, i as u64, sample),
+                    ),
+            );
             for (output, states) in c.outputs.iter().zip(&mut state.outputs) {
                 let mut value = output.direct_gain * input;
                 for (pole, stored) in output.poles.iter().zip(states) {

@@ -26,6 +26,7 @@ pub struct Loop<'a> {
     filter_time_s: f64,
 }
 impl<'a> Loop<'a> {
+    #[must_use = "the returned controller owns its discipline state"]
     pub fn new(scenario: &'a Scenario) -> Self {
         let cfg = &scenario.controller;
         let bounds = crate::actuator::Actuator::command_bounds(&scenario.oscillator);
@@ -54,20 +55,19 @@ impl<'a> Loop<'a> {
         let dt = time_s - self.filter_time_s;
         let q = self.cfg.kalman_frequency_rw.powi(2);
         let w = self.cfg.kalman_phase_white_fm.powi(2);
-        self.x[0] += dt * self.x[1];
+        self.x[0] = dt.mul_add(self.x[1], self.x[0]);
         let p = self.p;
         self.p = [
             [
-                p[0][0]
-                    + dt * (p[0][1] + p[1][0])
-                    + dt * dt * p[1][1]
-                    + q * dt.powi(3) / 3.0
-                    + w * dt,
-                p[0][1] + dt * p[1][1] + q * dt.powi(2) / 2.0,
+                w.mul_add(
+                    dt,
+                    p[0][0] + dt * (p[0][1] + p[1][0]) + dt * dt * p[1][1] + q * dt.powi(3) / 3.0,
+                ),
+                dt.mul_add(p[1][1], p[0][1]) + q * dt.powi(2) / 2.0,
             ],
             [
-                p[1][0] + dt * p[1][1] + q * dt.powi(2) / 2.0,
-                p[1][1] + q * dt,
+                dt.mul_add(p[1][1], p[1][0]) + q * dt.powi(2) / 2.0,
+                q.mul_add(dt, p[1][1]),
             ],
         ];
         self.filter_time_s = time_s;
@@ -106,7 +106,7 @@ impl<'a> Loop<'a> {
                     .map(|p| (f - (applied_phase - p) / period, sigma.max(1e-15).powi(2)))
             });
         if let Some((rate, rate_variance)) =
-            rate.filter(|_| start >= self.filter_time_s - 1e-7 * period)
+            rate.filter(|_| start >= 1e-7f64.mul_add(-period, self.filter_time_s))
         {
             self.propagate(start.max(self.filter_time_s));
             let dt = fix.time_s - self.filter_time_s;
@@ -118,7 +118,7 @@ impl<'a> Loop<'a> {
             // Joint prior of end phase, end frequency and interval-average
             // frequency. Integrated random-walk and white FM enter both
             // observations, so their process-noise covariance is retained.
-            let phase_rate = p[0][1] + dt * p[1][1] + q * dt.powi(2) / 3.0 + w;
+            let phase_rate = dt.mul_add(p[1][1], p[0][1]) + q * dt.powi(2) / 3.0 + w;
             let freq_rate = p[1][1] + q * dt / 2.0;
             let mut joint = [
                 [self.p[0][0], self.p[0][1], phase_rate],
@@ -135,8 +135,10 @@ impl<'a> Loop<'a> {
             update(&mut self.x, &mut self.p, 0, phase, phase_variance);
         }
         let predicted_phase =
-            self.x[0] + (now - self.filter_time_s) * self.x[1] + self.actuator_phase;
-        self.command = (-self.x[1] - omega * predicted_phase).clamp(self.bounds[0], self.bounds[1]);
+            (now - self.filter_time_s).mul_add(self.x[1], self.x[0]) + self.actuator_phase;
+        self.command = omega
+            .mul_add(-predicted_phase, -self.x[1])
+            .clamp(self.bounds[0], self.bounds[1]);
     }
 }
 
@@ -154,7 +156,7 @@ fn update<const N: usize>(
     }
     let k: [f64; N] = std::array::from_fn(|i| p[i][idx] / denom);
     for (state, gain) in x.iter_mut().zip(k) {
-        *state += gain * innovation;
+        *state = f64::mul_add(gain, innovation, *state);
     }
     // Joseph form preserves positive semidefiniteness under roundoff.
     let old = *p;
@@ -163,10 +165,12 @@ fn update<const N: usize>(
     });
     *p = std::array::from_fn(|i| {
         std::array::from_fn(|j| {
-            (0..N)
-                .map(|a| (0..N).map(|b| m[i][a] * old[a][b] * m[j][b]).sum::<f64>())
-                .sum::<f64>()
-                + k[i] * variance * k[j]
+            (k[i] * variance).mul_add(
+                k[j],
+                (0..N)
+                    .map(|a| (0..N).map(|b| m[i][a] * old[a][b] * m[j][b]).sum::<f64>())
+                    .sum::<f64>(),
+            )
         })
     });
 }
@@ -179,9 +183,10 @@ impl Discipline for Loop<'_> {
         }
         if matches!(self.cfg.mode, ControlMode::Kalman) {
             let applied = self.actuator.advance(self.command, time_s - dt, dt);
-            self.actuator_phase += dt * applied.mean;
+            self.actuator_phase = dt.mul_add(applied.mean, self.actuator_phase);
             let epoch = (time_s / self.receiver_period_s).round();
-            if (time_s - epoch * self.receiver_period_s).abs() <= 1e-7 * self.receiver_period_s {
+            if epoch.mul_add(-self.receiver_period_s, time_s).abs() <= 1e-7 * self.receiver_period_s
+            {
                 self.actuator_history
                     .push_back((time_s, self.actuator_phase));
                 while self.actuator_history.len() > self.history_limit {
@@ -205,16 +210,17 @@ impl Discipline for Loop<'_> {
                 let ki = omega.powi(2);
                 // No integral accumulation during GNSS holdover, and conditional
                 // integration prevents actuator saturation wind-up.
-                let candidate = self.integral - ki * fix.phase_s * elapsed;
-                let raw = candidate - kp * fix.phase_s;
+                let candidate = (ki * fix.phase_s).mul_add(-elapsed, self.integral);
+                let raw = kp.mul_add(-fix.phase_s, candidate);
                 if (self.bounds[0]..=self.bounds[1]).contains(&raw)
                     || (raw > self.bounds[1] && fix.phase_s > 0.0)
                     || (raw < self.bounds[0] && fix.phase_s < 0.0)
                 {
                     self.integral = candidate;
                 }
-                self.command =
-                    (self.integral - kp * fix.phase_s).clamp(self.bounds[0], self.bounds[1]);
+                self.command = kp
+                    .mul_add(-fix.phase_s, self.integral)
+                    .clamp(self.bounds[0], self.bounds[1]);
                 self.command
             }
             ControlMode::Kalman => {

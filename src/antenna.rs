@@ -63,7 +63,7 @@ impl Pattern {
         let interp = |row: &[f64]| {
             let a = *row.get(i)?;
             let b = row.get(i + 1).copied().unwrap_or(a);
-            Some(a + (b - a) * f)
+            Some(f64::mul_add((b - a), f, a))
         };
         if self.dazi == 0.0 {
             return interp(&self.noazi);
@@ -73,7 +73,7 @@ impl Pattern {
         let f = a - j as f64;
         let v = interp(self.azimuth.get(j)?)?;
         let w = interp(self.azimuth.get(j + 1)?)?;
-        Some(v + (w - v) * f)
+        Some(f64::mul_add((w - v), f, v))
     }
 
     fn correction_m(&self, ray_body: Vec3) -> Option<f64> {
@@ -107,7 +107,7 @@ impl Default for Antenna {
     }
 }
 #[derive(Debug, Clone)]
-pub(crate) struct Antennas {
+pub struct Antennas {
     satellites: BTreeMap<String, Vec<Antenna>>,
     receivers: Vec<Antenna>,
 }
@@ -196,7 +196,7 @@ impl Antennas {
                 }
                 "SINEX CODE" => {
                     current.as_mut().ok_or("ANTEX model outside block")?.model =
-                        data.trim().to_owned()
+                        data.trim().to_owned();
                 }
                 "DAZI" => {
                     dazi = *numbers(data)?.first().ok_or("ANTEX DAZI missing")?;
@@ -204,7 +204,7 @@ impl Antennas {
                 "ZEN1 / ZEN2 / DZEN" => {
                     zenith = numbers(data)?
                         .try_into()
-                        .map_err(|_| "expected three ANTEX zenith values")?
+                        .map_err(|_| "expected three ANTEX zenith values")?;
                 }
                 "START OF FREQUENCY" => {
                     let name = data.trim().to_owned();
@@ -277,7 +277,8 @@ impl Antennas {
                                 .map(|v| v * 1e-3)
                                 .collect();
                         } else if let Ok(az) = prefix.parse::<f64>() {
-                            if p.dazi <= 0.0 || (az - p.azimuth.len() as f64 * p.dazi).abs() > 1e-7
+                            if p.dazi <= 0.0
+                                || (p.azimuth.len() as f64).mul_add(-p.dazi, az).abs() > 1e-7
                             {
                                 return Err("unordered ANTEX azimuth grid".into());
                             }
@@ -358,7 +359,7 @@ impl Antennas {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Basis {
+pub struct Basis {
     pub x: Vec3,
     pub y: Vec3,
     pub z: Vec3,
@@ -368,18 +369,18 @@ impl Basis {
         [dot(v, self.x), dot(v, self.y), dot(v, self.z)]
     }
 }
-pub(crate) fn cross(a: Vec3, b: Vec3) -> Vec3 {
+pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
     [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+        a[2].mul_add(-b[1], a[1] * b[2]),
+        a[0].mul_add(-b[2], a[2] * b[0]),
+        a[1].mul_add(-b[0], a[0] * b[1]),
     ]
 }
-pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
+pub fn unit(v: Vec3) -> Option<Vec3> {
     let n = norm(v);
     (n.is_finite() && n > 1e-12).then(|| scale(v, 1.0 / n))
 }
-pub(crate) fn local_basis(latitude_deg: f64, longitude_deg: f64) -> Basis {
+pub fn local_basis(latitude_deg: f64, longitude_deg: f64) -> Basis {
     let (sl, cl) = latitude_deg.to_radians().sin_cos();
     let (so, co) = longitude_deg.to_radians().sin_cos();
     Basis {
@@ -391,13 +392,15 @@ pub(crate) fn local_basis(latitude_deg: f64, longitude_deg: f64) -> Basis {
 
 /// Approximate Sun ECEF position for nominal yaw-steering, sufficient for
 /// centimetre-scale PCO projection. No EOP, yaw manoeuvre or eclipse model.
-pub(crate) fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
+pub fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3 {
     let d = origin.j2000_days(time_s);
     let tt = d + 51.184 / 86400.0;
-    let g = (357.528 + 0.9856003 * tt).to_radians();
-    let lon = (280.460 + 0.9856474 * tt + 1.915 * g.sin() + 0.020 * (2.0 * g).sin()).to_radians();
-    let obliquity = (23.439 - 0.0000004 * tt).to_radians();
-    let r = 149_597_870_700.0 * (1.00014 - 0.01671 * g.cos() - 0.00014 * (2.0 * g).cos());
+    let g = 0.9856003f64.mul_add(tt, 357.528).to_radians();
+    let lon = 0.020f64
+        .mul_add((2.0 * g).sin(), 280.460 + 0.9856474 * tt + 1.915 * g.sin())
+        .to_radians();
+    let obliquity = 0.0000004f64.mul_add(-tt, 23.439).to_radians();
+    let r = 149_597_870_700.0 * 0.00014f64.mul_add(-(2.0 * g).cos(), 1.00014 - 0.01671 * g.cos());
     let eci = scale(
         [
             lon.cos(),
@@ -406,11 +409,13 @@ pub(crate) fn sun_ecef(origin: Epoch, time_s: f64, gps_minus_utc_s: f64) -> Vec3
         ],
         r,
     );
-    let gmst = (280.46061837 + 360.98564736629 * (d - gps_minus_utc_s / 86400.0)).to_radians();
+    let gmst = 360.98564736629f64
+        .mul_add(d - gps_minus_utc_s / 86400.0, 280.46061837)
+        .to_radians();
     rotate_z(eci, -gmst)
 }
 
-pub(crate) fn satellite_basis(position: Vec3, sun: Vec3) -> Option<Basis> {
+pub fn satellite_basis(position: Vec3, sun: Vec3) -> Option<Basis> {
     let z = unit(scale(position, -1.0))?;
     let solar = unit(sub(sun, position))?;
     let y = unit(cross(z, solar))?;
@@ -420,7 +425,7 @@ pub(crate) fn satellite_basis(position: Vec3, sun: Vec3) -> Option<Basis> {
 
 /// Principal phase wind-up in cycles. Caller unwraps on each continuous arc.
 /// Receiver dipoles point north and west; ray is receiver -> satellite.
-pub(crate) fn windup_cycles(ray: Vec3, receiver: Basis, satellite: Basis) -> Option<f64> {
+pub fn windup_cycles(ray: Vec3, receiver: Basis, satellite: Basis) -> Option<f64> {
     let k = scale(ray, -1.0);
     let ds = sub(
         sub(satellite.x, scale(k, dot(k, satellite.x))),

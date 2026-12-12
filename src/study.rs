@@ -404,7 +404,7 @@ fn compare(a: &[Vec<(String, f64)>], b: &[Vec<(String, f64)>]) -> Vec<Effect> {
 fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>, String> {
     // Parallel independent seeds without relying on process-global RNG state.
     let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
+        .map_or(1, std::num::NonZero::get)
         .min(seeds.len())
         .min(4);
     let chunk = seeds.len().div_ceil(workers);

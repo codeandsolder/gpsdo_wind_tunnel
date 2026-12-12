@@ -129,8 +129,8 @@ pub fn apply(
                 + gain.relative_db((f64::from(bin.elevation_min_deg) + 5.0).to_radians().sin());
             let e = pred - observed;
             count += s.count;
-            sum += e * s.count as f64;
-            square += e * e * s.count as f64;
+            sum = f64::mul_add(e, s.count as f64, sum);
+            square = f64::mul_add((e * e), s.count as f64, square);
             bins += 1;
         }
         let train = profile
@@ -146,7 +146,7 @@ pub fn apply(
             training_bins: train,
             heldout_bins: bins,
             heldout_count: count,
-            heldout_mean_error_db: (count > 0).then(|| sum / count as f64),
+            heldout_mean_error_db: (count > 0).then_some(sum / count as f64),
             heldout_rms_error_db: (count > 0).then(|| (square / count as f64).sqrt()),
         });
     }

@@ -14,6 +14,7 @@ pub struct Stability {
 
 /// Overlapping Allan deviation, modified Allan deviation, TDEV and MTIE.
 /// O(N) per averaging time using prefix differences and monotonic deques.
+#[must_use = "the returned stability metrics are absent if the averaging interval is invalid"]
 pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
     if m == 0 || !dt.is_finite() || dt <= 0.0 || m > (phase.len().saturating_sub(1)) / 2 {
         return None;
@@ -24,7 +25,7 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
     let mut diffs = Vec::with_capacity(terms);
     for i in 0..terms {
         let d = (phase[i + 2 * m] - phase[i + m]) - (phase[i + m] - phase[i]);
-        sum += d * d;
+        sum = d.mul_add(d, sum);
         diffs.push(d);
     }
     let adev = (sum / (2.0 * terms as f64)).sqrt() / tau;
@@ -33,7 +34,7 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
         let mut ss = rolling * rolling;
         for i in m..diffs.len() {
             rolling += diffs[i] - diffs[i - m];
-            ss += rolling * rolling;
+            ss = rolling.mul_add(rolling, ss);
         }
         let count = diffs.len() - m + 1;
         Some((ss / (2.0 * count as f64)).sqrt() / (m as f64 * tau))
@@ -184,6 +185,7 @@ pub fn summarize(
     })
 }
 
+#[must_use = "the returned averaging intervals define the stability analysis"]
 pub fn default_taus(dt: f64) -> Vec<f64> {
     [
         1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,

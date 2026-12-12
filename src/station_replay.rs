@@ -29,7 +29,7 @@ impl Moments {
         self.count += 1;
         let d = v - self.mean;
         self.mean += d / self.count as f64;
-        self.m2 += d * (v - self.mean);
+        self.m2 = d.mul_add(v - self.mean, self.m2);
     }
     fn sigma(&self) -> Option<f64> {
         (self.count >= 2).then(|| (self.m2 / self.count as f64).max(0.0).sqrt())
@@ -126,7 +126,7 @@ fn read_epochs(
         }
         previous_time = Some(row.t);
         if let Some(rate) = row.rate {
-            integral += rate * observation_period;
+            integral = f64::mul_add(rate, observation_period, integral);
         } else {
             complete = false;
         }
@@ -206,10 +206,10 @@ pub fn export(
     let cut = report.options.training_end_s;
     let mut rate_moments = Moments::default();
     for row in &rows {
-        if row.t < cut {
-            if let Some(rate) = row.rate_error {
-                rate_moments.add(rate);
-            }
+        if row.t < cut
+            && let Some(rate) = row.rate_error
+        {
+            rate_moments.add(rate);
         }
     }
     let rate_sigma = rate_moments.sigma().map_or(0.0, |v| v.max(1e-18));
@@ -243,10 +243,10 @@ pub fn export(
         }
     }
     let trace=ReplayTrace{
-        label:format!("{} {} station-clock residual",report.options.station,variant),
+        label:format!("{} {variant} station-clock residual",report.options.station),
         reference:"Exact published precise-product receiver clock epochs; same-product consistency, not independent UTC".into(),
         epoch_label:format!("{} +{first} s",report.epoch_label),
-        provenance:format!("{}; training end {} s; offset removed={remove_training_offset}",report.options.provenance,cut),
+        provenance:format!("{}; training end {cut} s; offset removed={remove_training_offset}",report.options.provenance),
         period_s:reference_period_s,start_s:0.0,phase_sigma_s:sigma.max(1e-15),rate_sigma,samples,
     };
     trace.validate(reference_period_s)?;

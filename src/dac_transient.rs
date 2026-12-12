@@ -195,8 +195,8 @@ fn compare(
         let error = intervals[i].observed_phase_s - predicted;
         accumulated += error;
         total_dt += intervals[i].dt;
-        increment_ss += error * error;
-        phase_ss += accumulated * accumulated;
+        increment_ss = error.mul_add(error, increment_ss);
+        phase_ss = f64::mul_add(accumulated, accumulated, phase_ss);
     }
     let count = end - start;
     Validation {
@@ -288,7 +288,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         return Err("training contains no DAC transition".into());
     }
     let time0 = measurements[0].time_s;
-    let center = time0 + (measurements[cut].time_s - time0) * 0.5;
+    let center = (measurements[cut].time_s - time0).mul_add(0.5, time0);
     let target =
         |code: i64| o.actuator_gain * o.actuator_transfer.value(code as f64, o.actuator_step);
     let mut previous = measurements[0].code;
@@ -302,7 +302,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             previous = a.code;
             Interval {
                 dt,
-                centered_midpoint: a.time_s - center + 0.5 * dt,
+                centered_midpoint: 0.5f64.mul_add(dt, a.time_s - center),
                 change,
                 target: target(a.code),
                 observed_phase_s: b.phase_s - a.phase_s,

@@ -40,7 +40,7 @@ pub enum Component {
 }
 impl Component {
     /// Allan variance for unit squared amplitude.
-    #[must_use]
+    #[must_use = "the returned kernel sets this noise component contribution to stability"]
     pub fn kernel(&self, tau: f64) -> f64 {
         match self {
             Self::WhitePhase => 3.0 / tau.powi(2),
@@ -51,11 +51,13 @@ impl Component {
                 // Cancellation-free expansion around zero and stable
                 // expression at long averaging intervals.
                 if r < 0.01 {
-                    r * (2.0 / 3.0
-                        + r * (-0.5 + r * (7.0 / 30.0 + r * (-1.0 / 12.0 + r * 31.0 / 1260.0))))
+                    r * r.mul_add(
+                        -0.5 + r * (7.0 / 30.0 + r * (-1.0 / 12.0 + r * 31.0 / 1260.0)),
+                        2.0 / 3.0,
+                    )
                 } else {
                     let a = -(-r).exp_m1();
-                    (2.0 * (r - a) - a * a) / r.powi(2)
+                    a.mul_add(-a, 2.0 * (r - a)) / r.powi(2)
                 }
             }
         }
@@ -139,7 +141,7 @@ impl Options {
     }
 }
 
-/// Read an unquoted numeric CSV with time_s and a selected phase-in-seconds
+/// Read an unquoted numeric CSV with `time_s` and a selected phase-in-seconds
 /// column. Omitted timestamps and empty phase values become missing samples.
 /// No interpolation or cross-gap Allan differences.
 ///
@@ -217,8 +219,8 @@ impl Moments {
         let dy = y - self.my;
         self.mx += dx / self.n as f64;
         self.my += dy / self.n as f64;
-        self.xx += dx * (x - self.mx);
-        self.xy += dx * (y - self.my);
+        self.xx = dx.mul_add(x - self.mx, self.xx);
+        self.xy = dx.mul_add(y - self.my, self.xy);
     }
 }
 fn drift(samples: &[Option<f64>], dt: f64) -> Option<f64> {
@@ -228,7 +230,7 @@ fn drift(samples: &[Option<f64>], dt: f64) -> Option<f64> {
             m.add((i as f64 + 0.5) * dt, (b - a) / dt);
         }
     }
-    (m.n >= 3 && m.xx > 0.0).then(|| m.xy / m.xx)
+    (m.n >= 3 && m.xx > 0.0).then_some(m.xy / m.xx)
 }
 #[derive(Debug, Clone, Copy)]
 struct Allan {
@@ -259,8 +261,8 @@ fn allan(arcs: &[&[Option<f64>]], dt: f64, m: usize, aging: f64) -> Allan {
             let a = arc[i].unwrap_or_default();
             let b = arc[i + m].unwrap_or_default();
             let c = arc[i + 2 * m].unwrap_or_default();
-            let d = ((c - b) - (b - a)) / tau - aging * tau;
-            sum += d * d;
+            let d = aging.mul_add(-tau, ((c - b) - (b - a)) / tau);
+            sum = d.mul_add(d, sum);
             terms += 1;
         }
     }
@@ -347,7 +349,7 @@ fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64),
             converged = true;
             break;
         }
-        let next_momentum = 0.5 * (1.0 + (1.0 + 4.0 * momentum * momentum).sqrt());
+        let next_momentum = f64::midpoint(1.0, (1.0 + 4.0 * momentum * momentum).sqrt());
         z = next
             .iter()
             .zip(&x)
@@ -432,7 +434,11 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
         .iter()
         .zip(&weights)
         .map(|((tau, tr, _), w)| {
-            w * (tr.variance - known.powi(2) * Component::WhitePhase.kernel(*tau))
+            w * f64::mul_add(
+                known.powi(2),
+                -Component::WhitePhase.kernel(*tau),
+                tr.variance,
+            )
         })
         .collect();
     let columns: Vec<Vec<_>> = components

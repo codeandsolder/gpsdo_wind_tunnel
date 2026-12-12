@@ -52,11 +52,12 @@ impl Stats {
         self.n += 1;
         let d = v - self.mean;
         self.mean += d / self.n as f64;
-        self.m2 += d * (v - self.mean);
+        self.m2 = d.mul_add(v - self.mean, self.m2);
     }
     fn rms(self) -> Option<f64> {
         (self.n > 0).then(|| {
-            (self.m2 / self.n as f64 + self.mean.powi(2))
+            self.mean
+                .mul_add(self.mean, self.m2 / self.n as f64)
                 .max(0.0)
                 .sqrt()
         })
@@ -119,7 +120,7 @@ pub struct Report {
     pub assumptions: Vec<String>,
 }
 
-/// Read unquoted numeric CSV with time_s, code, fractional_frequency.
+/// Read unquoted numeric CSV with `time_s`, code, `fractional_frequency`.
 /// Frequency must be the settled reading, not an instantaneous DAC edge.
 ///
 /// # Errors
@@ -191,7 +192,7 @@ fn monotonic(points: &[Point], weights: &[usize], slope: f64) -> Vec<Point> {
             first: i,
             last: i,
             weight: n as f64,
-            mean: p.fractional_frequency - slope * p.code as f64,
+            mean: slope.mul_add(-(p.code as f64), p.fractional_frequency),
         });
         while blocks.len() > 1 {
             let j = blocks.len() - 1;
@@ -210,7 +211,7 @@ fn monotonic(points: &[Point], weights: &[usize], slope: f64) -> Vec<Point> {
     let mut calibrated = points.to_vec();
     for b in blocks {
         for p in &mut calibrated[b.first..=b.last] {
-            p.fractional_frequency = b.mean + slope * p.code as f64;
+            p.fractional_frequency = slope.mul_add(p.code as f64, b.mean);
         }
     }
     calibrated
@@ -252,10 +253,10 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let mut previous = None;
     let mut direction = 0;
     for m in &measurements[..cut] {
-        if let Some(p) = previous {
-            if m.code != p {
-                direction = if m.code > p { 1 } else { -1 };
-            }
+        if let Some(p) = previous
+            && m.code != p
+        {
+            direction = if m.code > p { 1 } else { -1 };
         }
         previous = Some(m.code);
         let s = by_code.entry(m.code).or_default();
@@ -322,19 +323,22 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let mut hysteresis = None::<f64>;
     for (i, (p, c)) in points.iter().zip(&calibrated).enumerate() {
         let s = by_code.get(&p.code).ok_or("missing code accumulator")?;
-        let line = first.fractional_frequency + slope * (p.code - first.code) as f64;
+        let line = slope.mul_add((p.code - first.code) as f64, first.fractional_frequency);
         let inl = (p.fractional_frequency - line) / slope;
         max_inl = max_inl.max(inl.abs());
         let dnl = points.get(i + 1).and_then(|next| {
             (next.code - p.code == 1)
-                .then(|| (next.fractional_frequency - p.fractional_frequency) / slope - 1.0)
+                .then_some((next.fractional_frequency - p.fractional_frequency) / slope - 1.0)
         });
         dnls.extend(dnl);
         let difference = (s.up.n > 0 && s.down.n > 0).then_some(s.up.mean - s.down.mean);
         if let Some(v) = difference {
             hysteresis = Some(hysteresis.unwrap_or(0.0).max(v.abs()));
         }
-        projection += s.all.n as f64 * (c.fractional_frequency - p.fractional_frequency).powi(2);
+        projection = (s.all.n as f64).mul_add(
+            (c.fractional_frequency - p.fractional_frequency).powi(2),
+            projection,
+        );
         codes.push(CodeReport {
             code: p.code,
             samples: s.all.n,
@@ -353,8 +357,11 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     for m in &measurements[cut..] {
         let value = m.fractional_frequency - zero;
         let code = m.code as f64;
-        linear_error.add(value - code * o.actuator_step);
-        affine_error.add(value - first.fractional_frequency - slope * (code - first.code as f64));
+        linear_error.add(code.mul_add(-o.actuator_step, value));
+        affine_error.add(slope.mul_add(
+            -(code - first.code as f64),
+            value - first.fractional_frequency,
+        ));
         physical_error.add(value - physical.value(code, o.actuator_step));
         calibration_error.add(value - calibration.value(code, o.actuator_step));
     }
@@ -375,7 +382,7 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
 }
 
 /// Apply the known calibration, optionally also using the measured mean
-/// physical transfer as the simulation estimate. Residual actuator_gain
+/// physical transfer as the simulation estimate. Residual `actuator_gain`
 /// remains an independent uncertainty, rather than being fitted twice.
 ///
 /// # Errors

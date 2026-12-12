@@ -50,6 +50,7 @@ pub struct Spectrum {
 }
 
 /// Periodic Hann window, per-segment mean removal, one-sided normalization.
+///
 /// Every accepted segment must contain finite values for every signal.
 /// Cross terms use exactly the same window and segment selection as autos.
 ///
@@ -91,7 +92,7 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         );
     }
     let window: Vec<_> = (0..n)
-        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos())
+        .map(|i| 0.5f64.mul_add(-(std::f64::consts::TAU * i as f64 / n as f64).cos(), 0.5))
         .collect();
     let energy: f64 = window.iter().map(|w| w * w).sum();
     let weight_sum: f64 = window.iter().sum();
@@ -176,8 +177,8 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
             } else {
                 None
             });
-            s.transfer_real.push((xx > 0.0).then(|| v.re / xx));
-            s.transfer_imaginary.push((xx > 0.0).then(|| v.im / xx));
+            s.transfer_real.push((xx > 0.0).then_some(v.re / xx));
+            s.transfer_imaginary.push((xx > 0.0).then_some(v.im / xx));
         }
         cross_spectra.push(s);
     }
@@ -267,7 +268,7 @@ pub fn analyze_trace(
             if time < cfg.warmup_s {
                 return None;
             }
-            let i = rows.partition_point(|row| row.time_s < time - cfg.step_s * 1e-7);
+            let i = rows.partition_point(|row| row.time_s < cfg.step_s.mul_add(-1e-7, time));
             let truth = rows
                 .get(i)
                 .filter(|row| (row.time_s - time).abs() < cfg.step_s * 1e-6)?;

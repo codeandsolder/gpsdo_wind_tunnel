@@ -146,7 +146,7 @@ pub enum ObservationMode {
 }
 
 /// Independent signal tracking parameters for one RF frequency. Shared RF
-/// delay and noise figure remain in Receiver::stages.
+/// delay and noise figure remain in `Receiver::stages`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Signal {
@@ -294,7 +294,7 @@ pub struct Oscillator {
     pub actuator_noise: f64,
 }
 impl Oscillator {
-    #[must_use]
+    #[must_use = "the returned amplitude sets the noise power of this pole"]
     pub fn flicker_amplitude(&self, index: usize) -> f64 {
         self.flicker_fm_per_pole
             * self
@@ -451,8 +451,11 @@ impl Scenario {
         if let crate::replay::ReferenceSource::Replay { trace } = &r.source {
             trace.validate(self.step_s * f64::from(self.receiver_period_steps))?;
             if trace.start_s > self.duration_s
-                || trace.start_s + trace.period_s * ((trace.samples.len() - 1) as f64)
-                    < self.step_s * f64::from(self.receiver_period_steps)
+                || f64::mul_add(
+                    trace.period_s,
+                    (trace.samples.len() - 1) as f64,
+                    trace.start_s,
+                ) < self.step_s * f64::from(self.receiver_period_steps)
             {
                 return Err("empirical replay does not overlap receiver epochs".into());
             }
@@ -524,7 +527,7 @@ impl Scenario {
             || epochs > 10_000_000.0
             || epochs < 3.0
             || (epochs - epochs.round()).abs() > 1e-7
-            || self.warmup_s >= self.duration_s - 2.0 * self.step_s
+            || self.warmup_s >= 2.0f64.mul_add(-self.step_s, self.duration_s)
             || self.receiver_period_steps == 0
             || f64::from(self.receiver_period_steps) > epochs
             || s.planes == 0

@@ -34,7 +34,7 @@ fn external(v: [f64; 3]) -> [f64; 3] {
 /// Orthogonal projection in Frobenius norm onto the PSD cone. Internal
 /// coordinates multiply the off-diagonal by sqrt(2).
 fn project(v: [f64; 3]) -> [f64; 3] {
-    let mid = 0.5 * (v[0] + v[1]);
+    let mid = f64::midpoint(v[0], v[1]);
     let diff = 0.5 * (v[0] - v[1]);
     let radius = diff.hypot(v[2] / 2.0_f64.sqrt());
     if mid >= radius {
@@ -58,7 +58,7 @@ fn predict(a: &[Vec<f64>], x: &[[f64; 3]]) -> Vec<[f64; 3]> {
             let mut y = [0.0; 3];
             for (&w, v) in row.iter().zip(x) {
                 for k in 0..3 {
-                    y[k] += w * v[k];
+                    y[k] = f64::mul_add(w, v[k], y[k]);
                 }
             }
             y
@@ -83,7 +83,7 @@ fn step(a: &[Vec<f64>], y: &[[f64; 3]], x: &[[f64; 3]], lipschitz: f64) -> Vec<[
             let mut gradient = [0.0; 3];
             for (row, r) in a.iter().zip(&residual) {
                 for k in 0..3 {
-                    gradient[k] += row[j] * r[k];
+                    gradient[k] = f64::mul_add(row[j], r[k], gradient[k]);
                 }
             }
             project(std::array::from_fn(|k| x[j][k] - gradient[k] / lipschitz))
@@ -91,7 +91,7 @@ fn step(a: &[Vec<f64>], y: &[[f64; 3]], x: &[[f64; 3]], lipschitz: f64) -> Vec<[
         .collect()
 }
 
-/// Fit V(t) = sum Q_j (1-exp(-t/tau_j)), Q_j PSD, minimizing relative
+/// Fit V(t) = sum `Q_j` (1-exp(-t/tau_j)), `Q_j` PSD, minimizing relative
 /// Frobenius error at the observed lags. Long-pole variables are scaled by
 /// their longest-lag response for conditioning, not implicitly extrapolated.
 ///
@@ -111,7 +111,7 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
                 || v.iter().any(|v| !v.is_finite())
                 || v[0] < 0.0
                 || v[1] < 0.0
-                || v[2].abs() > v[0].sqrt() * v[1].sqrt() * (1.0 + 1e-8) + 1e-30
+                || v[2].abs() > f64::mul_add((v[0].sqrt() * v[1].sqrt()), 1.0 + 1e-8, 1e-30)
         })
         || taus.iter().any(|t| !t.is_finite() || *t <= 0.0)
     {
@@ -183,12 +183,12 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
         if !next_cost.is_finite() {
             return Err("nonfinite joint variogram fit".into());
         }
-        let new_momentum = 0.5 * (1.0 + (1.0 + 4.0 * momentum * momentum).sqrt());
+        let new_momentum = f64::midpoint(1.0, (1.0 + 4.0 * momentum * momentum).sqrt());
         let beta = (momentum - 1.0) / new_momentum;
         accelerated = next
             .iter()
             .zip(&x)
-            .map(|(n, o)| std::array::from_fn(|k| n[k] + beta * (n[k] - o[k])))
+            .map(|(n, o)| std::array::from_fn(|k| beta.mul_add(n[k] - o[k], n[k])))
             .collect();
         x = next;
         momentum = new_momentum;
@@ -226,7 +226,7 @@ pub fn fit(points: &[(f64, [f64; 3])], taus: &[f64]) -> Result<JointFit, String>
             for m in &modes {
                 let factor = -(-t / m.correlation_s).exp_m1();
                 for (r, v) in result.iter_mut().zip(m.covariance_m2) {
-                    *r += factor * v;
+                    *r = f64::mul_add(factor, v, *r);
                 }
             }
             result

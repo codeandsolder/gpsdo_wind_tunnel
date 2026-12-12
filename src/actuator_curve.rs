@@ -57,7 +57,10 @@ impl Curve {
                     return b.fractional_frequency;
                 }
                 let f = (code - a.code as f64) / (b.code - a.code) as f64;
-                a.fractional_frequency + f * (b.fractional_frequency - a.fractional_frequency)
+                f.mul_add(
+                    b.fractional_frequency - a.fractional_frequency,
+                    a.fractional_frequency,
+                )
             }
         }
     }
@@ -77,7 +80,8 @@ impl Curve {
                 let a = points[i - 1];
                 let f = (target - a.fractional_frequency)
                     / (b.fractional_frequency - a.fractional_frequency);
-                (a.code as f64 + f * (b.code - a.code) as f64).clamp(-limit, limit)
+                f.mul_add((b.code - a.code) as f64, a.code as f64)
+                    .clamp(-limit, limit)
             }
         }
     }
@@ -152,15 +156,17 @@ pub(crate) struct Transient {
     remaining_s: f64,
 }
 impl Transient {
-    pub(crate) fn new(pole: SwitchingPole) -> Self {
+    pub(crate) const fn new(pole: SwitchingPole) -> Self {
         Self {
             pole,
             remaining_s: 0.0,
         }
     }
     pub(crate) fn transition(&mut self, change: f64) {
-        self.remaining_s += self.pole.signed_area_s_per_lsb * change
-            + self.pole.absolute_area_s_per_lsb * change.abs();
+        self.remaining_s += self
+            .pole
+            .absolute_area_s_per_lsb
+            .mul_add(change.abs(), self.pole.signed_area_s_per_lsb * change);
     }
     pub(crate) fn integrate(&mut self, dt: f64) -> f64 {
         let phase = self.remaining_s * -(-dt / self.pole.tau_s).exp_m1();

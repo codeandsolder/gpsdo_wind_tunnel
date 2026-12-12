@@ -71,13 +71,13 @@ impl Options {
 }
 
 /// First-order ionosphere-free coefficients for two distinct frequencies.
-#[must_use]
+#[must_use = "the returned weights cancel first-order ionospheric delay"]
 pub fn if_weights(frequency_hz: [f64; 2]) -> [f64; 2] {
     let a = frequency_hz.map(ionosphere_scale);
     [a[1] / (a[1] - a[0]), -a[0] / (a[1] - a[0])]
 }
 fn combination(w: [f64; 2], v: [f64; 2]) -> f64 {
-    w[0] * v[0] + w[1] * v[1]
+    w[1].mul_add(v[1], w[0] * v[0])
 }
 
 #[derive(Debug, Clone)]
@@ -249,7 +249,7 @@ fn geometry(
 /// Standard pressure-derived zenith hydrostatic delay plus an explicit
 /// zenith wet prior. Smooth continued-fraction mapping is a reduced model,
 /// not a full meteorological ray trace or site-specific VMF product.
-#[must_use]
+#[must_use = "the returned delay corrects the observation model"]
 pub fn neutral_delay(
     latitude_deg: f64,
     altitude_m: f64,
@@ -258,13 +258,16 @@ pub fn neutral_delay(
     sin_el: f64,
 ) -> (f64, f64) {
     let zhd = 0.0022768 * pressure_hpa
-        / (1.0 - 0.00266 * (2.0 * latitude_deg.to_radians()).cos() - 0.00028 * altitude_m * 1e-3);
+        / (0.00028 * altitude_m).mul_add(
+            -1e-3,
+            1.0 - 0.00266 * (2.0 * latitude_deg.to_radians()).cos(),
+        );
     let mapping = |a: f64, b: f64, c: f64| {
         (1.0 + a / (1.0 + b / (1.0 + c))) / (sin_el + a / (sin_el + b / (sin_el + c)))
     };
     let hydro = mapping(0.00125, 0.0029, 0.062);
     let wet = mapping(0.00058, 0.00146, 0.04391);
-    (zhd * hydro + wet_m * wet, wet)
+    (wet_m.mul_add(wet, zhd * hydro), wet)
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -278,11 +281,12 @@ impl Stats {
         self.n += 1;
         let d = v - self.mean;
         self.mean += d / self.n as f64;
-        self.m2 += d * (v - self.mean);
+        self.m2 = d.mul_add(v - self.mean, self.m2);
     }
     fn rms(&self) -> Option<f64> {
         (self.n > 0).then(|| {
-            (self.m2 / self.n as f64 + self.mean * self.mean)
+            self.mean
+                .mul_add(self.mean, self.m2 / self.n as f64)
                 .max(0.0)
                 .sqrt()
         })
@@ -345,7 +349,8 @@ impl NoiseModel {
             }
             // Held-out satellite residual against the other satellites.
             // Normalize by the initial sin(elevation) noise assumption.
-            let error = (o.corrected_m - (sum - w * o.corrected_m) / (weight - w)) * o.sin_el();
+            let error =
+                (o.corrected_m - f64::mul_add(w, -o.corrected_m, sum) / (weight - w)) * o.sin_el();
             self.all.add(error);
             let (el, cn0) = o.bin();
             self.elevation.entry(el).or_default().add(error);
@@ -359,9 +364,9 @@ impl NoiseModel {
         let prior = moment(self.all).max(1e-6);
         let (el, cn0) = o.bin();
         let e = self.elevation.get(&el).copied().unwrap_or_default();
-        let elevation = (e.n as f64 * moment(e) + 100.0 * prior) / (e.n as f64 + 100.0);
+        let elevation = 100.0f64.mul_add(prior, e.n as f64 * moment(e)) / (e.n as f64 + 100.0);
         let b = self.bins.get(&(el, cn0)).copied().unwrap_or_default();
-        let learned = (b.n as f64 * moment(b) + 100.0 * elevation) / (b.n as f64 + 100.0);
+        let learned = 100.0f64.mul_add(elevation, b.n as f64 * moment(b)) / (b.n as f64 + 100.0);
         learned.max(prior * 0.01) / o.sin_el().powi(2)
     }
     fn report(&self) -> Vec<NoiseBin> {
@@ -447,8 +452,8 @@ fn clock_solution(
     for &o in obs {
         let w = 1.0 / variance(o);
         weight += w;
-        mean += w * values(o);
-        wet += w * o.wet_map;
+        mean = w.mul_add(values(o), mean);
+        wet = w.mul_add(o.wet_map, wet);
     }
     if !weight.is_finite() || weight <= 0.0 {
         return None;
@@ -461,8 +466,8 @@ fn clock_solution(
         for &o in obs {
             let w = 1.0 / variance(o);
             let h = o.wet_map - wet;
-            cross += w * h * (values(o) - mean);
-            square += w * h * h;
+            cross = (w * h).mul_add(values(o) - mean, cross);
+            square = (w * h).mul_add(h, square);
         }
         mean -= wet * cross / square;
     }
@@ -674,37 +679,37 @@ impl<W: Write> Processor<'_, W> {
         );
         // Subtract the large modeled geometric range separately per band
         // before combining, retaining precision at centimetre scale.
-        let base = g.range_m - C * g.clock_s + trop;
+        let base = C.mul_add(-g.clock_s, g.range_m) + trop;
         let raw = combination(self.weights, [a - base, b - base]);
         let bias = raw - combination(self.weights, [ba, bb]);
         let corrected = bias - combination(self.weights, ant);
         let mut rate = None;
-        if let [Some(a), Some(b)] = o.phase_cycles {
-            if o.lli.iter().all(|v| v & 2 == 0) {
-                let continuous = old.filter(|p| {
-                    o.lli.iter().all(|v| v & 1 == 0)
-                        && (t - p.t - self.opt.period_s).abs() < 1e-7 * self.opt.period_s
-                });
-                if let Some(principal) = windup_cycles(g.ray, self.local, g.body) {
-                    let windup = continuous
-                        .map_or(principal, |p| principal + (p.windup - principal).round());
-                    let carrier = combination(
-                        self.weights,
-                        [
-                            (a - windup) * C / self.frequency[0] - base - ant[0],
-                            (b - windup) * C / self.frequency[1] - base - ant[1],
-                        ],
-                    );
-                    rate = continuous.map(|p| (carrier - p.carrier_m) / self.opt.period_s);
-                    self.history.insert(
-                        o.satellite,
-                        Arc {
-                            t,
-                            carrier_m: carrier,
-                            windup,
-                        },
-                    );
-                }
+        if let [Some(a), Some(b)] = o.phase_cycles
+            && o.lli.iter().all(|v| v & 2 == 0)
+        {
+            let continuous = old.filter(|p| {
+                o.lli.iter().all(|v| v & 1 == 0)
+                    && (t - p.t - self.opt.period_s).abs() < 1e-7 * self.opt.period_s
+            });
+            if let Some(principal) = windup_cycles(g.ray, self.local, g.body) {
+                let windup =
+                    continuous.map_or(principal, |p| principal + (p.windup - principal).round());
+                let carrier = combination(
+                    self.weights,
+                    [
+                        (a - windup) * C / self.frequency[0] - base - ant[0],
+                        (b - windup) * C / self.frequency[1] - base - ant[1],
+                    ],
+                );
+                rate = continuous.map(|p| (carrier - p.carrier_m) / self.opt.period_s);
+                self.history.insert(
+                    o.satellite,
+                    Arc {
+                        t,
+                        carrier_m: carrier,
+                        windup,
+                    },
+                );
             }
         }
         self.selected += 1;
@@ -814,7 +819,7 @@ impl<W: Write> Processor<'_, W> {
                         continue;
                     }
                     let w = o.sin_el().powi(2);
-                    sum += w * v;
+                    sum = f64::mul_add(w, v, sum);
                     weight += w;
                     rate_n += 1;
                 }
@@ -828,7 +833,7 @@ impl<W: Write> Processor<'_, W> {
         // clock epochs. Never interpolate reference values through gaps.
         if let Some((reference_t, expected)) = self.reference_integral {
             if let Some(rate) = rate {
-                let remaining = expected + rate * self.opt.period_s;
+                let remaining = f64::mul_add(rate, self.opt.period_s, expected);
                 if let Some(reference) = reference {
                     if !training && reference_t >= self.opt.training_end_s {
                         self.carrier_comparison.add(remaining - reference);
@@ -847,7 +852,7 @@ impl<W: Write> Processor<'_, W> {
         let field = |v: Option<f64>| v.map_or_else(String::new, |v| format!("{v:.15e}"));
         writeln!(
             self.writer,
-            "{t:.9},{},{},{},{},{},{},{},{},{}",
+            "{t:.9},{},{},{},{},{},{},{},{},{rate_n}",
             field(reference),
             obs.len(),
             field(fix[0]),
@@ -855,8 +860,7 @@ impl<W: Write> Processor<'_, W> {
             field(fix[2]),
             field(fix[3]),
             field(fix[4]),
-            field(rate),
-            rate_n
+            field(rate)
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -939,7 +943,7 @@ pub fn analyze(
     let site = site_from_ecef(clock.position).ok_or("invalid station ECEF")?;
     let pressure = options
         .pressure_hpa
-        .unwrap_or(1013.25 * (1.0 - 2.25577e-5 * site.altitude_m).powf(5.25588));
+        .unwrap_or(1013.25 * 2.25577e-5f64.mul_add(-site.altitude_m, 1.0).powf(5.25588));
     let local = local_basis(site.latitude_deg, site.longitude_deg);
     let tracks = sky
         .tracks

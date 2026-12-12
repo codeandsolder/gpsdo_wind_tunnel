@@ -1,4 +1,5 @@
 //! Small-signal discrete-time frequency response around unsaturated operation.
+//!
 //! The GPSDO response isolates the PI clock loop; receiver tracking and nonlinear
 //! phenomena are evaluated by the observation-domain time simulation.
 use crate::config::{ControlMode, ObservationMode, Scenario};
@@ -12,7 +13,7 @@ pub(crate) struct Complex {
     im: f64,
 }
 impl Complex {
-    pub(crate) fn real(re: f64) -> Self {
+    pub(crate) const fn real(re: f64) -> Self {
         Self { re, im: 0.0 }
     }
     pub(crate) fn unit(phase: f64) -> Self {
@@ -48,18 +49,18 @@ impl Mul for Complex {
     type Output = Self;
     fn mul(self, b: Self) -> Self {
         Self {
-            re: self.re * b.re - self.im * b.im,
-            im: self.re * b.im + self.im * b.re,
+            re: self.im.mul_add(-b.im, self.re * b.re),
+            im: self.im.mul_add(b.re, self.re * b.im),
         }
     }
 }
 impl Div for Complex {
     type Output = Self;
     fn div(self, b: Self) -> Self {
-        let d = b.re * b.re + b.im * b.im;
+        let d = b.im.mul_add(b.im, b.re * b.re);
         Self {
-            re: (self.re * b.re + self.im * b.im) / d,
-            im: (self.im * b.re - self.re * b.im) / d,
+            re: self.im.mul_add(b.im, self.re * b.re) / d,
+            im: self.re.mul_add(-b.im, self.im * b.re) / d,
         }
     }
 }
@@ -115,13 +116,13 @@ fn summary(points: &[(f64, Complex)]) -> LoopSummary {
             }
             if unity.is_none() && pg >= 1.0 && gain < 1.0 {
                 let w = pg.ln() / (pg.ln() - gain.ln());
-                unity = Some((pf.ln() + w * (f.ln() - pf.ln())).exp());
-                pm = Some(180.0 + pp + w * (phase - pp));
+                unity = Some(f64::mul_add(w, f.ln() - pf.ln(), pf.ln()).exp());
+                pm = Some(f64::mul_add(w, phase - pp, 180.0 + pp));
             }
             if minus.is_none() && pp > -180.0 && phase <= -180.0 {
                 let w = (-180.0 - pp) / (phase - pp);
-                minus = Some((pf.ln() + w * (f.ln() - pf.ln())).exp());
-                gm = Some(-20.0 * (pg.log10() + w * (gain.log10() - pg.log10())));
+                minus = Some(f64::mul_add(w, f.ln() - pf.ln(), pf.ln()).exp());
+                gm = Some(-20.0 * f64::mul_add(w, gain.log10() - pg.log10(), pg.log10()));
             }
         } else if phase > 0.0 {
             phase -= 360.0;

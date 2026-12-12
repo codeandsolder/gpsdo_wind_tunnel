@@ -38,7 +38,7 @@ impl Gain {
     }
 
     /// Relative power gain in dB at a valid visible elevation.
-    #[must_use]
+    #[must_use = "the returned gain contributes to the link budget"]
     pub fn relative_db(&self, sin_el: f64) -> f64 {
         match self {
             Self::SinPower { exponent } => 10.0 * exponent * sin_el.max(0.01).log10(),
@@ -53,7 +53,7 @@ impl Gain {
                 };
                 let a = points[upper - 1];
                 let w = (elevation - a.elevation_deg) / (b.elevation_deg - a.elevation_deg);
-                a.relative_db + w * (b.relative_db - a.relative_db)
+                w.mul_add(b.relative_db - a.relative_db, a.relative_db)
             }
         }
     }

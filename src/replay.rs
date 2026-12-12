@@ -78,7 +78,7 @@ impl ReplayTrace {
                     && rate_error.is_finite()
                     && self.rate_sigma > 0.0 =>
                 {
-                    valid = true
+                    valid = true;
                 }
                 _ => return Err(format!("invalid empirical replay sample {i}")),
             }
@@ -105,7 +105,9 @@ impl ReplayTrace {
         let steps = (self.period_s / cfg.step_s).round();
         cfg.step_s = self.period_s / steps;
         cfg.receiver_period_steps = steps as u32;
-        cfg.duration_s = self.start_s + self.period_s * (self.samples.len() - 1) as f64;
+        cfg.duration_s = self
+            .period_s
+            .mul_add((self.samples.len() - 1) as f64, self.start_s);
         cfg.warmup_s = 7200.0_f64.min(cfg.duration_s / 10.0);
         cfg.controller.natural_period_s = cfg.controller.natural_period_s.max(20.0 * self.period_s);
         cfg.rx.stages.clear();
@@ -117,7 +119,7 @@ impl ReplayTrace {
         Ok(cfg)
     }
 
-    #[must_use]
+    #[must_use = "the returned sample distinguishes missing measurements from valid replay epochs"]
     pub fn at(&self, time_s: f64) -> Option<ReplaySample> {
         let index = (time_s - self.start_s) / self.period_s;
         let rounded = index.round();
@@ -141,7 +143,7 @@ pub struct ReplayReceiver<'a> {
 }
 
 impl<'a> ReplayReceiver<'a> {
-    #[must_use]
+    #[must_use = "the returned receiver contains the replay state"]
     pub fn new(cfg: &'a Scenario, trace: &'a ReplayTrace) -> Self {
         Self {
             cfg,
@@ -178,9 +180,17 @@ impl<'a> ReplayReceiver<'a> {
             time_s: epoch.time_s,
             phase_s: self.front_end.timestamp(self.cfg, epoch, phase + error_s),
             frequency,
-            phase_sigma_s: (self.trace.phase_sigma_s.powi(2) + delay_phase_var).sqrt(),
-            frequency_sigma: frequency
-                .map(|_| (self.trace.rate_sigma.powi(2) + delay_rate_var).sqrt()),
+            phase_sigma_s: self
+                .trace
+                .phase_sigma_s
+                .mul_add(self.trace.phase_sigma_s, delay_phase_var)
+                .sqrt(),
+            frequency_sigma: frequency.map(|_| {
+                self.trace
+                    .rate_sigma
+                    .mul_add(self.trace.rate_sigma, delay_rate_var)
+                    .sqrt()
+            }),
             // Aggregated empirical traces need not identify individual satellites.
             satellites: 0,
             position_delta_m: [0.0; 3],

@@ -1,4 +1,4 @@
-//! Import archived differential WROC reductions without NumPy or Python.
+//! Import archived differential WROC reductions without `NumPy` or Python.
 use crate::replay::{ReplaySample, ReplayTrace};
 use ndarray::Array1;
 use ndarray_npy::NpzReader;
@@ -91,8 +91,8 @@ impl Moments {
             self.weight += 1.0;
             let delta = value - self.mean;
             self.mean += delta / self.weight;
-            self.m2 += delta * (value - self.mean);
-            self.sum_sq += value * value;
+            self.m2 = delta.mul_add(value - self.mean, self.m2);
+            self.sum_sq = value.mul_add(value, self.sum_sq);
         }
     }
 

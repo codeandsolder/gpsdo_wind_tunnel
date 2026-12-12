@@ -3,7 +3,7 @@ use crate::ephemeris::{Epoch, parse_epoch};
 use std::io::BufRead;
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Metadata {
+pub struct Metadata {
     pub marker: String,
     pub marker_number: String,
     pub antenna_serial: String,
@@ -13,14 +13,14 @@ pub(crate) struct Metadata {
     pub clock_offsets_applied: Option<u8>,
 }
 #[derive(Debug, Clone)]
-pub(crate) struct SatelliteObservation {
+pub struct SatelliteObservation {
     pub satellite: String,
     pub code_m: [Option<f64>; 2],
     pub phase_cycles: [Option<f64>; 2],
     pub lli: [u8; 2],
     pub cn0_dbhz: [Option<f64>; 2],
 }
-pub(crate) enum Event {
+pub enum Event {
     Header(Metadata),
     Break,
     Epoch {
@@ -157,7 +157,7 @@ fn header(
                     data.trim()
                         .parse::<u8>()
                         .map_err(|_| "invalid clock offset flag")?,
-                )
+                );
             }
             "TIME OF FIRST OBS" => gps = data.split_whitespace().last() == Some("GPS"),
             "SIGNAL STRENGTH UNIT" => dbhz = data.trim() == "DBHZ",
@@ -185,10 +185,10 @@ fn header(
                     [None; 2]
                 };
                 return Ok(Header {
+                    metadata,
                     code,
                     phase,
                     cn0,
-                    metadata,
                 });
             }
             _ => {}
@@ -197,7 +197,7 @@ fn header(
     Err("truncated RINEX header".into())
 }
 
-pub(crate) fn read_observations(
+pub fn read_observations(
     reader: impl BufRead,
     signals: &[String; 2],
     mut event: impl FnMut(Event) -> Result<(), String>,

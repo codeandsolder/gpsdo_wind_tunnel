@@ -7,7 +7,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// avoid coefficient units (frequency, drift, phase/LSB) dominating
 /// numerical rank. A deficient design must be rejected, not assigned
 /// arbitrary coefficients.
-pub(crate) struct Qr {
+pub struct Qr {
     q: Vec<Vec<f64>>,
     r: Vec<Vec<f64>>,
     scales: Vec<f64>,

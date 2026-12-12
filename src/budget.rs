@@ -51,7 +51,7 @@ fn sampled_ou_psd(sigma: f64, tau: f64, dt: f64, f: f64) -> f64 {
     let r = dt / tau;
     let a = (-r).exp();
     let d = -(-r).exp_m1();
-    let denominator = d * d + 4.0 * a * (PI * f * dt).sin().powi(2);
+    let denominator = (4.0 * a).mul_add((PI * f * dt).sin().powi(2), d * d);
     2.0 * dt * sigma.powi(2) * (-(-2.0 * r).exp_m1()) / denominator
 }
 
@@ -64,7 +64,7 @@ fn integrated_ou_psd(sigma: f64, tau: f64, dt: f64, f: f64) -> f64 {
     let h = Complex::real(coeff.mean_gain * coeff.endpoint_std)
         / (z - Complex::real(coeff.endpoint_gain))
         + Complex::real(coeff.correlated);
-    2.0 * dt * sigma.powi(2) * (h.abs().powi(2) + coeff.bridge.powi(2))
+    2.0 * dt * sigma.powi(2) * coeff.bridge.mul_add(coeff.bridge, h.abs().powi(2))
 }
 
 fn rw_psd(diffusion: f64, dt: f64, f: f64) -> f64 {
@@ -74,14 +74,17 @@ fn rw_psd(diffusion: f64, dt: f64, f: f64) -> f64 {
     let angle = PI * f * dt;
     // Generalized spectrum of interval-averaged Brownian FM. The independent
     // bridge is essential at frequencies near Nyquist.
-    2.0 * diffusion.powi(2) * dt.powi(2) * (0.25 * (angle.cos() / angle.sin()).powi(2) + 1.0 / 12.0)
+    2.0 * diffusion.powi(2)
+        * dt.powi(2)
+        * 0.25f64.mul_add((angle.cos() / angle.sin()).powi(2), 1.0 / 12.0)
 }
 
 fn temperature_slope(cfg: &Scenario) -> f64 {
     let t = cfg.thermal.setpoint_c - cfg.thermal.sensor_bias_k - cfg.oscillator.turnover_c;
-    cfg.oscillator.linear_tempco_per_k
-        + 2.0 * cfg.oscillator.quadratic_tempco_per_k2 * t
-        + 3.0 * cfg.oscillator.cubic_tempco_per_k3 * t * t
+    (3.0 * cfg.oscillator.cubic_tempco_per_k3 * t).mul_add(
+        t,
+        cfg.oscillator.linear_tempco_per_k + 2.0 * cfg.oscillator.quadratic_tempco_per_k2 * t,
+    )
 }
 
 fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]> {
@@ -110,7 +113,7 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
         let fs = 1.0 / dt;
         let m = f64::from(cfg.receiver_period_steps);
         for k in 0..cfg.receiver_period_steps {
-            let alias = (f + f64::from(k) / period + fs * 0.5).rem_euclid(fs) - fs * 0.5;
+            let alias = fs.mul_add(-0.5, (f + f64::from(k) / period + fs * 0.5).rem_euclid(fs));
             let base_angle = TAU * alias * dt;
             let base_z = Complex::unit(base_angle);
             // Preserve the actual phase of the M-point trailing boxcar.
@@ -122,12 +125,12 @@ fn source_psd(cfg: &Scenario, f: f64, slope: f64) -> Option<[f64; SOURCES.len()]
             let common = clock.free_frequency_end * average * midpoint * Complex::real(slope);
             let ambient_path =
                 common * thermal.ambient_complex + clock.reference_bias * Complex::real(tempco);
-            ambient += ambient_path.abs().powi(2)
-                * sampled_ou_psd(t.ambient_noise_k, t.ambient_noise_correlation_s, dt, alias);
-            sensor += (common * thermal.sensor_complex).abs().powi(2)
-                * 2.0
-                * dt
-                * t.sensor_noise_k.powi(2);
+            ambient = ambient_path.abs().powi(2).mul_add(
+                sampled_ou_psd(t.ambient_noise_k, t.ambient_noise_correlation_s, dt, alias),
+                ambient,
+            );
+            sensor = ((common * thermal.sensor_complex).abs().powi(2) * 2.0 * dt)
+                .mul_add(t.sensor_noise_k.powi(2), sensor);
         }
     }
     let flicker = o
@@ -221,7 +224,7 @@ pub fn analyze(cfg: &Scenario, taus_s: &[f64], bins: usize) -> Result<NoiseBudge
         for (&tau, row) in taus_s.iter().zip(&mut variance) {
             let weighting = 8.0 * (PI * f * tau).sin().powi(4) / tau.powi(2) * df;
             for (sum, power) in row.iter_mut().zip(psd) {
-                *sum += power * weighting;
+                *sum = f64::mul_add(power, weighting, *sum);
             }
         }
     }

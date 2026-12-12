@@ -16,7 +16,7 @@ pub struct CalibrationConfig {
     pub period_s: f64,
     pub lags: Vec<usize>,
 }
-pub(crate) fn frequency(signal: &str) -> Option<f64> {
+pub(crate) const fn frequency(signal: &str) -> Option<f64> {
     let b = signal.as_bytes();
     if b.len() != 2 || !b[1].is_ascii_uppercase() {
         return None;
@@ -31,7 +31,7 @@ pub(crate) fn frequency(signal: &str) -> Option<f64> {
 
 /// Multipath combinations in metres. Constants contain carrier ambiguities
 /// and code biases, which cancel in the within-arc differences used below.
-#[must_use]
+#[must_use = "the returned combinations are the geometry-free residual measurements"]
 pub fn multipath_combinations(
     code_m: [f64; 2],
     carrier_m: [f64; 2],
@@ -39,7 +39,7 @@ pub fn multipath_combinations(
 ) -> [f64; 2] {
     let a = frequency_hz.map(ionosphere_scale);
     let iono_free = (carrier_m[0] - carrier_m[1]) * 2.0 / (a[0] - a[1]);
-    std::array::from_fn(|i| code_m[i] - carrier_m[i] + a[i] * iono_free)
+    std::array::from_fn(|i| f64::mul_add(a[i], iono_free, code_m[i] - carrier_m[i]))
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -55,9 +55,9 @@ impl Covariance {
         for (m, d) in self.mean.iter_mut().zip(delta) {
             *m += d / self.n as f64;
         }
-        self.m2[0] += delta[0] * (x[0] - self.mean[0]);
-        self.m2[1] += delta[1] * (x[1] - self.mean[1]);
-        self.m2[2] += delta[0] * (x[1] - self.mean[1]);
+        self.m2[0] = f64::mul_add(delta[0], x[0] - self.mean[0], self.m2[0]);
+        self.m2[1] = f64::mul_add(delta[1], x[1] - self.mean[1], self.m2[1]);
+        self.m2[2] = f64::mul_add(delta[0], x[1] - self.mean[1], self.m2[2]);
     }
     fn summary(&self) -> CovarianceSummary {
         let covariance = if self.n > 1 {
@@ -293,6 +293,7 @@ impl Analyzer {
 }
 
 /// Refit existing calibration diagnostics without reading the raw observations.
+///
 /// With no explicit poles, use a small logarithmic grid spanning the measured
 /// lags and one short-time pole for the effective white residual floor.
 ///
@@ -350,17 +351,17 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
         for &(t, v) in &points {
             let a = 1.0 / v;
             let b = -(-t / tau).exp_m1() / v;
-            aa += a * a;
-            ab += a * b;
-            bb += b * b;
+            aa = f64::mul_add(a, a, aa);
+            ab = f64::mul_add(a, b, ab);
+            bb = f64::mul_add(b, b, bb);
             ay += a;
             by += b;
         }
-        let determinant = aa * bb - ab * ab;
+        let determinant = f64::mul_add(ab, -ab, aa * bb);
         let mut candidates = vec![(ay / aa, 0.0), (0.0, by / bb)];
         if determinant > 1e-14 * aa * bb {
-            let x = (ay * bb - by * ab) / determinant;
-            let y = (by * aa - ay * ab) / determinant;
+            let x = f64::mul_add(by, -ab, ay * bb) / determinant;
+            let y = f64::mul_add(ay, -ab, by * aa) / determinant;
             if x >= 0.0 && y >= 0.0 {
                 candidates.push((x, y));
             }
@@ -368,7 +369,7 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
         for (white, ou) in candidates {
             let err = (points
                 .iter()
-                .map(|&(t, v)| ((white + ou * -(-t / tau).exp_m1()) / v - 1.0).powi(2))
+                .map(|&(t, v)| (f64::mul_add(ou, -(-t / tau).exp_m1(), white) / v - 1.0).powi(2))
                 .sum::<f64>()
                 / points.len() as f64)
                 .sqrt();

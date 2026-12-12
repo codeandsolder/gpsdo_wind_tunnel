@@ -92,7 +92,7 @@ impl ProductTrack {
     }
 
     /// Interpolate orbit and independent clock, without bridging a flagged gap.
-    #[must_use]
+    #[must_use = "the returned satellite state is available only within coverage"]
     pub fn state(&self, time_s: f64) -> Option<SatelliteState> {
         let (position_m, velocity_mps) =
             interpolate_orbit(&self.orbit, time_s, self.max_orbit_gap_s)?;
@@ -118,7 +118,7 @@ impl ProductTrack {
 }
 
 impl Track {
-    #[must_use]
+    #[must_use = "the parsed PRN identifies the GPS satellite"]
     pub fn gps_prn(&self) -> Option<u32> {
         let name = self.name.as_bytes();
         if name.len() != 3 || name[0] != b'G' || !name[1..].iter().all(u8::is_ascii_digit) {
@@ -127,7 +127,7 @@ impl Track {
         let prn = u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0');
         (prn > 0).then_some(prn)
     }
-    #[must_use]
+    #[must_use = "the state may be unavailable at this reception epoch"]
     pub fn model_state(&self, time_s: f64, received_by_s: f64) -> Option<SatelliteState> {
         match &self.model {
             ModelTrack::Truth => self.truth.state(time_s),
@@ -170,7 +170,7 @@ impl RecordedSky {
 
     /// Union coverage across satellites; missing satellites at an epoch are
     /// handled by receiver availability rather than truncating the entire day.
-    #[must_use]
+    #[must_use = "the returned interval bounds valid product interpolation"]
     pub fn coverage(&self) -> Option<(f64, f64)> {
         self.tracks
             .iter()
@@ -235,7 +235,7 @@ fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint
 
 /// Local polynomial position and analytic derivative in ECEF. The derivative
 /// is evaluated with the same basis, including at exact sample timestamps.
-#[must_use]
+#[must_use = "the returned orbit state may be unavailable across a gap"]
 pub fn interpolate_orbit(
     points: &[OrbitPoint],
     time_s: f64,
@@ -265,15 +265,15 @@ pub fn interpolate_orbit(
     let mut derivative = [0.0; 3];
     for i in (0..n - 1).rev() {
         for axis in 0..3 {
-            derivative[axis] = derivative[axis] * (-nodes[i]) + value[axis];
-            value[axis] = value[axis] * (-nodes[i]) + coefficients[i][axis];
+            derivative[axis] = f64::mul_add(derivative[axis], (-nodes[i]), value[axis]);
+            value[axis] = f64::mul_add(value[axis], (-nodes[i]), coefficients[i][axis]);
         }
     }
     Some((value, derivative.map(|x| x / scale)))
 }
 
 /// Independent linear clock interpolation with an explicit discontinuity gate.
-#[must_use]
+#[must_use = "the returned clock correction may be unavailable across a gap"]
 pub fn interpolate_clock(points: &[ClockPoint], time_s: f64, max_gap_s: f64) -> Option<f64> {
     let upper = points.partition_point(|p| p.time_s < time_s);
     let b = points.get(upper)?;
@@ -288,7 +288,7 @@ pub fn interpolate_clock(points: &[ClockPoint], time_s: f64, max_gap_s: f64) -> 
         return None;
     }
     let w = (time_s - a.time_s) / (b.time_s - a.time_s);
-    Some(a.clock_s + w * (b.clock_s - a.clock_s))
+    Some(w.mul_add(b.clock_s - a.clock_s, a.clock_s))
 }
 
 /// Evaluate at iterated transmit time, then rotate into receive-time ECEF.
@@ -315,7 +315,7 @@ pub(crate) struct Epoch {
 }
 impl Epoch {
     pub(crate) fn relative(self, origin: Self) -> f64 {
-        (self.day - origin.day) as f64 * 86400.0 + self.second - origin.second
+        ((self.day - origin.day) as f64).mul_add(86400.0, self.second) - origin.second
     }
     pub(crate) fn year_day(year: i64, day: i64, second: f64) -> Result<Self, String> {
         let jan = parse_epoch(&format!("{year} 1 1 0 0 0"))?;
@@ -335,7 +335,7 @@ impl Epoch {
     }
     pub(crate) fn week_seconds(self, week: f64, sow: f64) -> f64 {
         // Gregorian day index of GPS epoch 1980-01-06 is 722819.
-        (week * 7.0 - (self.day - 722819) as f64) * 86400.0 + sow - self.second
+        (week * 7.0 - (self.day - 722819) as f64).mul_add(86400.0, sow) - self.second
     }
 }
 

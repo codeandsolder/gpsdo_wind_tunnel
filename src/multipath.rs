@@ -137,7 +137,7 @@ pub struct CombinationVariance {
     pub carrier_difference_m2: f64,
 }
 impl Resolved {
-    #[must_use]
+    #[must_use = "the returned state contains the current code and carrier residuals"]
     pub fn state(&self) -> State {
         State {
             modes: vec![Ou::default(); self.modes.len()],
@@ -145,7 +145,7 @@ impl Resolved {
     }
     /// Exact epoch covariance and adjacent carrier-difference variance of
     /// a linear frequency combination before tracking/Hatch dynamics.
-    #[must_use]
+    #[must_use = "the returned variance determines observation weighting"]
     pub fn combination_variance(
         &self,
         weights: [f64; MAX_SIGNALS],
@@ -159,7 +159,11 @@ impl Resolved {
                 g.into_iter().zip(weights).map(|(x, w)| x * w).sum::<f64>() / sin_el
             };
             code += sum(m.code).powi(2);
-            carrier += 2.0 * sum(m.carrier).powi(2) * -(-dt / m.correlation_s).exp_m1();
+            carrier = f64::mul_add(
+                (2.0 * sum(m.carrier).powi(2)),
+                -(-dt / m.correlation_s).exp_m1(),
+                carrier,
+            );
         }
         CombinationVariance {
             code_m2: code,
@@ -168,22 +172,22 @@ impl Resolved {
     }
     /// Slant variogram of the untracked code process at a fixed elevation.
     /// This is useful for calibration and does not include DLL/PLL noise.
-    #[must_use]
+    #[must_use = "the returned variogram determines the residual covariance"]
     pub fn code_variogram(&self, first: usize, second: usize, lag_s: f64, sin_el: f64) -> [f64; 3] {
         let mut out = [0.0; 3];
         for m in &self.modes {
             let a = m.code[first] / sin_el;
             let b = m.code[second] / sin_el;
             let v = -(-lag_s / m.correlation_s).exp_m1();
-            out[0] += v * a * a;
-            out[1] += v * b * b;
-            out[2] += v * a * b;
+            out[0] = (v * a).mul_add(a, out[0]);
+            out[1] = (v * b).mul_add(b, out[1]);
+            out[2] = (v * a).mul_add(b, out[2]);
         }
         out
     }
 }
 impl State {
-    #[must_use]
+    #[must_use = "the returned multipath sample must be applied to observations"]
     pub fn advance(
         &mut self,
         model: &Resolved,
@@ -206,8 +210,8 @@ impl State {
                 ),
             );
             for b in 0..MAX_SIGNALS {
-                out.code_m[b] += mode.code[b] * value;
-                out.carrier_m[b] += mode.carrier[b] * value;
+                out.code_m[b] = f64::mul_add(mode.code[b], value, out.code_m[b]);
+                out.carrier_m[b] = f64::mul_add(mode.carrier[b], value, out.carrier_m[b]);
             }
         }
         out

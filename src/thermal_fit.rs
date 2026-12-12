@@ -23,7 +23,7 @@ pub struct Options {
 #[derive(Debug, Clone, Copy)]
 pub struct Measurement {
     pub time_s: f64,
-    /// Inputs held over [time_s,next timestamp).
+    /// Inputs held over [`time_s,next` timestamp).
     pub ambient_c: f64,
     pub heater_w: f64,
     pub oven_c: Option<f64>,
@@ -183,7 +183,7 @@ impl Stats {
     fn add(&mut self, v: f64) {
         self.n += 1;
         self.sum += v;
-        self.square += v * v;
+        self.square = v.mul_add(v, self.square);
     }
     fn result(self) -> Option<SensorError> {
         (self.n > 0).then(|| SensorError {
@@ -338,15 +338,13 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
                 weight: 1.0 / opt.oven_measurement_sigma_k,
             });
         }
-        if crystal {
-            if let Some(value) = row.crystal_c {
-                dst.push(Observation {
-                    index: i,
-                    sensor: 1,
-                    value,
-                    weight: 1.0 / opt.crystal_measurement_sigma_k,
-                });
-            }
+        if crystal && let Some(value) = row.crystal_c {
+            dst.push(Observation {
+                index: i,
+                sensor: 1,
+                value,
+                weight: 1.0 / opt.crystal_measurement_sigma_k,
+            });
         }
     }
     for data in [&training, &heldout] {

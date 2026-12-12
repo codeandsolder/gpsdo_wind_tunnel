@@ -39,7 +39,7 @@ pub struct Ephemeris {
 }
 
 impl Ephemeris {
-    #[must_use]
+    #[must_use = "the validity result determines whether this navigation message is usable"]
     pub fn valid(&self) -> bool {
         let fields = [
             self.toc_s,
@@ -77,27 +77,33 @@ impl Ephemeris {
 
     /// GPS broadcast ECEF position and physical satellite clock. TGD remains
     /// separate: it is a code-signal convention, not a physical clock offset.
-    #[must_use]
+    #[must_use = "the returned state contains the propagated satellite position and clock"]
     pub fn state(&self, time_s: f64) -> SatelliteState {
         let tk = time_s - self.toe_s;
         let a = self.sqrt_a.powi(2);
-        let mean = self.mean_anomaly_rad + ((MU_GPS / a.powi(3)).sqrt() + self.delta_n_rad_s) * tk;
+        let mean =
+            ((MU_GPS / a.powi(3)).sqrt() + self.delta_n_rad_s).mul_add(tk, self.mean_anomaly_rad);
         let e = self.eccentricity;
         let mut eccentric = mean;
         for _ in 0..8 {
-            eccentric -= (eccentric - e * eccentric.sin() - mean) / (1.0 - e * eccentric.cos());
+            eccentric -=
+                (e.mul_add(-eccentric.sin(), eccentric) - mean) / e.mul_add(-eccentric.cos(), 1.0);
         }
-        let anomaly = ((1.0 - e * e).sqrt() * eccentric.sin()).atan2(eccentric.cos() - e);
+        let anomaly = (e.mul_add(-e, 1.0).sqrt() * eccentric.sin()).atan2(eccentric.cos() - e);
         let phi = anomaly + self.argument_perigee_rad;
         let (s2, c2) = (2.0 * phi).sin_cos();
-        let u = phi + self.cus_rad * s2 + self.cuc_rad * c2;
-        let r = a * (1.0 - e * eccentric.cos()) + self.crs_m * s2 + self.crc_m * c2;
-        let i = self.inclination_rad
-            + self.inclination_rate_rad_s * tk
-            + self.cis_rad * s2
-            + self.cic_rad * c2;
-        let omega = self.omega0_rad + (self.omega_dot_rad_s - EARTH_RATE) * tk
-            - EARTH_RATE * self.toe_week_s;
+        let u = self.cuc_rad.mul_add(c2, phi + self.cus_rad * s2);
+        let r = self
+            .crc_m
+            .mul_add(c2, a * (1.0 - e * eccentric.cos()) + self.crs_m * s2);
+        let i = self.cic_rad.mul_add(
+            c2,
+            self.inclination_rad + self.inclination_rate_rad_s * tk + self.cis_rad * s2,
+        );
+        let omega = EARTH_RATE.mul_add(
+            -self.toe_week_s,
+            self.omega0_rad + (self.omega_dot_rad_s - EARTH_RATE) * tk,
+        );
         let (su, cu) = u.sin_cos();
         let (si, ci) = i.sin_cos();
         let (so, co) = omega.sin_cos();
@@ -105,11 +111,15 @@ impl Ephemeris {
         let y = r * su;
         let dc = time_s - self.toc_s;
         SatelliteState {
-            position_m: [x * co - y * ci * so, x * so + y * ci * co, y * si],
-            clock_s: self.af0_s
-                + self.af1 * dc
-                + self.af2_per_s * dc * dc
-                + RELATIVITY * e * self.sqrt_a * eccentric.sin(),
+            position_m: [
+                (y * ci).mul_add(-so, x * co),
+                (y * ci).mul_add(co, x * so),
+                y * si,
+            ],
+            clock_s: (RELATIVITY * e * self.sqrt_a).mul_add(
+                eccentric.sin(),
+                self.af0_s + self.af1 * dc + self.af2_per_s * dc * dc,
+            ),
             group_delay_s: self.tgd_s,
         }
     }
@@ -117,7 +127,7 @@ impl Ephemeris {
 
 /// Closest valid TOE among healthy messages already available at the cutoff.
 /// The fit interval is enforced on the evaluated transmit time.
-#[must_use]
+#[must_use = "the selected message establishes causal navigation availability"]
 pub fn select(messages: &[Ephemeris], time_s: f64, received_by_s: f64) -> Option<&Ephemeris> {
     messages
         .iter()
@@ -189,7 +199,7 @@ pub(crate) fn parse(
         let toe = origin.week_seconds(week, toe_week);
         let mut tx = origin.week_seconds(week, f(6, 0)?);
         // Message transmission and TOE may lie on opposite sides of week rollover.
-        tx += ((toe - tx) / 604800.0).round() * 604800.0;
+        tx = ((toe - tx) / 604800.0).round().mul_add(604800.0, tx);
         let fit = rows[6]
             .get(23..42)
             .map(str::trim)
