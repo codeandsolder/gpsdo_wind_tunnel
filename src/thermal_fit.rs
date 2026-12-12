@@ -2,7 +2,7 @@
 //!
 //! Logged ambient, heater power and temperature observations are used. Heater gain and optional sensor
 //! offsets are linear parameters at each candidate time-constant pair.
-use crate::numeric::count_f64;
+use crate::numeric::{Moments, count_f64};
 use crate::{config::Scenario, dynamics::cascade, regression::Qr};
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
@@ -149,25 +149,12 @@ struct Observation {
     value: f64,
     weight: f64,
 }
-#[derive(Default, Clone, Copy)]
-struct Stats {
-    n: usize,
-    sum: f64,
-    square: f64,
-}
-impl Stats {
-    fn add(&mut self, v: f64) {
-        self.n += 1;
-        self.sum += v;
-        self.square = v.mul_add(v, self.square);
-    }
-    fn result(self) -> Option<SensorError> {
-        (self.n > 0).then(|| SensorError {
-            count: self.n,
-            bias_k: self.sum / count_f64(self.n),
-            rms_k: (self.square / count_f64(self.n)).sqrt(),
-        })
-    }
+fn sensor_error(stats: Moments) -> Option<SensorError> {
+    Some(SensorError {
+        count: stats.n,
+        bias_k: stats.mean(),
+        rms_k: stats.rms()?,
+    })
 }
 fn compare(
     obs: &[Observation],
@@ -175,7 +162,7 @@ fn compare(
     columns: &[Vec<[f64; 2]>],
     coefficients: &[f64],
 ) -> Result<Validation, String> {
-    let mut s = [Stats::default(); 2];
+    let mut s = [Moments::default(); 2];
     let mut normalized = 0.0;
     for o in obs {
         let prediction = base[o.index][o.sensor]
@@ -185,15 +172,15 @@ fn compare(
                 .map(|(c, a)| c[o.index][o.sensor] * a)
                 .sum::<f64>();
         let error = prediction - o.value;
-        s[o.sensor].add(error);
+        s[o.sensor].add(error)?;
         normalized += (error * o.weight).powi(2);
     }
     if !normalized.is_finite() {
         return Err("nonfinite thermal prediction".into());
     }
     Ok(Validation {
-        oven: s[0].result().ok_or("missing oven observations")?,
-        crystal: s[1].result(),
+        oven: sensor_error(s[0]).ok_or("missing oven observations")?,
+        crystal: sensor_error(s[1]),
         normalized_rms: (normalized / count_f64(obs.len())).sqrt(),
     })
 }

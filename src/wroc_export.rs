@@ -1,4 +1,5 @@
 //! Import archived differential WROC reductions without `NumPy` or Python.
+use crate::numeric::Moments;
 use crate::replay::{ReplaySample, ReplayTrace};
 use ndarray::Array1;
 use ndarray_npy::NpzReader;
@@ -69,39 +70,38 @@ fn difference(reader: &mut Archive, model: &str, reference: &str) -> ExportResul
     if model.len() != reference.len() {
         return Err("model and reference shape mismatch".into());
     }
-    Ok(model
+    model
         .iter()
         .zip(reference.iter())
-        .map(|(&m, &r)| (m - r) * 1e-9)
-        .collect())
+        .map(|(&m, &r)| {
+            if m.is_infinite() || r.is_infinite() {
+                return Err("infinite WROC archive clock value".into());
+            }
+            if m.is_nan() || r.is_nan() {
+                return Ok(f64::NAN);
+            }
+            let d = m - r;
+            // Scale first only when the unscaled difference overflows.
+            Ok(if d.is_finite() {
+                d * 1e-9
+            } else {
+                m * 1e-9 - r * 1e-9
+            })
+        })
+        .collect()
 }
 
-#[derive(Default)]
-struct Moments {
-    count: usize,
-    weight: f64,
-    mean: f64,
-    m2: f64,
-    sum_sq: f64,
-}
-impl Moments {
-    fn push(&mut self, value: f64) {
-        if value.is_finite() {
-            self.count += 1;
-            self.weight += 1.0;
-            let delta = value - self.mean;
-            self.mean += delta / self.weight;
-            self.m2 = delta.mul_add(value - self.mean, self.m2);
-            self.sum_sq = value.mul_add(value, self.sum_sq);
-        }
+fn calibration_sigma(moments: Moments, name: &str) -> ExportResult<f64> {
+    if moments.n < 100 {
+        return Err(format!("insufficient calibration {name} samples").into());
     }
-
-    fn calibration_sigma(&self, name: &str) -> ExportResult<f64> {
-        if self.count < 100 {
-            return Err(format!("insufficient calibration {name} samples").into());
-        }
-        Ok((self.m2 / (self.weight - 1.0)).sqrt().max(1e-15))
+    let sigma = moments
+        .sample_sigma()
+        .ok_or("missing calibration dispersion")?;
+    if !sigma.is_finite() {
+        return Err(format!("nonfinite calibration {name} dispersion").into());
     }
+    Ok(sigma.max(1e-15))
 }
 
 struct MatchedProducts {
@@ -130,8 +130,8 @@ fn read_matched_products(archive_dir: &Path, mode: &str) -> ExportResult<Matched
     let mut reader = archive(&source)?;
     let phase = difference(&mut reader, model, reference)?;
     check_grid(&mut reader, 0, phase.len())?;
-    if phase.is_empty() {
-        return Err("empty phase product".into());
+    if phase.is_empty() || phase.len() > 10_000_001 {
+        return Err("empty or excessive phase product".into());
     }
     let mut provenance = vec![digest(&source)?];
     let mut rate = vec![f64::NAN; phase.len()];
@@ -185,14 +185,16 @@ pub fn export(
         .iter()
         .zip(&rate[..calibration_end_s])
     {
-        cal_phase.push(p);
         if p.is_finite() {
-            cal_rate.push(r);
+            cal_phase.add(p)?;
+            if r.is_finite() {
+                cal_rate.add(r)?;
+            }
         }
     }
-    let phase_sigma_s = cal_phase.calibration_sigma("phase")?;
+    let phase_sigma_s = calibration_sigma(cal_phase, "phase")?;
     let rate_sigma = if has_rate {
-        cal_rate.calibration_sigma("rate")?
+        calibration_sigma(cal_rate, "rate")?
     } else {
         0.0
     };
@@ -204,21 +206,21 @@ pub fn export(
         .enumerate()
         .map(|(i, (&p, &r))| {
             if !p.is_finite() {
-                return ReplaySample::Missing;
+                return Ok(ReplaySample::Missing);
             }
-            heldout.push(p);
+            heldout.add(p)?;
             if i > 0 && r.is_finite() {
                 rate_epochs += 1;
-                ReplaySample::PhaseAndRate {
+                Ok(ReplaySample::PhaseAndRate {
                     error_s: p,
                     rate_error: r,
-                }
+                })
             } else {
-                ReplaySample::Phase { error_s: p }
+                Ok(ReplaySample::Phase { error_s: p })
             }
         })
-        .collect();
-    if heldout.count == 0 {
+        .collect::<Result<_, String>>()?;
+    if heldout.n == 0 {
         return Err("no usable held-out phase samples".into());
     }
     let report = ExportReport {
@@ -227,10 +229,10 @@ pub fn export(
         heldout_seconds: samples.len(),
         phase_sigma_s,
         rate_sigma,
-        phase_epochs: heldout.count,
+        phase_epochs: heldout.n,
         rate_epochs,
-        heldout_phase_mean_s: heldout.mean,
-        heldout_phase_rms_s: (heldout.sum_sq / heldout.weight).sqrt(),
+        heldout_phase_mean_s: heldout.mean(),
+        heldout_phase_rms_s: heldout.rms().ok_or("missing held-out phase RMS")?,
         source_digests: provenance,
     };
     let trace = ReplayTrace {

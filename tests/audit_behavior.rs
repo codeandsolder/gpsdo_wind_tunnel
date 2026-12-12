@@ -343,3 +343,61 @@ fn invalid_kalman_innovation_is_not_silently_discarded() -> Result<(), String> {
     assert!(controller.advance(Some(fix), 1.0, 1.0).is_err());
     Ok(())
 }
+
+#[test]
+fn sp3_missing_record_and_explicit_break_are_consumed_at_the_same_boundary() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
+    let header = format!(
+        "{:<46}IGS20 FIT TEST\n## 2448 0.00000000 900.00000000 0 0\n%c G  cc GPS ccc cccc\n",
+        "#dP2026 12 08 00 00 00.00000000"
+    );
+    let record =
+        |x: f64, clock: f64| format!("PG01{x:14.6}{:14.6}{:14.6}{clock:14.6}", 10000.0, 20000.0);
+    let input = format!(
+        "{header}*  2026 12 08 00 00 00.00000000\n{}\n*  2026 12 08 00 15 00.00000000\n{}\n*  2026 12 08 00 30 00.00000000\n{:<74}E   M\n*  2026 12 08 00 45 00.00000000\n{}\nEOF\n",
+        record(10000.0, 1.0),
+        "PG01      0.000000      0.000000      0.000000 999999.999999",
+        record(10002.0, 3.0),
+        record(10003.0, 4.0),
+    );
+    let sky = import_products(
+        PreciseInput {
+            sp3: &input,
+            clock: None,
+        },
+        ModelInput::Truth,
+    )?;
+    let track = &sky.tracks[0].truth;
+    assert!(track.state(1350.0).is_none());
+    assert!(track.state(2250.0).is_some());
+    let duplicate = input.replace(
+        "*  2026 12 08 00 45 00.00000000",
+        "*  2026 12 08 00 30 00.00000000",
+    );
+    assert!(
+        import_products(
+            PreciseInput {
+                sp3: &duplicate,
+                clock: None
+            },
+            ModelInput::Truth
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn metrics_preserve_large_representable_rms_without_squaring_raw_values() -> Result<(), String> {
+    let cfg = short_scenario();
+    let mut rows = run(&cfg)?;
+    for row in &mut rows {
+        row.phase_s = 1e200;
+        row.fractional_frequency = 1e-200;
+    }
+    let report = summarize(&rows, 1.0, 0.0, &[1.0], [-1.0, 1.0], 50.0)?;
+    assert!((report.phase_rms_s / 1e200 - 1.0).abs() < 1e-12);
+    assert!((report.frequency_rms / 1e-200 - 1.0).abs() < 1e-12);
+    assert!(report.stability[0].overlapping_adev.abs() < f64::MIN_POSITIVE);
+    Ok(())
+}

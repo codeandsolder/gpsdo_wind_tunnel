@@ -30,36 +30,63 @@ pub struct ProfileValidation {
     pub assumption: String,
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "bin centers are exact half-decade integer elevations"
-)]
-fn points(bins: &[ProfileBin], band: usize, min_count: u64) -> Result<(f64, Gain), String> {
-    let mut values = Vec::new();
+fn validate_bins(bins: &[ProfileBin], min_count: u64) -> Result<[u64; 2], String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut counts = [0_u64; 2];
     for bin in bins {
-        let stat = &bin.cn0_dbhz[band];
-        if stat.count >= min_count {
-            let mean = stat.mean.ok_or("missing measured C/N0 mean")?;
-            if !mean.is_finite()
-                || !(0.0..=100.0).contains(&mean)
-                || !(0..=80).contains(&bin.elevation_min_deg)
+        if !(0..=80).contains(&bin.elevation_min_deg)
+            || bin.elevation_min_deg % 10 != 0
+            || !seen.insert(bin.elevation_min_deg)
+            || bin
+                .code_observations
+                .iter()
+                .chain(&bin.carrier_observations)
+                .any(|&n| n > bin.observed_rows)
+        {
+            return Err("invalid or duplicate measured elevation bin".into());
+        }
+        for (total, stat) in counts.iter_mut().zip(&bin.cn0_dbhz) {
+            if stat.count > bin.observed_rows
+                || match stat.mean {
+                    Some(mean) => stat.count == 0 || !(0.0..=100.0).contains(&mean),
+                    None => stat.count != 0,
+                }
             {
-                return Err("invalid measured C/N0 bin".into());
+                return Err("invalid measured C/N0 count or mean".into());
             }
-            values.push((f64::from(bin.elevation_min_deg) + 5.0, mean));
+            if stat.count >= min_count {
+                *total = total
+                    .checked_add(stat.count)
+                    .ok_or("C/N0 observation count overflow")?;
+            }
         }
     }
-    values.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if values.len() < 2 || values.windows(2).any(|p| p[0].0 == p[1].0) {
+    Ok(counts)
+}
+
+fn points(bins: &[ProfileBin], band: usize, min_count: u64) -> Result<(f64, Gain), String> {
+    let mut values: Vec<_> = bins
+        .iter()
+        .filter(|b| b.cn0_dbhz[band].count >= min_count)
+        .map(|b| {
+            b.cn0_dbhz[band]
+                .mean
+                .map(|mean| (b.elevation_min_deg, mean))
+                .ok_or("missing measured C/N0 mean")
+        })
+        .collect::<Result<_, _>>()?;
+    values.sort_unstable_by_key(|&(e, _)| e);
+    if values.len() < 2 {
         return Err("insufficient distinct measured elevation bins".into());
     }
     let reference = values.last().ok_or("missing elevation reference")?.1;
-    let mut points = vec![GainPoint {
+    let mut points = Vec::with_capacity(values.len() + 2);
+    points.push(GainPoint {
         elevation_deg: 0.0,
         relative_db: values[0].1 - reference,
-    }];
+    });
     points.extend(values.iter().map(|&(e, cn0)| GainPoint {
-        elevation_deg: e,
+        elevation_deg: f64::from(e) + 5.0,
         relative_db: cn0 - reference,
     }));
     points.push(GainPoint {
@@ -69,6 +96,58 @@ fn points(bins: &[ProfileBin], band: usize, min_count: u64) -> Result<(f64, Gain
     let gain = Gain::Table { points };
     gain.validate()?;
     Ok((reference, gain))
+}
+
+type SelectedProfile<'a> = (&'a ProfileInput, usize, f64, Gain);
+
+fn select_profiles<'a>(
+    cfg: &Scenario,
+    profiles: &'a [ProfileInput],
+    min_count: u64,
+) -> Result<Vec<SelectedProfile<'a>>, String> {
+    let training_counts = profiles
+        .iter()
+        .map(|profile| {
+            let frequencies = profile
+                .options
+                .signals
+                .each_ref()
+                .map(|s| frequency(s).map(f64::to_bits));
+            if frequencies.iter().any(Option::is_none) || frequencies[0] == frequencies[1] {
+                return Err("invalid or duplicate GPS profile frequencies".into());
+            }
+            validate_bins(&profile.heldout_signal_profile, min_count)?;
+            validate_bins(&profile.training_signal_profile, min_count)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mut selected = Vec::with_capacity(cfg.rx.signals.len());
+    for signal in &cfg.rx.signals {
+        // Prefer the profile with most training observations in eligible bins.
+        // Repeated L1 rows in overlapping reports are not pooled.
+        let mut best = None::<(&ProfileInput, usize, u64)>;
+        for (profile, counts) in profiles.iter().zip(&training_counts) {
+            for (i, &count) in counts.iter().enumerate() {
+                if frequency(&profile.options.signals[i]) != Some(signal.carrier_hz)
+                    || profile
+                        .training_signal_profile
+                        .iter()
+                        .filter(|b| b.cn0_dbhz[i].count >= min_count)
+                        .count()
+                        < 2
+                {
+                    continue;
+                }
+                if best.is_none_or(|(_, _, old)| count > old) {
+                    best = Some((profile, i, count));
+                }
+            }
+        }
+        let (profile, band, _) =
+            best.ok_or_else(|| format!("no measured C/N0 profile for {} Hz", signal.carrier_hz))?;
+        let (reference, gain) = points(&profile.training_signal_profile, band, min_count)?;
+        selected.push((profile, band, reference, gain));
+    }
+    Ok(selected)
 }
 
 /// Apply training-only measured band profiles to a base scenario.
@@ -88,31 +167,7 @@ pub fn apply(
     if profiles.is_empty() || min_count == 0 {
         return Err("provide calibration profiles and a positive bin count".into());
     }
-    let mut selected = Vec::new();
-    for signal in &cfg.rx.signals {
-        // Prefer the profile with most training observations for each
-        // frequency. Repeated L1 rows in overlapping reports are not pooled.
-        let mut best = None::<(&ProfileInput, usize, u64)>;
-        for profile in profiles {
-            for i in 0..2 {
-                if frequency(&profile.options.signals[i]) != Some(signal.carrier_hz) {
-                    continue;
-                }
-                let count = profile
-                    .training_signal_profile
-                    .iter()
-                    .map(|b| b.cn0_dbhz[i].count)
-                    .sum::<u64>();
-                if best.is_none_or(|(_, _, old)| count > old) {
-                    best = Some((profile, i, count));
-                }
-            }
-        }
-        let (profile, band, _) =
-            best.ok_or_else(|| format!("no measured C/N0 profile for {} Hz", signal.carrier_hz))?;
-        let (reference, gain) = points(&profile.training_signal_profile, band, min_count)?;
-        selected.push((profile, band, reference, gain));
-    }
+    let selected = select_profiles(&cfg, profiles, min_count)?;
     let common = selected.first().ok_or("no scenario signals")?.2;
     let budget = rf_budget(&cfg.rx);
     cfg.sky.zenith_cn0_dbhz = common
@@ -134,7 +189,9 @@ pub fn apply(
             let pred = reference
                 + gain.relative_db((f64::from(bin.elevation_min_deg) + 5.0).to_radians().sin());
             let e = pred - observed;
-            count += s.count;
+            count = count
+                .checked_add(s.count)
+                .ok_or("held-out C/N0 observation count overflow")?;
             sum = f64::mul_add(e, count_f64(s.count), sum);
             square = f64::mul_add(e * e, count_f64(s.count), square);
             bins += 1;

@@ -46,6 +46,11 @@ impl PlantSample {
 
 pub trait ClockPlant {
     fn state(&self) -> PlantSample;
+
+    /// Integrate one plant interval with a constant applied command.
+    ///
+    /// # Errors
+    /// Invalid inputs, time interval, or unrepresentable plant state.
     fn advance(
         &mut self,
         command: f64,
@@ -64,7 +69,7 @@ pub struct Plant<'a> {
     flicker: Vec<IntegratedOu>,
     rw: f64,
     heater_integral: f64,
-    actuator: crate::actuator::Actuator,
+    actuator: crate::actuator::Actuator<'a>,
 }
 impl<'a> Plant<'a> {
     #[must_use = "the returned plant owns the oscillator and thermal state"]

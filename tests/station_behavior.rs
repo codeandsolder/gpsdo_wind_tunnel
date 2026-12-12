@@ -353,7 +353,18 @@ fn station_signal_profiles_recover_relative_band_gain() -> Result<(), Box<dyn st
         carrier_hz: 1_227_600_000.0,
         ..Default::default()
     });
-    let (cfg, validation) = gpsdo_wind_tunnel::station_profile::apply(base, &[profile], 1)?;
+    let (cfg, validation) =
+        gpsdo_wind_tunnel::station_profile::apply(base.clone(), &[profile.clone()], 1)?;
+    let mut corrupt = profile.clone();
+    corrupt.heldout_signal_profile[0].cn0_dbhz[0].mean = Some(f64::INFINITY);
+    assert!(gpsdo_wind_tunnel::station_profile::apply(base.clone(), &[corrupt], 1).is_err());
+    let mut corrupt = profile;
+    for bin in corrupt.training_signal_profile.iter_mut().take(2) {
+        bin.observed_rows = u64::MAX;
+        bin.cn0_dbhz[0].count = u64::MAX;
+        bin.cn0_dbhz[0].mean = Some(42.0);
+    }
+    assert!(gpsdo_wind_tunnel::station_profile::apply(base, &[corrupt], 1).is_err());
     assert!((cfg.rx.signals[1].cn0_offset_db + 1.0).abs() < 1e-12);
     assert!(
         validation

@@ -6,6 +6,10 @@ use std::collections::VecDeque;
 use std::f64::consts::TAU;
 
 pub trait Discipline {
+    /// Advance the controller and return its next command.
+    ///
+    /// # Errors
+    /// Invalid observation or time interval, or unrepresentable numerical state.
     fn advance(&mut self, fix: Option<Fix>, time_s: f64, dt: f64) -> Result<f64, String>;
 }
 
@@ -19,7 +23,7 @@ pub struct Loop<'a> {
     p: [[f64; 2]; 2],
     /// Nominal actuator model; uses the commanded value, never truth.
     receiver_period_s: f64,
-    actuator: crate::actuator::Actuator,
+    actuator: crate::actuator::Actuator<'a>,
     actuator_phase: f64,
     actuator_history: VecDeque<(f64, f64)>,
     history_limit: usize,

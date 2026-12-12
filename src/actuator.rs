@@ -58,15 +58,15 @@ pub struct Output {
     pub switching_phase_s: f64,
 }
 
-pub struct Actuator {
+pub struct Actuator<'a> {
     range: f64,
     step: f64,
     gain: f64,
     tau: f64,
     switch_phase: f64,
     switch_signed_phase: f64,
-    transfer: Curve,
-    calibration: Curve,
+    transfer: &'a Curve,
+    calibration: &'a Curve,
     transients: Vec<Transient>,
     modulation: Modulation,
     seed: u64,
@@ -77,7 +77,7 @@ pub struct Actuator {
     end_s: f64,
     duration_s: f64,
 }
-impl Actuator {
+impl<'a> Actuator<'a> {
     /// Validate the independent tuning path over the requested duration.
     ///
     /// # Errors
@@ -146,25 +146,25 @@ impl Actuator {
     }
 
     pub(crate) fn rails(&self) -> [f64; 2] {
-        Self::bounds(self.range, self.step, &self.calibration)
+        Self::bounds(self.range, self.step, self.calibration)
     }
 
     /// Construct a physical tuning path with a bounded simulation horizon.
     ///
     /// # Errors
     /// Invalid tuning configuration or excessive DAC updates.
-    pub fn new(o: &Oscillator, seed: u64, duration_s: f64) -> Result<Self, String> {
+    pub fn new(o: &'a Oscillator, seed: u64, duration_s: f64) -> Result<Self, String> {
         Self::validate(o, duration_s)?;
         Ok(Self::construct(o, seed, duration_s))
     }
 
-    pub(crate) fn from_validated(validated: ValidatedScenario<'_>) -> Self {
+    pub(crate) fn from_validated(validated: ValidatedScenario<'a>) -> Self {
         let cfg = validated.get();
         let duration = (cfg.duration_s / cfg.step_s).round() * cfg.step_s;
         Self::construct(&cfg.oscillator, cfg.seed, duration)
     }
 
-    fn construct(o: &Oscillator, seed: u64, duration_s: f64) -> Self {
+    fn construct(o: &'a Oscillator, seed: u64, duration_s: f64) -> Self {
         Self {
             range: o.actuator_range,
             step: o.actuator_step,
@@ -172,8 +172,8 @@ impl Actuator {
             tau: o.actuator_tau_s,
             switch_phase: o.actuator_switch_phase_s_per_lsb,
             switch_signed_phase: o.actuator_switch_signed_phase_s_per_lsb,
-            transfer: o.actuator_transfer.clone(),
-            calibration: o.actuator_calibration.clone(),
+            transfer: &o.actuator_transfer,
+            calibration: &o.actuator_calibration,
             transients: o
                 .actuator_switching_poles
                 .iter()
@@ -193,10 +193,10 @@ impl Actuator {
 
     /// Known digital commands and calibrated dynamics, without access to
     /// the simulated physical transfer, gain error or actual switching response.
-    pub(crate) fn nominal(validated: ValidatedScenario<'_>) -> Self {
+    pub(crate) fn nominal(validated: ValidatedScenario<'a>) -> Self {
         let mut a = Self::from_validated(validated);
         a.gain = 1.0;
-        a.transfer = a.calibration.clone();
+        a.transfer = a.calibration;
         let known = &validated.get().oscillator.actuator_dynamic_calibration;
         a.tau = known.tau_s;
         a.switch_phase = known.absolute_impulse_s_per_lsb;

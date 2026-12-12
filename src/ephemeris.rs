@@ -1,6 +1,6 @@
 //! Recorded ECEF orbit and clock products, with independent sample rates.
 //! All internal times are relative GPS seconds; UTC is not silently accepted.
-use crate::numeric::count_f64;
+use crate::numeric::{count_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -118,15 +118,22 @@ impl ProductTrack {
     }
 }
 
+pub(crate) fn valid_gps_prn(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 3
+        && bytes[0] == b'G'
+        && bytes[1..].iter().all(u8::is_ascii_digit)
+        && &bytes[1..] != b"00"
+}
+
 impl Track {
     #[must_use = "the parsed PRN identifies the GPS satellite"]
     pub fn gps_prn(&self) -> Option<u32> {
         let name = self.name.as_bytes();
-        if name.len() != 3 || name[0] != b'G' || !name[1..].iter().all(u8::is_ascii_digit) {
+        if !valid_gps_prn(&self.name) {
             return None;
         }
-        let prn = u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0');
-        (prn > 0).then_some(prn)
+        Some(u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0'))
     }
     #[must_use = "the state may be unavailable at this reception epoch"]
     pub fn model_state(&self, time_s: f64, received_by_s: f64) -> Option<SatelliteState> {
@@ -324,7 +331,7 @@ impl Epoch {
         f64::from(self.day - origin.day).mul_add(86400.0, self.second) - origin.second
     }
     pub(crate) fn year_day(year: i32, day: i32, second: f64) -> Result<Self, String> {
-        let jan = parse_epoch(&format!("{year} 1 1 0 0 0"))?;
+        let jan = calendar_epoch(year, 1, 1, 0, 0, 0.0)?;
         let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
         if !(1..=365 + i32::from(leap)).contains(&day) || !(0.0..86400.0).contains(&second) {
             return Err("invalid year/day GPS epoch".into());
@@ -348,23 +355,39 @@ impl Epoch {
 }
 
 pub(crate) fn parse_epoch(fields: &str) -> Result<Epoch, String> {
-    let fields: Vec<_> = fields.split_whitespace().collect();
-    if fields.len() != 6 {
-        return Err("invalid GPS calendar epoch".into());
-    }
-    let integer = |i: usize| {
-        fields[i]
+    parse_epoch_fields(fields.split_whitespace())
+}
+
+pub(crate) fn parse_epoch_fields<'a>(
+    mut fields: impl Iterator<Item = &'a str>,
+) -> Result<Epoch, String> {
+    let mut integer = || {
+        fields
+            .next()
+            .ok_or("truncated GPS epoch")?
             .parse::<i32>()
-            .map_err(|_| "invalid GPS calendar".to_string())
+            .map_err(|_| "invalid GPS calendar")
     };
-    let year = integer(0)?;
-    let month = usize::try_from(integer(1)?).map_err(|_| "invalid GPS calendar month")?;
-    let day = integer(2)?;
-    let hour = integer(3)?;
-    let minute = integer(4)?;
-    let second = fields[5]
-        .parse::<f64>()
-        .map_err(|_| "invalid GPS second".to_string())?;
+    let year = integer()?;
+    let month = usize::try_from(integer()?).map_err(|_| "invalid GPS calendar month")?;
+    let day = integer()?;
+    let hour = integer()?;
+    let minute = integer()?;
+    let second = fortran_f64(fields.next().ok_or("missing GPS second")?, "GPS second")?;
+    if fields.next().is_some() {
+        return Err("unexpected GPS calendar fields".into());
+    }
+    calendar_epoch(year, month, day, hour, minute, second)
+}
+
+fn calendar_epoch(
+    year: i32,
+    month: usize,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: f64,
+) -> Result<Epoch, String> {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let months = [
         31,
@@ -445,6 +468,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
     let mut origin = None;
     let mut label = String::new();
     let mut epoch = None;
+    let mut epoch_satellites = HashSet::new();
     let mut series: BTreeMap<String, ProductTrack> = BTreeMap::new();
     let mut orbit_break = HashSet::new();
     let mut clock_break = HashSet::new();
@@ -457,12 +481,20 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 origin = Some(parsed);
                 label = fields.trim().to_string();
             }
-            epoch = Some(parsed.relative(origin.ok_or("SP3 origin missing")?));
+            let time_s = parsed.relative(origin.ok_or("SP3 origin missing")?);
+            if epoch.is_some_and(|previous| time_s <= previous) {
+                return Err("duplicate or unordered SP3 epoch".into());
+            }
+            epoch = Some(time_s);
+            epoch_satellites.clear();
         } else if line.starts_with("PG") {
             let name = line
                 .get(1..4)
                 .ok_or("truncated satellite record")?
                 .to_owned();
+            if !valid_gps_prn(&name) || !epoch_satellites.insert(name.clone()) {
+                return Err("invalid or duplicate GPS SP3 satellite record".into());
+            }
             let pos = [
                 sp3_field(line, 4, 18)? * 1000.0,
                 sp3_field(line, 18, 32)? * 1000.0,
@@ -482,7 +514,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 track.orbit.push(OrbitPoint {
                     time_s,
                     position_m: pos,
-                    break_before: flags.get(78) == Some(&b'M') || orbit_break.remove(&name),
+                    break_before: orbit_break.remove(&name) || flags.get(78) == Some(&b'M'),
                 });
             } else {
                 orbit_break.insert(name.clone());
@@ -491,7 +523,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 track.clock.push(ClockPoint {
                     time_s,
                     clock_s: clock * 1e-6,
-                    break_before: flags.get(74) == Some(&b'E') || clock_break.remove(&name),
+                    break_before: clock_break.remove(&name) || flags.get(74) == Some(&b'E'),
                 });
             } else {
                 clock_break.insert(name);
@@ -537,15 +569,12 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
         if fields.len() < 10 {
             return Err("truncated RINEX clock record".into());
         }
-        let epoch = parse_epoch(&fields[2..8].join(" "))?;
-        let time_s = epoch.relative(product.origin);
-        let clock_s = fields[9]
-            .replace('D', "E")
-            .parse::<f64>()
-            .map_err(|_| "invalid RINEX clock value")?;
-        if !clock_s.is_finite() {
-            return Err("nonfinite RINEX clock".into());
+        if !valid_gps_prn(fields[1]) || fields[8].parse::<usize>().ok().is_none_or(|n| n == 0) {
+            return Err("invalid RINEX satellite clock record".into());
         }
+        let epoch = parse_epoch_fields(fields[2..8].iter().copied())?;
+        let time_s = epoch.relative(product.origin);
+        let clock_s = fortran_f64(fields[9], "RINEX clock value")?;
         clock
             .entry(fields[1].to_owned())
             .or_default()

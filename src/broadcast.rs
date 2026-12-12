@@ -1,6 +1,7 @@
 //! GPS LNAV broadcast ephemeris from RINEX 3 navigation records.
 //! Selection uses only messages transmitted before the receiver's cutoff.
-use crate::ephemeris::{Epoch, SatelliteState, parse_epoch};
+use crate::ephemeris::{Epoch, SatelliteState, parse_epoch, valid_gps_prn};
+use crate::numeric::fortran_f64;
 use crate::orbit::EARTH_RATE;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -156,15 +157,7 @@ pub fn select(messages: &[Ephemeris], time_s: f64, received_by_s: f64) -> Option
 fn field(line: &str, start: usize, index: usize) -> Result<f64, String> {
     let a = start + 19 * index;
     let text = line.get(a..a + 19).ok_or("truncated LNAV numeric field")?;
-    let value = text
-        .trim()
-        .replace('D', "E")
-        .parse::<f64>()
-        .map_err(|_| "invalid LNAV numeric field")?;
-    if !value.is_finite() {
-        return Err("nonfinite LNAV numeric field".into());
-    }
-    Ok(value)
+    fortran_f64(text, "LNAV numeric field")
 }
 
 pub(crate) fn parse(
@@ -191,6 +184,9 @@ pub(crate) fn parse(
             continue;
         }
         let name = line.get(..3).ok_or("missing LNAV satellite")?.to_owned();
+        if !valid_gps_prn(&name) {
+            return Err("invalid GPS LNAV satellite".into());
+        }
         let toc = parse_epoch(line.get(4..23).ok_or("missing LNAV epoch")?)?.relative(origin);
         let af0 = field(line, 23, 0)?;
         let af1 = field(line, 23, 1)?;
@@ -204,6 +200,9 @@ pub(crate) fn parse(
         }
         let f = |row: usize, col: usize| field(rows[row], 4, col);
         let week = f(4, 2)?;
+        if week < 0.0 || week.fract() != 0.0 {
+            return Err("invalid GPS LNAV week".into());
+        }
         let toe_week = f(2, 0)?;
         let toe = origin.week_seconds(week, toe_week);
         let mut tx = origin.week_seconds(week, f(6, 0)?);
@@ -213,11 +212,13 @@ pub(crate) fn parse(
             .get(23..42)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| s.replace('D', "E").parse::<f64>())
-            .transpose()
-            .map_err(|_| "invalid LNAV fit interval")?
-            .filter(|&v| v > 0.0)
-            .unwrap_or(4.0);
+            .map(|s| fortran_f64(s, "LNAV fit interval"))
+            .transpose()?
+            .unwrap_or(0.0);
+        if fit < 0.0 {
+            return Err("negative LNAV fit interval".into());
+        }
+        let fit = if fit == 0.0 { 4.0 } else { fit };
         let message = Ephemeris {
             toc_s: toc,
             toe_s: toe,
