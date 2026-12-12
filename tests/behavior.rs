@@ -578,32 +578,34 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
 fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), String> {
     use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
     use std::f64::consts::TAU;
-    let n = 256_u16;
-    let k = 16_u16;
+    let segment_samples = 256_u16;
+    let tone_bin = 16_u16;
     let dt = 0.25;
     let shift = 0.7;
-    let x: Vec<_> = (0..4 * n)
-        .map(|i| Some(2.0 * (TAU * f64::from(k * i) / f64::from(n)).cos()))
+    let input: Vec<_> = (0..4 * segment_samples)
+        .map(|i| Some(2.0 * (TAU * f64::from(tone_bin * i) / f64::from(segment_samples)).cos()))
         .collect();
-    let y: Vec<_> = (0..4 * n)
-        .map(|i| Some(6.0 * (TAU * f64::from(k * i) / f64::from(n) + shift).cos()))
+    let output: Vec<_> = (0..4 * segment_samples)
+        .map(|i| {
+            Some(6.0 * (TAU * f64::from(tone_bin * i) / f64::from(segment_samples) + shift).cos())
+        })
         .collect();
-    let sum: Vec<_> = x
+    let sum: Vec<_> = input
         .iter()
-        .zip(&y)
-        .map(|(x, y)| x.zip(*y).map(|(a, b)| a + b))
+        .zip(&output)
+        .map(|(input, output)| input.zip(*output).map(|(a, b)| a + b))
         .collect();
-    let s = welch(
+    let spectrum = welch(
         &[
             Signal {
                 name: "x",
                 unit: "V",
-                values: &x,
+                values: &input,
             },
             Signal {
                 name: "y",
                 unit: "V",
-                values: &y,
+                values: &output,
             },
             Signal {
                 name: "sum",
@@ -613,18 +615,18 @@ fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), 
         ],
         WelchConfig {
             step_s: dt,
-            segment_samples: usize::from(n),
-            hop_samples: usize::from(n) / 2,
+            segment_samples: usize::from(segment_samples),
+            hop_samples: usize::from(segment_samples) / 2,
         },
     )?;
-    let energy = s.auto[0].density.iter().sum::<f64>() * s.resolution_hz;
+    let energy = spectrum.auto[0].density.iter().sum::<f64>() * spectrum.resolution_hz;
     assert!((energy - 2.0).abs() < 1e-12);
-    let cross = &s.cross[0];
+    let cross = &spectrum.cross[0];
     assert!(
         3.0f64
             .mul_add(
                 -shift.cos(),
-                cross.transfer_real[usize::from(k)].ok_or("missing transfer")?
+                cross.transfer_real[usize::from(tone_bin)].ok_or("missing transfer")?
             )
             .abs()
             < 1e-12
@@ -633,15 +635,20 @@ fn welch_power_and_cross_spectrum_recover_tone_and_cancellation() -> Result<(), 
         3.0f64
             .mul_add(
                 -shift.sin(),
-                cross.transfer_imaginary[usize::from(k)].ok_or("missing transfer")?
+                cross.transfer_imaginary[usize::from(tone_bin)].ok_or("missing transfer")?
             )
             .abs()
             < 1e-12
     );
-    assert!((cross.coherence[usize::from(k)].ok_or("missing coherence")? - 1.0).abs() < 1e-12);
-    for j in 0..s.frequencies_hz.len() {
-        let predicted = 2.0f64.mul_add(cross.real[j], s.auto[0].density[j] + s.auto[1].density[j]);
-        assert!((predicted - s.auto[2].density[j]).abs() < 1e-10);
+    assert!(
+        (cross.coherence[usize::from(tone_bin)].ok_or("missing coherence")? - 1.0).abs() < 1e-12
+    );
+    for j in 0..spectrum.frequencies_hz.len() {
+        let predicted = 2.0f64.mul_add(
+            cross.real[j],
+            spectrum.auto[0].density[j] + spectrum.auto[1].density[j],
+        );
+        assert!((predicted - spectrum.auto[2].density[j]).abs() < 1e-10);
     }
     Ok(())
 }

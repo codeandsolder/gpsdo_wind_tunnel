@@ -328,12 +328,8 @@ fn station_signal_profiles_recover_relative_band_gain() -> Result<(), Box<dyn st
         options,
         ..
     } = station_fixture()?;
-    let profile = gpsdo_wind_tunnel::station::analyze_profiles(
-        &sp3,
-        &clk,
-        options.clone(),
-        [Cursor::new(&rinex)],
-    )?;
+    let profile =
+        gpsdo_wind_tunnel::station::analyze_profiles(&sp3, &clk, options, [Cursor::new(&rinex)])?;
     assert_eq!(
         profile
             .training_signal_profile
