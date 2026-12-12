@@ -1528,7 +1528,7 @@ fn very_slow_thermal_and_tracking_poles_have_correct_low_frequency_response() ->
         .first()
         .ok_or("missing low-frequency response")?;
     let angular = std::f64::consts::TAU * point.frequency_hz;
-    let expected = 1.0 / (1.0 + (angular * cfg.thermal.oven_tau_s).powi(2));
+    let expected = 1.0 / (angular * cfg.thermal.oven_tau_s).hypot(1.0).powi(2);
     assert!(
         (point
             .ambient_to_crystal_gain
@@ -1538,8 +1538,7 @@ fn very_slow_thermal_and_tracking_poles_have_correct_low_frequency_response() ->
             .abs()
             < 1e-5
     );
-    let expected =
-        1.0 / (1.0 + (angular / (4.0 * cfg.rx.signals[0].dll_bandwidth_hz)).powi(2)).sqrt();
+    let expected = 1.0 / (angular / (4.0 * cfg.rx.signals[0].dll_bandwidth_hz)).hypot(1.0);
     assert!(
         (point
             .receiver_common_tracking_gain
