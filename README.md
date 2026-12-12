@@ -71,6 +71,25 @@ cargo test --locked --all-targets
 
 Tests use behavioral reference cases: free run integration, lock and holdover, different receiver cadences, surveyed geometry and position recovery, RF noise cascade, OU variance/correlation, deterministic intervention effects, and analytically known stability/transfer-function cases.
 
+## Paired performance measurement
+
+Use the same locked release compiler and cache configuration for both revisions,
+and execute them on the same machine:
+
+```sh
+tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch
+```
+
+For already-built release binaries, use
+`tools/benchmark-study.sh BASE_BINARY CANDIDATE_BINARY /path/to/benchmark-scratch`.
+The harness runs a four-seed 200,000-step L1 study and a two-seed 86,400-step
+three-band study three times each, alternating revision order. It prints
+elapsed/user/system seconds, peak RSS in KiB, and representative physical
+metrics for each seed. Compare medians on an otherwise quiet host; physical
+metrics are reported separately because numerical/model changes can affect
+the simulated result. Temporary traces, targets and detached worktrees are
+removed on completion. No benchmark is part of routine CI.
+
 ## License and data attribution
 
 Original software and documentation are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party GNSS data excerpts retain their original terms; see [fixture provenance](tests/fixtures/README.md) and the qualification directories. IGS data and products are openly available under the [IGS terms of use](https://connect.igs.org/wp-content/uploads/2020/09/IGS-Data-and-Product-Disclaimer-and-Terms-of-Use-200805.pdf). Credit the original station operators and analysis centers, including CODE (orbit DOI 10.48620/97772; clock DOI 10.48620/97773).
