@@ -191,7 +191,7 @@ fn simulate_validated(
         .map_err(|e| format!("cannot reserve {capacity} simulation samples: {e}"))?;
     let mut command = 0.0;
     let mut previous_fix = None;
-    let mut couplings = Couplings::new(&cfg.couplings, cfg.seed);
+    let mut couplings = Couplings::from_validated(validated);
     let mut effects = couplings.advance(plant.state(), command, 0.0, 0.0, 0);
     effects.validate(0.0)?;
     let initial = Sample::new(

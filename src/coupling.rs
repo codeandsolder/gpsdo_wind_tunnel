@@ -193,11 +193,24 @@ fn trace_value(trace: &[TracePoint], t: f64) -> f64 {
     let Some(b) = trace.get(upper) else {
         return a.value;
     };
-    a.value + (b.value - a.value) * (t - a.time_s) / (b.time_s - a.time_s)
+    crate::numeric::lerp(a.value, b.value, (t - a.time_s) / (b.time_s - a.time_s))
 }
 impl<'a> Couplings<'a> {
-    #[must_use = "the returned coupling engine owns the disturbance state"]
-    pub fn new(cfg: &'a [Coupling], seed: u64) -> Self {
+    /// Construct a validated disturbance engine.
+    ///
+    /// # Errors
+    /// Invalid source or transfer definitions.
+    pub fn new(cfg: &'a [Coupling], seed: u64) -> Result<Self, String> {
+        validate(cfg)?;
+        Ok(Self::construct(cfg, seed))
+    }
+
+    pub(crate) fn from_validated(scenario: crate::config::ValidatedScenario<'a>) -> Self {
+        let cfg = scenario.get();
+        Self::construct(&cfg.couplings, cfg.seed)
+    }
+
+    fn construct(cfg: &'a [Coupling], seed: u64) -> Self {
         Self {
             cfg,
             seed,
@@ -228,30 +241,35 @@ impl<'a> Couplings<'a> {
     ) -> Effects {
         let mut effects = Effects::default();
         for (i, (c, state)) in self.cfg.iter().zip(&mut self.state).enumerate() {
-            let input = f64::mul_add(
-                c.sample_sigma,
-                normal(self.seed, 201, i as u64, sample),
-                f64::mul_add(
-                    c.sine_amplitude,
-                    (TAU * time_s / c.sine_period_s).sin(),
-                    match c.input {
-                        Input::External => 0.0,
-                        Input::AmbientC => plant.ambient_c,
-                        Input::OvenC => plant.oven_c,
-                        Input::CrystalC => plant.crystal_c,
-                        Input::HeaterW => plant.heater_w,
-                        Input::Command => command,
-                        Input::SupplyV => plant.supply_v,
-                    } - c.reference
-                        + c.bias
-                        + trace_value(&c.trace, time_s),
-                ) + state.noise.advance(
+            let source = match c.input {
+                Input::External => 0.0,
+                Input::AmbientC => plant.ambient_c,
+                Input::OvenC => plant.oven_c,
+                Input::CrystalC => plant.crystal_c,
+                Input::HeaterW => plant.heater_w,
+                Input::Command => command,
+                Input::SupplyV => plant.supply_v,
+            };
+            let mut input = source - c.reference + c.bias + trace_value(&c.trace, time_s);
+            if c.sine_amplitude != 0.0 {
+                input = c.sine_amplitude.mul_add(
+                    (TAU * (time_s.rem_euclid(c.sine_period_s) / c.sine_period_s)).sin(),
+                    input,
+                );
+            }
+            if c.ou_sigma != 0.0 {
+                input += state.noise.advance(
                     c.ou_sigma,
                     c.ou_tau_s,
                     dt,
                     normal(self.seed, 200, i as u64, sample),
-                ),
-            );
+                );
+            }
+            if c.sample_sigma != 0.0 {
+                input = c
+                    .sample_sigma
+                    .mul_add(normal(self.seed, 201, i as u64, sample), input);
+            }
             for (output, states) in c.outputs.iter().zip(&mut state.outputs) {
                 let mut value = output.direct_gain * input;
                 for (pole, stored) in output.poles.iter().zip(states) {

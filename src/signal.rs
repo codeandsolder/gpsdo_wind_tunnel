@@ -107,13 +107,48 @@ pub struct ThermalNoise {
 }
 #[must_use = "the returned variances determine tracking and observation noise"]
 pub fn thermal_noise(signal: &Signal, cn0_dbhz: f64) -> ThermalNoise {
+    // Use the ordinary inexpensive formula when all intermediate quantities
+    // are normal. For extreme ratios, evaluate the same expression in log
+    // space so representable standard deviations survive.
     let cn0 = 10_f64.powf(cn0_dbhz / 10.0);
+    let code_ratio = signal.dll_bandwidth_hz / cn0;
+    let carrier_ratio = signal.pll_bandwidth_hz / cn0;
+    let integration = 2.0 * signal.coherent_integration_s * cn0;
+    let carrier_factor = 1.0 + 1.0 / integration;
+    let code = C / (TAU * signal.code_rms_bandwidth_hz) * code_ratio.sqrt();
+    let carrier = C / signal.carrier_hz / TAU * (carrier_ratio * carrier_factor).sqrt();
+    if [
+        cn0,
+        code_ratio,
+        carrier_ratio,
+        integration,
+        carrier_factor,
+        code,
+        carrier,
+    ]
+    .into_iter()
+    .all(f64::is_normal)
+    {
+        return ThermalNoise {
+            code_sigma_m: code,
+            carrier_sigma_m: carrier,
+        };
+    }
+    let log_cn0 = cn0_dbhz * (std::f64::consts::LN_10 / 10.0);
+    let log_c = (C / TAU).ln();
+    let log_extra = -std::f64::consts::LN_2 - signal.coherent_integration_s.ln() - log_cn0;
+    // log(1 + exp(x)) without overflow.
+    let log_factor = log_extra.max(0.0) + (-log_extra.abs()).exp().ln_1p();
     ThermalNoise {
-        code_sigma_m: C / (TAU * signal.code_rms_bandwidth_hz)
-            * (signal.dll_bandwidth_hz / cn0).sqrt(),
-        carrier_sigma_m: C / signal.carrier_hz / TAU
-            * (signal.pll_bandwidth_hz / cn0
-                * (1.0 + 1.0 / (2.0 * signal.coherent_integration_s * cn0)))
-                .sqrt(),
+        code_sigma_m: (0.5_f64.mul_add(
+            signal.dll_bandwidth_hz.ln() - log_cn0,
+            log_c - signal.code_rms_bandwidth_hz.ln(),
+        ))
+        .exp(),
+        carrier_sigma_m: (0.5_f64.mul_add(
+            signal.pll_bandwidth_hz.ln() - log_cn0 + log_factor,
+            log_c - signal.carrier_hz.ln(),
+        ))
+        .exp(),
     }
 }

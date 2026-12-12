@@ -47,11 +47,19 @@ impl Ou {
 
 #[must_use = "the returned value is the quantized input"]
 pub fn quantize(x: f64, step: f64) -> f64 {
-    if step > 0.0 {
-        (x / step).round() * step
-    } else {
-        x
+    if step <= 0.0 {
+        return x;
     }
+    // Work in the input's units rather than forming an unbounded code
+    // coordinate. Ties are rounded away from zero, as with f64::round.
+    let remainder = x % step;
+    let magnitude = remainder.abs();
+    let adjustment = if magnitude >= step - magnitude {
+        (step - magnitude).copysign(x)
+    } else {
+        -remainder
+    };
+    x + adjustment
 }
 
 /// Exact joint endpoint and interval mean of a stationary OU frequency process.

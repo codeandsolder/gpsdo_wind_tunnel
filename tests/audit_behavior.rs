@@ -446,3 +446,57 @@ fn ionosphere_free_weights_survive_extreme_precision_ratios() -> Result<(), Stri
     assert!(all.iter().zip(scaled).all(|(a, b)| (a - b).abs() < 1e-12));
     Ok(())
 }
+
+#[test]
+fn quantization_works_without_representable_integer_code_coordinate() {
+    use gpsdo_wind_tunnel::noise::quantize;
+    assert!((quantize(1e300, 1e-300) / 1e300 - 1.0).abs() < 1e-15);
+    assert!((quantize(-1e300, 1e-300) / -1e300 - 1.0).abs() < 1e-15);
+    assert!((quantize(1.25, 0.5) - 1.5).abs() < 1e-15);
+    assert!((quantize(-1.25, 0.5) + 1.5).abs() < 1e-15);
+    assert!(quantize(0.1, 0.5).abs() < f64::MIN_POSITIVE);
+}
+
+#[test]
+fn allan_deviations_preserve_extreme_representable_phase_scales() -> Result<(), String> {
+    for magnitude in [1e-200, 1e200] {
+        let v = stability(&[0.0, magnitude, 0.0, magnitude, 0.0], 1.0, 1)
+            .ok_or("missing stability metrics")?;
+        assert!((v.overlapping_adev / magnitude - 2.0_f64.sqrt()).abs() < 1e-14);
+        assert!(
+            (v.modified_adev.ok_or("missing MDEV")? / magnitude - 2.0_f64.sqrt()).abs() < 1e-14
+        );
+        assert!(
+            (v.tdev_s.ok_or("missing TDEV")? / magnitude - (2.0_f64 / 3.0).sqrt()).abs() < 1e-14
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn thermal_noise_survives_extreme_but_representable_ratios() {
+    use gpsdo_wind_tunnel::{config::Signal, orbit::C, signal::thermal_noise};
+    let signal = Signal {
+        dll_bandwidth_hz: 1e-200,
+        pll_bandwidth_hz: 1e-200,
+        code_rms_bandwidth_hz: 1e-200,
+        coherent_integration_s: 1e200,
+        ..Signal::default()
+    };
+    let noise = thermal_noise(&signal, 2000.0);
+    // B/CN0 = 1e-400, but sqrt(B/CN0)/B_rms = 1.
+    assert!((noise.code_sigma_m / (C / std::f64::consts::TAU) - 1.0).abs() < 1e-12);
+    let expected = C / signal.carrier_hz / std::f64::consts::TAU * 1e-200;
+    assert!((noise.carrier_sigma_m / expected - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn multipath_variogram_rejects_invalid_coordinates() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{config::Signal, multipath::Model};
+    let resolved = Model::default().resolve(&[Signal::default()])?;
+    assert!(resolved.code_variogram(0, 1, 1.0, 1.0).is_err());
+    assert!(resolved.code_variogram(0, 0, -1.0, 1.0).is_err());
+    assert!(resolved.code_variogram(0, 0, 1.0, 0.0).is_err());
+    assert!(resolved.code_variogram(0, 0, 1.0, 1.0)?[0] > 0.0);
+    Ok(())
+}

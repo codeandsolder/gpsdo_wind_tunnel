@@ -27,26 +27,29 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
         return None;
     }
     let terms = phase.len() - 2 * m;
-    let mut sum = 0.0;
+    // A factor of four is exact in binary arithmetic and prevents overflow
+    // even for the second difference of opposite-sign maximum finite phases.
+    let scale = if phase.iter().any(|x| x.abs() > f64::MAX / 4.0) {
+        4.0
+    } else {
+        1.0
+    };
     let mut diffs = Vec::with_capacity(terms);
+    let mut moments = Moments::default();
     for i in 0..terms {
-        let d = (phase[i + 2 * m] - phase[i + m]) - (phase[i + m] - phase[i]);
-        sum = d.mul_add(d, sum);
+        let d = if scale > 1.0 {
+            (phase[i + 2 * m] / scale - phase[i + m] / scale)
+                - (phase[i + m] / scale - phase[i] / scale)
+        } else {
+            (phase[i + 2 * m] - phase[i + m]) - (phase[i + m] - phase[i])
+        };
+        moments.add(d).ok()?;
         diffs.push(d);
     }
-    let adev = (sum / (2.0 * count_f64(terms))).sqrt() / tau;
-    let mdev = if diffs.len() >= m {
-        let mut rolling: f64 = diffs[..m].iter().sum();
-        let mut ss = rolling * rolling;
-        for i in m..diffs.len() {
-            rolling += diffs[i] - diffs[i - m];
-            ss = rolling.mul_add(rolling, ss);
-        }
-        let count = diffs.len() - m + 1;
-        Some((ss / (2.0 * count_f64(count))).sqrt() / (count_f64(m) * tau))
-    } else {
-        None
-    };
+    let adev = allan_deviation(moments.rms()?, scale, tau);
+    let modified_rms = modified_rms(&diffs, m).ok()?;
+    let mdev = modified_rms.map(|rms| allan_deviation(rms, scale, tau));
+    let tdev = modified_rms.map(|rms| rms * (scale / 6.0_f64.sqrt()));
     let mut hi: VecDeque<usize> = VecDeque::new();
     let mut lo: VecDeque<usize> = VecDeque::new();
     let mut mtie = 0.0_f64;
@@ -71,7 +74,6 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
             }
         }
     }
-    let tdev = mdev.map(|a| tau * a / 3.0_f64.sqrt());
     if !adev.is_finite()
         || !mtie.is_finite()
         || mdev.is_some_and(|x| !x.is_finite())
@@ -87,6 +89,50 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
         mtie_s: mtie,
         adev_terms: terms,
     })
+}
+
+fn allan_deviation(rms: f64, scale: f64, tau: f64) -> f64 {
+    let factor = scale * std::f64::consts::FRAC_1_SQRT_2;
+    let ratio = rms / tau;
+    if ratio.is_finite() && ratio != 0.0 {
+        ratio * factor
+    } else {
+        (rms * factor) / tau
+    }
+}
+
+fn modified_rms(diffs: &[f64], m: usize) -> Result<Option<f64>, String> {
+    if diffs.len() < m {
+        return Ok(None);
+    }
+    let scale = diffs.iter().map(|d| d.abs()).fold(0.0, f64::max);
+    if scale == 0.0 {
+        return Ok(Some(0.0));
+    }
+    // Normalize before rolling sums; their magnitude is bounded by the
+    // sample count rather than the physical units of the phase differences.
+    let mut rolling = 0.0;
+    let mut correction = 0.0;
+    let mut update = |x: f64| {
+        let y = x - correction;
+        let next = rolling + y;
+        correction = (next - rolling) - y;
+        rolling = next;
+        rolling / count_f64(m)
+    };
+    let mut mean = 0.0;
+    for &d in &diffs[..m] {
+        mean = update(d / scale);
+    }
+    let mut stats = Moments::default();
+    stats.add(mean)?;
+    for i in m..diffs.len() {
+        update(-diffs[i - m] / scale);
+        stats.add(update(diffs[i] / scale))?;
+    }
+    Ok(Some(
+        stats.rms().ok_or("missing modified Allan samples")? * scale,
+    ))
 }
 
 #[derive(Debug, Clone, Serialize)]

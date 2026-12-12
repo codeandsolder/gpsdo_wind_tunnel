@@ -366,6 +366,7 @@ impl ReceiverFrontEnd {
 pub struct GnssReceiver<'a> {
     cfg: &'a Scenario,
     channels: Vec<Channel>,
+    constellation: orbit::Constellation,
     combination_weights: Vec<Option<[f64; signal::MAX_SIGNALS]>>,
     site: Vec3,
     assumed_site: Vec3,
@@ -382,6 +383,7 @@ pub struct GnssReceiver<'a> {
 
 struct ChannelContext<'a> {
     cfg: &'a Scenario,
+    constellation: &'a orbit::Constellation,
     site: Vec3,
     assumed_site: Vec3,
     up: Vec3,
@@ -426,11 +428,14 @@ impl ChannelContext<'_> {
             )
         } else {
             {
-                let nominal = orbit::received_position(s, id, time_s, self.site);
+                let nominal = self
+                    .constellation
+                    .received_position(id, time_s, self.site)?;
                 let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
                     nominal
                 } else {
-                    orbit::received_position(s, id, time_s, self.assumed_site)
+                    self.constellation
+                        .received_position(id, time_s, self.assumed_site)?
                 };
                 (predicted, nominal, 0.0)
             }
@@ -486,7 +491,7 @@ impl ChannelContext<'_> {
             dt,
             z(13, key),
         );
-        let mp = ch.multipath.advance(self.multipath, seed, key, sample, dt);
+        let mp = ch.multipath.advance(seed, key, sample, dt);
         let Some((predicted, truth, clock_residual)) = self.satellite_positions(i, id) else {
             ch.lose_lock();
             return None;
@@ -495,7 +500,7 @@ impl ChannelContext<'_> {
         let true_vector = sub(actual, self.site);
         let true_distance = norm(true_vector);
         let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up).clamp(-1.0, 1.0);
-        if outage || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
+        if outage || sin_el <= 0.0 || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
             ch.lose_lock();
             return None;
         }
@@ -702,6 +707,7 @@ impl<'a> GnssReceiver<'a> {
             channels: (0..count)
                 .map(|_| Channel::new(cfg.rx.signals.len(), &multipath))
                 .collect(),
+            constellation: orbit::Constellation::from_validated(validated),
             combination_weights: (0..=signal::full_mask(cfg.rx.signals.len()))
                 .map(|mask| signal::weights(&cfg.rx.signals, mask))
                 .collect(),
@@ -754,6 +760,7 @@ impl<'a> GnssReceiver<'a> {
         self.observations.clear();
         let context = ChannelContext {
             cfg: self.cfg,
+            constellation: &self.constellation,
             site: self.site,
             assumed_site: self.assumed_site,
             up: self.up,

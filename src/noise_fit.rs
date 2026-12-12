@@ -47,7 +47,7 @@ impl Component {
     #[must_use = "the returned kernel sets this noise component contribution to stability"]
     pub fn kernel(&self, tau: f64) -> f64 {
         match self {
-            Self::WhitePhase => 3.0 / tau.powi(2),
+            Self::WhitePhase => (3.0 / tau) / tau,
             Self::WhiteFm => 1.0 / tau,
             Self::RandomWalkFm => tau / 3.0,
             Self::OuFm { correlation_s } => {
@@ -61,7 +61,7 @@ impl Component {
                     )
                 } else {
                     let a = -(-r).exp_m1();
-                    a.mul_add(-a, 2.0 * (r - a)) / r.powi(2)
+                    (2.0 - (a * (2.0 + a)) / r) / r
                 }
             }
         }
