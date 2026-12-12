@@ -361,7 +361,12 @@ fn fit_variogram(lags: &[LagStatistics], band: usize) -> Option<VariogramFit> {
             let err = (points
                 .iter()
                 .map(|&(t, v)| {
-                    (f64::mul_add(ou, -(-t / tau).exp_m1(), white) * (scale / v) - 1.0).powi(2)
+                    f64::mul_add(
+                        f64::mul_add(ou, -(-t / tau).exp_m1(), white),
+                        scale / v,
+                        -1.0,
+                    )
+                    .powi(2)
                 })
                 .sum::<f64>()
                 / count_f64(points.len()))
@@ -454,7 +459,7 @@ mod tests {
                             covariance: Some([v, v, 0.0]),
                             correlation: Some(0.0),
                         },
-                        by_min_cn0_dbhz: Default::default(),
+                        by_min_cn0_dbhz: std::collections::BTreeMap::new(),
                     }
                 })
                 .collect::<Vec<_>>()

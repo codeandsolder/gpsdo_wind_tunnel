@@ -192,7 +192,7 @@ fn drift(samples: &[Option<f64>], dt: f64) -> Result<f64, String> {
         }
     }
     m.slope()
-        .ok_or("insufficient or unrepresentable training frequency drift".into())
+        .ok_or_else(|| "insufficient or unrepresentable training frequency drift".into())
 }
 #[derive(Debug, Clone, Copy)]
 struct Allan {
