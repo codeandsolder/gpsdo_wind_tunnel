@@ -1,7 +1,7 @@
 use gpsdo_wind_tunnel::{
     config::{ControlMode, ObservationMode, Outage, Receiver, RfStage, Scenario},
     metrics::{stability, summarize},
-    noise::{Ou, normal},
+    noise::{Ou, OuStep, normal},
     orbit::{Constellation, norm, site_ecef},
     response::analyze,
     rx::{Observation, rf_budget, solve},
@@ -154,11 +154,11 @@ fn surveyed_wls_and_position_recovery() -> Result<(), String> {
             signal_mask: 1,
         })
         .collect();
-    let (x, _) = solve(&obs, true, false, [0.0; 2]).ok_or("singular")?;
+    let (x, _) = solve(&obs, true, false, [0.0; 2])?.ok_or("singular")?;
     for (a, b) in x.into_iter().zip([7.0, 2.0, -3.0, 4.0]) {
         assert!((a - b).abs() < 1e-12);
     }
-    assert!(solve(&obs[..2], true, false, [0.0; 2]).is_none());
+    assert!(solve(&obs[..2], true, false, [0.0; 2])?.is_none());
     Ok(())
 }
 
@@ -229,11 +229,12 @@ fn allan_deviation_reference_signals() -> Result<(), String> {
 #[test]
 fn ou_stationary_variance_and_correlation() {
     let mut ou = Ou::default();
+    let step = OuStep::new(1.0, 3.0);
     let mut ss = 0.0;
     let mut cross = 0.0;
     let mut last = 0.0;
     for i in 0..100_000 {
-        let x = ou.advance(2.0, 3.0, 1.0, normal(17, 2, 0, i));
+        let x = ou.advance(2.0, step, || normal(17, 2, 0, i));
         if i > 0 {
             ss = f64::mul_add(x, x, ss);
             cross = f64::mul_add(x, last, cross);
@@ -484,7 +485,7 @@ fn reference_acquisition_fails_when_oscillator_is_outside_search() -> Result<(),
 
 #[test]
 fn integrated_frequency_noise_matches_continuous_time_allan_variance() -> Result<(), String> {
-    use gpsdo_wind_tunnel::noise::{IntegratedOu, random_walk_interval};
+    use gpsdo_wind_tunnel::noise::{IntegratedOu, IntegratedOuStep, random_walk_interval};
     let mut ou = IntegratedOu::default();
     let mut x = 0.0;
     let mut rw = 0.0;
@@ -493,9 +494,10 @@ fn integrated_frequency_noise_matches_continuous_time_allan_variance() -> Result
     let mut brownian_phase = vec![0.0];
     let dt = 2.0;
     let tau = 0.7;
+    let step = IntegratedOuStep::new(dt, tau);
     for i in 0..100_000 {
         let z = |key| normal(314, key, 0, i);
-        let sample = ou.advance(1.0, tau, dt, [z(0), z(1), z(2)]);
+        let sample = ou.advance(1.0, step, |i| z(i as u64));
         x = f64::mul_add(sample.mean, dt, x);
         ou_phase.push(x);
         let sample = random_walk_interval(rw, 1.0, dt, [z(3), z(4)]);
@@ -526,13 +528,13 @@ fn integrated_frequency_noise_matches_continuous_time_allan_variance() -> Result
         );
     }
     let mut long = IntegratedOu::default();
+    let step = IntegratedOuStep::new(0.01, 1e12);
     for i in 0..100 {
-        let s = long.advance(
-            1.0,
-            1e12,
-            0.01,
-            [0.0, normal(1, 1, 1, i), normal(2, 2, 2, i)],
-        );
+        let s = long.advance(1.0, step, |index| match index {
+            0 => 0.0,
+            1 => normal(1, 1, 1, i),
+            _ => normal(2, 2, 2, i),
+        });
         assert!(s.mean.is_finite() && s.endpoint.is_finite());
     }
     Ok(())
@@ -909,13 +911,13 @@ fn shared_atmosphere_covariance_does_not_average_down() -> Result<(), String> {
         signal_mask: 1,
     };
     let obs = vec![o; 32];
-    let (x, v) = solve(&obs, false, false, [3.0, 4.0]).ok_or("correlated fit")?;
+    let (x, v) = solve(&obs, false, false, [3.0, 4.0])?.ok_or("correlated fit")?;
     assert!((x[0] - 7.0).abs() < 1e-9);
     assert!((v - (25.0 + 0.01_f64.powi(2) / 32.0)).abs() < 1e-8);
-    let (x, v) = solve(&obs, false, true, [0.3, 0.4]).ok_or("correlated rate fit")?;
+    let (x, v) = solve(&obs, false, true, [0.3, 0.4])?.ok_or("correlated rate fit")?;
     assert!((x[0] - 2.0).abs() < 1e-10);
     assert!((v - (0.25 + 0.02_f64.powi(2) / 32.0)).abs() < 1e-9);
-    assert!(solve(&obs, true, false, [3.0, 4.0]).is_none());
+    assert!(solve(&obs, true, false, [3.0, 4.0])?.is_none());
     Ok(())
 }
 
@@ -963,7 +965,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
             time_s: time,
             dt: 1.0,
             outage: false,
-        });
+        })?;
         if let Some(fix) = fix {
             valid += 1;
             assert!(
@@ -1000,7 +1002,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
                 time_s: f64::from(u32::try_from(i).map_err(|e| e.to_string())?),
                 dt: 1.0,
                 outage: false
-            })
+            })?
             .is_none()
         );
     }
@@ -1253,12 +1255,12 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     assert!((v.carrier_difference_m2 - expected).abs() < 1e-12);
     assert!(resolved.code_variogram(0, 1, 1.0, 1.0)?[2] < 0.0);
     assert!(resolved.code_variogram(0, 1, 1000.0, 1.0)?[2] > 0.0);
-    let mut state = resolved.state();
+    let mut state = resolved.sampling(1.0)?.state();
     let mut sum = 0.0;
     let mut rate = 0.0;
     let mut previous = None;
     for i in 0..100_000 {
-        let m = state.advance(71, 1, i, 1.0);
+        let m = state.advance(71, 1, i);
         sum += 2.0f64.mul_add(m.code_m[0], -m.code_m[1]).powi(2);
         let y = 2.0f64.mul_add(m.carrier_m[0], -m.carrier_m[1]);
         if let Some(last) = previous {
@@ -1272,11 +1274,11 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     let mut reversed = signals.clone();
     reversed.reverse();
     let reverse = model.resolve(&reversed)?;
-    let mut state_a = resolved.state();
-    let mut state_b = reverse.state();
+    let mut state_a = resolved.sampling(1.0)?.state();
+    let mut state_b = reverse.sampling(1.0)?.state();
     for i in 0..10 {
-        let a = state_a.advance(71, 1, i, 1.0);
-        let b = state_b.advance(71, 1, i, 1.0);
+        let a = state_a.advance(71, 1, i);
+        let b = state_b.advance(71, 1, i);
         assert_eq!(a.code_m[0], b.code_m[1]);
         assert_eq!(a.carrier_m[1], b.carrier_m[0]);
     }
@@ -1354,11 +1356,11 @@ fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result
     };
     let single = model.resolve(std::slice::from_ref(&l1))?;
     let dual = model.resolve(&[l1, l5])?;
-    let mut single_state = single.state();
-    let mut dual_state = dual.state();
+    let mut single_state = single.sampling(1.0)?.state();
+    let mut dual_state = dual.sampling(1.0)?.state();
     for i in 0..50 {
-        let a = single_state.advance(1, 1, i, 1.0);
-        let b = dual_state.advance(1, 1, i, 1.0);
+        let a = single_state.advance(1, 1, i);
+        let b = dual_state.advance(1, 1, i);
         assert_eq!(a.code_m[0], b.code_m[0]);
     }
     let fit = gpsdo_wind_tunnel::variogram::fit(

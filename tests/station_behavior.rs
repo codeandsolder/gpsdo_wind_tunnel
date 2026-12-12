@@ -428,7 +428,7 @@ fn elevation_pattern_uses_explicit_endpoints_and_changes_receiver_lock() -> Resu
             time_s: f64::from(u32::try_from(t).map_err(|e| e.to_string())?),
             dt: 1.0,
             outage: false,
-        });
+        })?;
         for o in rx.observations() {
             assert!(o.elevation_deg > 30.0);
             tracked += 1;

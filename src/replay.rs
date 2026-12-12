@@ -5,7 +5,7 @@
 //! A rate record describes the interval ending at its phase epoch.
 use crate::config::{Scenario, ValidatedScenario};
 use crate::numeric::count_f64;
-use crate::rx::{Fix, FixLatency, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
+use crate::rx::{EpochSequence, Fix, FixLatency, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
@@ -143,6 +143,7 @@ pub struct ReplayReceiver<'a> {
     front_end: ReceiverFrontEnd,
     previous: Option<(f64, f64)>,
     latency: FixLatency,
+    epochs: EpochSequence,
 }
 
 impl<'a> ReplayReceiver<'a> {
@@ -152,26 +153,30 @@ impl<'a> ReplayReceiver<'a> {
         Self {
             cfg,
             trace,
-            front_end: ReceiverFrontEnd::new(&cfg.rx),
+            front_end: ReceiverFrontEnd::new(cfg),
             previous: None,
             latency: FixLatency::new(cfg.rx.latency_epochs),
+            epochs: EpochSequence::new(cfg.step_s * f64::from(cfg.receiver_period_steps)),
         }
     }
-    fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
+    fn measure(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String> {
         let delay = self.front_end.delay(self.cfg, epoch);
         let phase = epoch.phase_s + delay;
+        if !phase.is_finite() {
+            return Err("nonfinite replay receiver phase".into());
+        }
         if epoch.outage {
             self.previous = None;
-            return None;
+            return Ok(None);
         }
         let previous = self.previous.replace((epoch.time_s, phase));
-        let (error_s, rate_error) = match self.trace.at(epoch.time_s)? {
-            ReplaySample::Missing => return None,
-            ReplaySample::Phase { error_s } => (error_s, None),
-            ReplaySample::PhaseAndRate {
+        let (error_s, rate_error) = match self.trace.at(epoch.time_s) {
+            None | Some(ReplaySample::Missing) => return Ok(None),
+            Some(ReplaySample::Phase { error_s }) => (error_s, None),
+            Some(ReplaySample::PhaseAndRate {
                 error_s,
                 rate_error,
-            } => (error_s, Some(rate_error)),
+            }) => (error_s, Some(rate_error)),
         };
         // Rate is the exact virtual clock phase increment over the receiver
         // interval, not the last (possibly much shorter) plant frequency step.
@@ -179,8 +184,8 @@ impl<'a> ReplayReceiver<'a> {
             ((epoch.time_s - time - epoch.dt).abs() < epoch.dt * 1e-7)
                 .then_some((phase - last) / epoch.dt + error)
         });
-        let (delay_phase_var, delay_rate_var) = ReceiverFrontEnd::variance(&self.cfg.rx, epoch.dt);
-        Some(Fix {
+        let (delay_phase_var, delay_rate_var) = self.front_end.noise_variance();
+        let fix = Fix {
             time_s: epoch.time_s,
             phase_s: ReceiverFrontEnd::timestamp(self.cfg, epoch, phase + error_s),
             frequency,
@@ -198,12 +203,15 @@ impl<'a> ReplayReceiver<'a> {
             // Aggregated empirical traces need not identify individual satellites.
             satellites: 0,
             position_delta_m: [0.0; 3],
-        })
+        };
+        fix.validate(epoch.time_s, None)?;
+        Ok(Some(fix))
     }
 }
 impl TimingReceiver for ReplayReceiver<'_> {
-    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
-        let fix = self.measure(epoch);
-        self.latency.push(fix)
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String> {
+        let epoch = self.epochs.advance(epoch)?;
+        let fix = self.measure(epoch)?;
+        Ok(self.latency.push(fix))
     }
 }
