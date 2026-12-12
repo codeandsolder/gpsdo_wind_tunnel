@@ -136,3 +136,33 @@ fn sparse_record_cannot_claim_long_tau_qualification() {
     let samples = vec![Some(0.0); 200];
     assert!(identify(&samples, opt).is_err());
 }
+
+#[test]
+fn fitted_noise_amplitudes_are_invariant_under_rescaling_phase_units() -> Result<(), String> {
+    let mut opt = options();
+    opt.training_duration_s = 8192.0;
+    opt.taus_s = vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
+    opt.ou_tau_s.clear();
+    opt.phase_noise = PhaseNoise::None;
+    let mut phase = 0.0;
+    let ordinary: Vec<_> = (0..16384)
+        .map(|i| {
+            phase += normal(19, 3, 0, i);
+            Some(phase)
+        })
+        .collect();
+    let reference = identify(&ordinary, opt.clone())?;
+    for scale in [1e-200, 1e150] {
+        let samples: Vec<_> = ordinary.iter().map(|p| p.map(|x| x * scale)).collect();
+        let fitted = identify(&samples, opt.clone())?;
+        assert!(fitted.converged);
+        for (a, b) in fitted.components.iter().zip(&reference.components) {
+            assert!((a.amplitude / scale - b.amplitude).abs() < 1e-7);
+        }
+        for (a, b) in fitted.points.iter().zip(&reference.points) {
+            assert!((a.training_adev / scale - b.training_adev).abs() < 1e-12);
+            assert!((a.predicted_adev / scale - b.predicted_adev).abs() < 1e-7);
+        }
+    }
+    Ok(())
+}

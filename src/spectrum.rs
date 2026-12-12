@@ -1,6 +1,6 @@
 //! One-sided Welch cross spectra of uniformly sampled, possibly incomplete
 //! records. A shared segment mask preserves the cross-spectral matrix.
-use crate::numeric::count_f64;
+use crate::numeric::{count_f64, positive_product};
 use rustfft::{FftPlanner, num_complex::Complex};
 use serde::Serialize;
 
@@ -55,6 +55,59 @@ struct WelchAccumulation {
     cross: Vec<Vec<Complex<f64>>>,
     pairs: Vec<(usize, usize)>,
     accepted: usize,
+    scales: Vec<f64>,
+}
+
+// Find complete windows and the maximum within-window range of each
+// channel. Scaling by variation rather than absolute DC level avoids
+// letting a constant offset in one arc erase another arc's fluctuations.
+fn prepare_segments(
+    signals: &[Signal<'_>],
+    cfg: WelchConfig,
+) -> Result<(Vec<usize>, Vec<f64>), String> {
+    let n = cfg.segment_samples;
+    let len = signals[0].values.len();
+    let mut starts = Vec::new();
+    let mut scales = vec![0.0_f64; signals.len()];
+    let mut bounds = vec![(0.0, 0.0); signals.len()];
+    for start in (0..=len - n).step_by(cfg.hop_samples) {
+        let mut complete = true;
+        for (signal, bound) in signals.iter().zip(&mut bounds) {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for sample in &signal.values[start..start + n] {
+                match sample {
+                    Some(v) if v.is_finite() => {
+                        min = min.min(*v);
+                        max = max.max(*v);
+                    }
+                    Some(_) => {
+                        return Err(format!(
+                            "nonfinite sample in spectral signal {}",
+                            signal.name
+                        ));
+                    }
+                    None => complete = false,
+                }
+            }
+            *bound = (min, max);
+        }
+        if complete {
+            starts.push(start);
+            for (scale, &(min, max)) in scales.iter_mut().zip(&bounds) {
+                *scale = scale.max((max - min).min(f64::MAX));
+            }
+        }
+    }
+    if starts.is_empty() {
+        return Err("no complete jointly valid Welch segment".into());
+    }
+    for scale in &mut scales {
+        if *scale == 0.0 {
+            *scale = 1.0;
+        }
+    }
+    Ok((starts, scales))
 }
 
 fn accumulate(
@@ -63,10 +116,9 @@ fn accumulate(
     window: &[f64],
 ) -> Result<WelchAccumulation, String> {
     let n = cfg.segment_samples;
-    let hop = cfg.hop_samples;
     let count = signals.len();
     let bins = n / 2 + 1;
-    let len = signals.first().ok_or("no spectral signals")?.values.len();
+    let (starts, scales) = prepare_segments(signals, cfg)?;
     let mut planner = FftPlanner::new();
     let fft = planner.plan_fft_forward(n);
     let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
@@ -76,24 +128,31 @@ fn accumulate(
         .flat_map(|i| (i + 1..count).map(move |j| (i, j)))
         .collect();
     let mut cross = vec![vec![Complex::default(); bins]; pairs.len()];
-    let mut accepted = 0;
-    for start in (0..=len - n).step_by(hop) {
+    let accepted = starts.len();
+    for start in starts {
         let range = start..start + n;
-        if signals.iter().any(|s| {
-            s.values[range.clone()]
-                .iter()
-                .any(|v| !v.is_some_and(f64::is_finite))
-        }) {
-            continue;
-        }
-        accepted += 1;
         for (i, s) in signals.iter().enumerate() {
             let data = &s.values[range.clone()];
-            // Mean removal before windowing; avoids leaking DC offsets into
-            // nearby bins. Missing data was rejected above.
-            let mean = data.iter().flatten().sum::<f64>() / count_f64(n);
-            for ((out, sample), w) in transforms[i].iter_mut().zip(data).zip(window) {
-                *out = Complex::new((sample.unwrap_or_default() - mean) * w, 0.0);
+            // Subtract a local reference before normalization to retain
+            // small changes on a large DC offset. The prepared joint
+            // segment list guarantees every sample is present.
+            let reference = data[0].ok_or("missing prepared spectral sample")?;
+            let scale = scales[i];
+            let mut sum = 0.0;
+            for (out, sample) in transforms[i].iter_mut().zip(data) {
+                let sample = sample.ok_or("missing prepared spectral sample")?;
+                let difference = sample - reference;
+                let normalized = if difference.is_finite() {
+                    difference / scale
+                } else {
+                    sample / scale - reference / scale
+                };
+                *out = Complex::from(normalized);
+                sum += normalized;
+            }
+            let mean = sum / count_f64(n);
+            for (out, w) in transforms[i].iter_mut().zip(window) {
+                out.re = (out.re - mean) * w;
             }
             fft.process_with_scratch(&mut transforms[i], &mut scratch);
             for (p, value) in auto[i].iter_mut().zip(&transforms[i][..bins]) {
@@ -110,14 +169,12 @@ fn accumulate(
             }
         }
     }
-    if accepted == 0 {
-        return Err("no complete jointly valid Welch segment".into());
-    }
     Ok(WelchAccumulation {
         auto,
         cross,
         pairs,
         accepted,
+        scales,
     })
 }
 
@@ -163,14 +220,12 @@ fn validate_welch(
 
 fn cross_spectra(
     signals: &[Signal<'_>],
-    auto: &[Vec<f64>],
-    pairs: &[(usize, usize)],
-    cross: Vec<Vec<Complex<f64>>>,
-    accepted: usize,
-    scale: impl Fn(usize) -> f64,
+    accumulation: &WelchAccumulation,
+    cfg: WelchConfig,
+    energy: f64,
 ) -> Result<Vec<CrossSpectrum>, String> {
-    let mut cross_spectra = Vec::with_capacity(pairs.len());
-    for (&(i, j), values) in pairs.iter().zip(cross) {
+    let mut cross_spectra = Vec::with_capacity(accumulation.pairs.len());
+    for (&(i, j), values) in accumulation.pairs.iter().zip(&accumulation.cross) {
         let bins = values.len();
         let mut s = CrossSpectrum {
             input: signals[i].name.into(),
@@ -181,30 +236,52 @@ fn cross_spectra(
             transfer_real: Vec::with_capacity(bins),
             transfer_imaginary: Vec::with_capacity(bins),
         };
-        for (k, value) in values.into_iter().enumerate() {
-            let v = value * scale(k);
-            if !v.re.is_finite() || !v.im.is_finite() {
+        let sx = accumulation.scales[i];
+        let sy = accumulation.scales[j];
+        for (k, &value) in values.iter().enumerate() {
+            let sided = if k == 0 || k == cfg.segment_samples / 2 {
+                1.0
+            } else {
+                2.0
+            };
+            let physical = |part: f64| {
+                positive_product(
+                    [part.abs(), sx, sy, cfg.step_s, sided],
+                    [energy, count_f64(accumulation.accepted)],
+                )
+                .copysign(part)
+            };
+            let real = physical(value.re);
+            let imaginary = physical(value.im);
+            if !real.is_finite() || !imaginary.is_finite() {
                 return Err("nonfinite cross spectral density".into());
             }
-            let xx = auto[i][k];
-            let yy = auto[j][k];
-            s.real.push(v.re);
-            s.imaginary.push(v.im);
-            s.coherence.push(if xx > 0.0 && yy > 0.0 && accepted > 1 {
-                Some((v.norm() / xx.sqrt() / yy.sqrt()).powi(2).clamp(0.0, 1.0))
-            } else {
-                None
-            });
+            let xx = accumulation.auto[i][k];
+            let yy = accumulation.auto[j][k];
+            s.real.push(real);
+            s.imaginary.push(imaginary);
+            // Coherence and transfer use normalized spectra, not the
+            // exported physical PSDs (which may round to zero).
+            s.coherence
+                .push(if xx > 0.0 && yy > 0.0 && accumulation.accepted > 1 {
+                    Some(
+                        (value.norm() / xx.sqrt() / yy.sqrt())
+                            .powi(2)
+                            .clamp(0.0, 1.0),
+                    )
+                } else {
+                    None
+                });
             let transfer = |part: f64| {
                 if xx > 0.0 {
-                    let ratio = part / xx;
+                    let ratio = positive_product([part.abs(), sy], [xx, sx]).copysign(part);
                     ratio.is_finite().then_some(ratio)
                 } else {
                     None
                 }
             };
-            s.transfer_real.push(transfer(v.re));
-            s.transfer_imaginary.push(transfer(v.im));
+            s.transfer_real.push(transfer(value.re));
+            s.transfer_imaginary.push(transfer(value.im));
         }
         cross_spectra.push(s);
     }
@@ -231,34 +308,10 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
         .collect();
     let energy: f64 = window.iter().map(|w| w * w).sum();
     let weight_sum: f64 = window.iter().sum();
-    let WelchAccumulation {
-        mut auto,
-        cross,
-        pairs,
-        accepted,
-    } = accumulate(signals, cfg, &window)?;
-    let density_scale = cfg.step_s / (energy * count_f64(accepted));
-    if !density_scale.is_finite() || density_scale <= 0.0 {
-        return Err("unrepresentable Welch normalization".into());
-    }
-    let scale = |k: usize| {
-        if k == 0 || k == n / 2 {
-            density_scale
-        } else {
-            2.0 * density_scale
-        }
-    };
-    for density in &mut auto {
-        for (k, v) in density.iter_mut().enumerate() {
-            *v *= scale(k);
-            if !v.is_finite() {
-                return Err("nonfinite auto spectral density".into());
-            }
-        }
-    }
-    let cross_spectra = cross_spectra(signals, &auto, &pairs, cross, accepted, scale)?;
-    let resolution = 1.0 / (count_f64(n) * cfg.step_s);
-    let bandwidth = energy / (weight_sum.powi(2) * cfg.step_s);
+    let accumulation = accumulate(signals, cfg, &window)?;
+    let cross_spectra = cross_spectra(signals, &accumulation, cfg, energy)?;
+    let resolution = (1.0 / count_f64(n)) / cfg.step_s;
+    let bandwidth = (energy / weight_sum.powi(2)) / cfg.step_s;
     if !resolution.is_finite()
         || resolution <= 0.0
         || !bandwidth.is_finite()
@@ -269,19 +322,32 @@ pub fn welch(signals: &[Signal<'_>], cfg: WelchConfig) -> Result<Spectrum, Strin
     }
     let autos = signals
         .iter()
-        .zip(auto)
-        .map(|(s, density)| AutoSpectrum {
-            name: s.name.into(),
-            unit: s.unit.into(),
-            density,
+        .zip(accumulation.auto)
+        .zip(accumulation.scales)
+        .map(|((s, mut density), amplitude)| {
+            for (k, v) in density.iter_mut().enumerate() {
+                let sided = if k == 0 || k == n / 2 { 1.0 } else { 2.0 };
+                *v = positive_product(
+                    [*v, amplitude, amplitude, cfg.step_s, sided],
+                    [energy, count_f64(accumulation.accepted)],
+                );
+                if !v.is_finite() {
+                    return Err("nonfinite auto spectral density".to_owned());
+                }
+            }
+            Ok(AutoSpectrum {
+                name: s.name.into(),
+                unit: s.unit.into(),
+                density,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()?;
     Ok(Spectrum {
         step_s: cfg.step_s,
         segment_samples: n,
         hop_samples: hop,
         candidate_segments: candidates,
-        accepted_segments: accepted,
+        accepted_segments: accumulation.accepted,
         resolution_hz: resolution,
         equivalent_noise_bandwidth_hz: bandwidth,
         frequencies_hz: (0..bins).map(|k| count_f64(k) * resolution).collect(),

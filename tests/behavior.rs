@@ -1550,3 +1550,13 @@ fn very_slow_thermal_and_tracking_poles_have_correct_low_frequency_response() ->
     );
     Ok(())
 }
+
+#[test]
+fn variogram_rejects_non_psd_covariance_at_small_absolute_scales() {
+    let points = [
+        (1.0, [1e-100, 1e-100, 2e-100]),
+        (2.0, [1e-100, 1e-100, 2e-100]),
+        (3.0, [1e-100, 1e-100, 2e-100]),
+    ];
+    assert!(gpsdo_wind_tunnel::variogram::fit(&points, &[1.0]).is_err());
+}

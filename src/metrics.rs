@@ -91,6 +91,16 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
     })
 }
 
+pub(crate) fn allan_difference(first: f64, middle: f64, last: f64, tau: f64) -> f64 {
+    let d = (last - middle) - (middle - first);
+    if d.is_finite() {
+        d / tau
+    } else {
+        let d = (last * 0.25 - middle * 0.25) - (middle * 0.25 - first * 0.25);
+        crate::numeric::positive_product([d.abs(), 4.0], [tau]).copysign(d)
+    }
+}
+
 fn allan_deviation(rms: f64, scale: f64, tau: f64) -> f64 {
     let factor = scale * std::f64::consts::FRAC_1_SQRT_2;
     let ratio = rms / tau;

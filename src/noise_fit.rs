@@ -3,7 +3,7 @@
 //! Uniformly sampled phase observations determine the noise parameters. Exact continuous-time Allan variance kernels correspond to
 //! the interval-integrated processes used by the simulator.
 use crate::config::Scenario;
-use crate::numeric::count_f64;
+use crate::numeric::{Moments as ScalarMoments, SquareSum, count_f64, positive_product};
 use crate::numeric_csv::{NumericCsv, number, optional_number};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
@@ -46,22 +46,27 @@ impl Component {
     /// Allan variance for unit squared amplitude.
     #[must_use = "the returned kernel sets this noise component contribution to stability"]
     pub fn kernel(&self, tau: f64) -> f64 {
+        self.root_kernel(tau).powi(2)
+    }
+
+    /// Allan deviation per unit process amplitude, including cases where
+    /// the variance kernel itself is outside floating-point range.
+    fn root_kernel(&self, tau: f64) -> f64 {
         match self {
-            Self::WhitePhase => (3.0 / tau) / tau,
-            Self::WhiteFm => 1.0 / tau,
-            Self::RandomWalkFm => tau / 3.0,
+            Self::WhitePhase => 3.0_f64.sqrt() / tau,
+            Self::WhiteFm => 1.0 / tau.sqrt(),
+            Self::RandomWalkFm => tau.sqrt() / 3.0_f64.sqrt(),
             Self::OuFm { correlation_s } => {
                 let r = tau / correlation_s;
-                // Cancellation-free expansion around zero and stable
-                // expression at long averaging intervals.
                 if r < 0.01 {
-                    r * r.mul_add(
+                    let polynomial = r.mul_add(
                         r.mul_add(r.mul_add(-1.0 / 12.0 + r * 31.0 / 1260.0, 7.0 / 30.0), -0.5),
                         2.0 / 3.0,
-                    )
+                    );
+                    (tau.sqrt() / correlation_s.sqrt()) * polynomial.sqrt()
                 } else {
                     let a = -(-r).exp_m1();
-                    (2.0 - (a * (2.0 + a)) / r) / r
+                    (correlation_s.sqrt() / tau.sqrt()) * (2.0 - (a * (2.0 + a)) / r).sqrt()
                 }
             }
         }
@@ -203,7 +208,7 @@ fn drift(samples: &[Option<f64>], dt: f64) -> Option<f64> {
 }
 #[derive(Debug, Clone, Copy)]
 struct Allan {
-    variance: f64,
+    deviation: f64,
     terms: usize,
     disjoint: usize,
 }
@@ -215,11 +220,11 @@ fn arcs(samples: &[Option<f64>]) -> Vec<&[Option<f64>]> {
         .filter(|a| !a.is_empty())
         .collect()
 }
-fn allan(arcs: &[&[Option<f64>]], dt: f64, lag: usize, aging: f64) -> Allan {
+fn allan(arcs: &[&[Option<f64>]], dt: f64, lag: usize, aging: f64) -> Result<Allan, String> {
     let tau = dt * count_f64(lag);
     let mut terms = 0;
     let mut disjoint = 0;
-    let mut sum = 0.0;
+    let mut stats = ScalarMoments::default();
     for arc in arcs {
         if arc.len() <= 2 * lag {
             continue;
@@ -230,134 +235,20 @@ fn allan(arcs: &[&[Option<f64>]], dt: f64, lag: usize, aging: f64) -> Allan {
             let first = arc[i].unwrap_or_default();
             let middle = arc[i + lag].unwrap_or_default();
             let last = arc[i + 2 * lag].unwrap_or_default();
-            let difference = aging.mul_add(-tau, ((last - middle) - (middle - first)) / tau);
-            sum = difference.mul_add(difference, sum);
+            let difference = crate::metrics::allan_difference(first, middle, last, tau);
+            stats.add(aging.mul_add(-tau, difference) * std::f64::consts::FRAC_1_SQRT_2)?;
             terms += 1;
         }
     }
-    Allan {
-        variance: if terms > 0 {
-            sum / (2.0 * count_f64(terms))
-        } else {
-            0.0
-        },
+    Ok(Allan {
+        deviation: stats.rms().unwrap_or(0.0),
         terms,
         disjoint,
-    }
+    })
 }
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-fn residual(columns: &[Vec<f64>], x: &[f64], y: &[f64]) -> Vec<f64> {
-    (0..y.len())
-        .map(|i| columns.iter().zip(x).map(|(c, v)| c[i] * v).sum::<f64>() - y[i])
-        .collect()
-}
-
-/// FISTA with nonnegative projection and restart on rising objective.
-/// Column normalization makes amplitudes in different units comparable.
-/// Return squared amplitudes, convergence, iteration count and kernel cosine.
-fn nnls(columns: &[Vec<f64>], y: &[f64]) -> Result<(Vec<f64>, bool, usize, f64), String> {
-    if y.iter().any(|v| !v.is_finite())
-        || columns
-            .iter()
-            .any(|c| c.len() != y.len() || c.iter().any(|v| !v.is_finite()))
-    {
-        return Err("invalid Allan least-squares system".into());
-    }
-    let scale: Vec<_> = columns
-        .iter()
-        .map(|c| c.iter().copied().fold(0.0, f64::hypot))
-        .collect();
-    if scale.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-        return Err("unresolved Allan kernel column".into());
-    }
-    let normalized: Vec<Vec<_>> = columns
-        .iter()
-        .zip(&scale)
-        .map(|(c, s)| c.iter().map(|solution| solution / s).collect())
-        .collect();
-    let columns_count = normalized.len();
-    let gram: Vec<Vec<_>> = normalized
-        .iter()
-        .map(|c| normalized.iter().map(|d| dot(c, d)).collect())
-        .collect();
-    let max_cos = (0..columns_count)
-        .flat_map(|i| (i + 1..columns_count).map(move |j| (i, j)))
-        .map(|(i, j)| gram[i][j])
-        .fold(0.0_f64, f64::max);
-    let lipschitz = gram
-        .iter()
-        .map(|residuals| residuals.iter().map(|solution| solution.abs()).sum::<f64>())
-        .fold(0.0_f64, f64::max);
-    let rhs: Vec<_> = normalized.iter().map(|c| dot(c, y)).collect();
-    let mut solution = vec![0.0; columns_count];
-    let mut accelerated = solution.clone();
-    let mut momentum = 1.0_f64;
-    let mut objective = dot(y, y);
-    let mut converged = false;
-    let mut iterations = 0;
-    for i in 0..100_000 {
-        iterations = i + 1;
-        let step = |at: &[f64]| -> Vec<f64> {
-            (0..columns_count)
-                .map(|j| (at[j] - (dot(&gram[j], at) - rhs[j]) / lipschitz).max(0.0))
-                .collect()
-        };
-        let mut next = step(&accelerated);
-        let mut residuals = residual(&normalized, &next, y);
-        let mut cost = dot(&residuals, &residuals);
-        if !cost.is_finite() {
-            return Err("nonfinite Allan fit objective".into());
-        }
-        if cost > objective * (1.0 + 1e-13) {
-            momentum = 1.0;
-            accelerated.clone_from(&solution);
-            next = step(&accelerated);
-            residuals = residual(&normalized, &next, y);
-            cost = dot(&residuals, &residuals);
-            if !cost.is_finite() {
-                return Err("nonfinite Allan fit objective after restart".into());
-            }
-        }
-        // Check the projected gradient at the actual iterate, rather than
-        // mistaking a small accelerated step for optimality.
-        let check = step(&next);
-        let err = check
-            .iter()
-            .zip(&next)
-            .map(|(normalized, b)| (normalized - b).abs())
-            .fold(0.0_f64, f64::max);
-        let magnitude = next.iter().copied().fold(0.0_f64, f64::max).max(1.0);
-        if err <= 1e-11 * magnitude {
-            solution = next;
-            converged = true;
-            break;
-        }
-        let next_momentum = f64::midpoint(1.0, (4.0 * momentum).mul_add(momentum, 1.0).sqrt());
-        accelerated = next
-            .iter()
-            .zip(&solution)
-            .map(|(normalized, b)| normalized + (momentum - 1.0) / next_momentum * (normalized - b))
-            .collect();
-        solution = next;
-        momentum = next_momentum;
-        objective = cost;
-    }
-    let variance: Vec<_> = solution
-        .into_iter()
-        .zip(scale)
-        .map(|(solution, s)| solution / s)
-        .collect();
-    if variance.iter().any(|v| !v.is_finite() || *v < 0.0) {
-        return Err("nonfinite oscillator fit".into());
-    }
-    Ok((variance, converged, iterations, max_cos))
-}
-
 struct ComponentFit {
     fitted: Vec<FitComponent>,
-    floor: f64,
+    scale: f64,
     converged: bool,
     iterations: usize,
     max_cos: f64,
@@ -380,56 +271,78 @@ fn fit_components(
         PhaseNoise::Known { sigma_s } => sigma_s,
         _ => 0.0,
     };
-    let max_var = observations
+    let peak = observations
         .iter()
-        .map(|(_, tr, _)| tr.variance)
+        .map(|(_, tr, _)| tr.deviation)
         .fold(0.0_f64, f64::max);
-    let floor = (max_var * 1e-12).max(1e-300);
-    let weights: Vec<_> = observations
+    let known_peak = observations
         .iter()
-        .map(|(_, tr, _)| 1.0 / tr.variance.max(floor))
-        .collect();
-    let y: Vec<_> = observations
-        .iter()
-        .zip(&weights)
-        .map(|((tau, tr, _), w)| {
-            w * f64::mul_add(
-                known.powi(2),
-                -Component::WhitePhase.kernel(*tau),
-                tr.variance,
-            )
-        })
-        .collect();
-    let scale = weights.iter().copied().fold(0.0_f64, f64::max);
-    let columns: Vec<Vec<_>> = components
+        .map(|(tau, _, _)| known * Component::WhitePhase.root_kernel(*tau))
+        .fold(0.0_f64, f64::max);
+    let scale = if peak == 0.0 { known_peak } else { peak };
+    let roots: Vec<Vec<f64>> = components
         .iter()
         .map(|c| {
             observations
                 .iter()
-                .zip(&weights)
-                .map(|((tau, _, _), w)| (w / scale) * c.kernel(*tau))
+                .map(|(tau, _, _)| c.root_kernel(*tau))
                 .collect()
         })
         .collect();
-    let (vars, converged, iterations, max_cos) = if max_var == 0.0 && known == 0.0 {
+    let maxima: Vec<_> = roots
+        .iter()
+        .map(|r| r.iter().copied().fold(0.0_f64, f64::max))
+        .collect();
+    if maxima.iter().any(|v| !v.is_finite() || *v <= 0.0) || !scale.is_finite() {
+        return Err("unresolved Allan deviation kernel".into());
+    }
+    let (amplitudes, converged, iterations, max_cos) = if scale == 0.0 {
         (vec![0.0; components.len()], true, 0, 0.0)
     } else {
-        // Normalize the weights before multiplying by kernels, not afterwards:
-        // the unnormalized products can overflow for small measured errors.
-        let (x, converged, iterations, max_cos) = nnls(&columns, &y)?;
-        (
-            x.into_iter().map(|v| v / scale).collect(),
-            converged,
-            iterations,
-            max_cos,
-        )
+        // Relative variance weights, expressed as amplitude ratios so
+        // physical variance never has to be representable.
+        let denominators: Vec<_> = observations
+            .iter()
+            .map(|(_, tr, _)| (tr.deviation / scale).max(1e-6))
+            .collect();
+        let y: Vec<_> = observations
+            .iter()
+            .zip(&denominators)
+            .map(|((tau, tr, _), &d)| {
+                let measured = (tr.deviation / scale) / d;
+                let known =
+                    positive_product([known, Component::WhitePhase.root_kernel(*tau)], [scale, d]);
+                [known.mul_add(-known, measured.powi(2))]
+            })
+            .collect();
+        let columns: Vec<Vec<_>> = roots
+            .iter()
+            .zip(&maxima)
+            .map(|(r, &max)| {
+                r.iter()
+                    .zip(&denominators)
+                    .map(|(&root, &d)| ((root / max) / d).powi(2))
+                    .collect()
+            })
+            .collect();
+        let fit = crate::projected::solve(&columns, &y, |[v]| [v.max(0.0)], 100_000)?;
+        let amplitudes = fit
+            .values
+            .into_iter()
+            .zip(&maxima)
+            .map(|([v], &max)| positive_product([v.sqrt(), scale], [max]))
+            .collect::<Vec<_>>();
+        (amplitudes, fit.converged, fit.iterations, fit.max_cosine)
     };
+    if amplitudes.iter().any(|a| !a.is_finite()) {
+        return Err("nonfinite fitted oscillator amplitude".into());
+    }
     let mut fitted: Vec<_> = components
         .into_iter()
-        .zip(vars)
-        .map(|(component, v)| FitComponent {
+        .zip(amplitudes)
+        .map(|(component, amplitude)| FitComponent {
             component,
-            amplitude: v.sqrt(),
+            amplitude,
             fitted: true,
         })
         .collect();
@@ -445,11 +358,28 @@ fn fit_components(
     }
     Ok(ComponentFit {
         fitted,
-        floor,
+        scale,
         converged,
         iterations,
         max_cos,
     })
+}
+
+fn relative_variance_error(prediction: f64, observed: f64, scale: f64) -> Result<f64, String> {
+    if !prediction.is_finite() {
+        return Err("nonfinite predicted Allan deviation".into());
+    }
+    if scale == 0.0 {
+        return if prediction == 0.0 && observed == 0.0 {
+            Ok(0.0)
+        } else {
+            Err("nonzero noise on zero reference scale".into())
+        };
+    }
+    let d = (observed / scale).max(1e-6);
+    let p = (prediction / scale) / d;
+    let o = (observed / scale) / d;
+    Ok((p - o) * (p + o))
 }
 
 /// Fit only the chronological training segment and evaluate a separate
@@ -480,12 +410,12 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
     let mut observations = Vec::new();
     for &tau in &opt.taus_s {
         let m = grid_index(tau, dt).ok_or("invalid Allan lag")?;
-        let tr = allan(&ta, dt, m, aging);
-        let he = allan(&ha, dt, m, aging);
+        let tr = allan(&ta, dt, m, aging)?;
+        let he = allan(&ha, dt, m, aging)?;
         if tr.disjoint < opt.min_disjoint_intervals
             || he.disjoint < opt.min_disjoint_intervals
-            || !tr.variance.is_finite()
-            || !he.variance.is_finite()
+            || !tr.deviation.is_finite()
+            || !he.deviation.is_finite()
         {
             return Err(format!(
                 "insufficient complete independent-length intervals or nonfinite Allan variance at tau={tau} s: training {}, heldout {}",
@@ -496,46 +426,50 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
     }
     let ComponentFit {
         fitted,
-        floor,
+        scale,
         converged,
         iterations,
         max_cos,
     } = fit_components(&opt, &observations)?;
-    let mut points = Vec::new();
-    let mut et = 0.0;
-    let mut eh = 0.0;
-    let heldout_floor = (observations
+    let mut points = Vec::with_capacity(observations.len());
+    let mut et = ScalarMoments::default();
+    let mut eh = ScalarMoments::default();
+    let heldout_peak = observations
         .iter()
-        .map(|(_, _, he)| he.variance)
-        .fold(0.0_f64, f64::max)
-        * 1e-12)
-        .max(1e-300);
+        .map(|(_, _, he)| he.deviation)
+        .fold(0.0_f64, f64::max);
+    let heldout_scale = if heldout_peak == 0.0 {
+        scale
+    } else {
+        heldout_peak
+    };
     for (tau, tr, he) in observations {
-        let v = fitted
-            .iter()
-            .map(|c| c.amplitude.powi(2) * c.component.kernel(tau))
-            .sum::<f64>();
-        et += ((v - tr.variance) / tr.variance.max(floor)).powi(2);
-        eh += ((v - he.variance) / he.variance.max(heldout_floor)).powi(2);
+        let mut sum = SquareSum::default();
+        for c in &fitted {
+            sum.add(c.amplitude * c.component.root_kernel(tau));
+        }
+        let prediction = sum.norm();
+        et.add(relative_variance_error(prediction, tr.deviation, scale)?)?;
+        eh.add(relative_variance_error(
+            prediction,
+            he.deviation,
+            heldout_scale,
+        )?)?;
         points.push(Point {
             tau_s: tau,
-            training_adev: tr.variance.sqrt(),
-            heldout_adev: he.variance.sqrt(),
-            predicted_adev: v.sqrt(),
+            training_adev: tr.deviation,
+            heldout_adev: he.deviation,
+            predicted_adev: prediction,
             training_terms: tr.terms,
             heldout_terms: he.terms,
             training_disjoint_intervals: tr.disjoint,
             heldout_disjoint_intervals: he.disjoint,
         });
     }
-    let n = count_f64(points.len());
-    if !et.is_finite() || !eh.is_finite() {
-        return Err("nonfinite fit comparison".into());
-    }
     Ok(Report{options:opt,training_samples:training.len(),heldout_samples:heldout.len(),
         training_valid_samples:training.iter().flatten().count(),heldout_valid_samples:heldout.iter().flatten().count(),
         removed_training_frequency_drift_per_s:aging,components:fitted,points,
-        training_relative_variance_rms:(et/n).sqrt(),heldout_relative_variance_rms:(eh/n).sqrt(),
+        training_relative_variance_rms:et.rms().ok_or("missing training residuals")?,heldout_relative_variance_rms:eh.rms().ok_or("missing heldout residuals")?,
         maximum_kernel_cosine:max_cos,iterations,converged,
         assumptions:vec![
             "Phase samples are seconds of error relative to a stated reference. Any reference noise or environmental effects in the record can be attributed to the fitted model; this is not automatically intrinsic oscillator noise.".into(),
