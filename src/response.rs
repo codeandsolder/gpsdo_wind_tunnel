@@ -252,11 +252,10 @@ pub(crate) fn thermal_transfers(cfg: &Scenario, frequency_hz: f64) -> ThermalTra
     let oven_pole = first_pole(thermal.oven_tau_s, dt, z_step);
     let crystal_ratio = -dt / thermal.crystal_tau_s;
     let crystal_decay = crystal_ratio.exp();
-    let coupling =
-        crate::dynamics::cascade_coupling(dt, [thermal.oven_tau_s, thermal.crystal_tau_s]);
-    let cascade = (Complex::from(coupling) * oven_pole
-        + Complex::from(-crystal_ratio.exp_m1() - coupling))
-    .fdiv(z_step - Complex::from(crystal_decay));
+    let [coupling, target] =
+        crate::dynamics::cascade_transfer(dt, [thermal.oven_tau_s, thermal.crystal_tau_s]);
+    let cascade = (Complex::from(coupling) * oven_pole + Complex::from(target))
+        .fdiv(z_step - Complex::from(crystal_decay));
     let heater = Complex::from(thermal.heater_k_per_w);
     let oc = pi(thermal.kp_w_per_k, thermal.ki_w_per_k_s, dt, z_step);
     let ol = oven_pole * heater * oc;
