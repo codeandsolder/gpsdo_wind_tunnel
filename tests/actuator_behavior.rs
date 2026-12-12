@@ -439,3 +439,108 @@ fn calibration_outside_command_range_is_rejected_before_control() {
     };
     assert!(Actuator::validate(&o, 100.0).is_err());
 }
+
+#[test]
+fn switching_tail_survives_when_integrated_fraction_rounds_to_one() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_curve::SwitchingPole;
+    let o = Oscillator {
+        actuator_switching_poles: vec![SwitchingPole {
+            tau_s: 1.0,
+            signed_area_s_per_lsb: 1e100,
+            absolute_area_s_per_lsb: 0.0,
+        }],
+        ..dac(Modulation::Nearest)
+    };
+    let mut a = Actuator::new(&o, 1, 101.0)?;
+    let _ = a.advance(o.actuator_step, 0.0, 100.0)?;
+    let tail = a.advance(o.actuator_step, 100.0, 1.0)?;
+    let expected = 1e100 * (-100.0_f64).exp() * -(-1.0_f64).exp_m1();
+    assert!((tail.switching_phase_s / expected - 1.0).abs() < 1e-14);
+    Ok(())
+}
+
+#[test]
+fn sparse_calibration_preserves_fractional_rounding_at_large_code_offsets() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_curve::{Curve, Point};
+    let limit = 1_i64 << 52;
+    let o = Oscillator {
+        actuator_range: 4_503_599_627_370_496.0,
+        actuator_step: 1.0,
+        actuator_tau_s: 1e-6,
+        actuator_transfer: Curve::Table {
+            points: vec![
+                Point {
+                    code: -limit,
+                    fractional_frequency: -2.0,
+                },
+                Point {
+                    code: limit - 1,
+                    fractional_frequency: 0.0,
+                },
+                Point {
+                    code: limit,
+                    fractional_frequency: 1.0,
+                },
+            ],
+        },
+        ..dac(Modulation::Stochastic {
+            update_period_s: 1.0,
+        })
+    };
+    let mut o = o;
+    o.actuator_calibration = o.actuator_transfer.clone();
+    let mut a = Actuator::new(&o, 1, 20_000.0)?;
+    let out = a.advance(0.2, 0.0, 20_000.0)?;
+    assert!((out.mean - 0.2).abs() < 0.015);
+    Ok(())
+}
+
+#[test]
+fn nonlinear_actuator_clips_requested_command_to_public_calibrated_bounds() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_curve::{Curve, Point};
+    let o = Oscillator {
+        actuator_range: 2.0,
+        actuator_step: 1.0,
+        actuator_tau_s: 0.001,
+        actuator_transfer: Curve::Table {
+            points: vec![
+                Point {
+                    code: -2,
+                    fractional_frequency: -4.0,
+                },
+                Point {
+                    code: 2,
+                    fractional_frequency: 4.0,
+                },
+            ],
+        },
+        ..dac(Modulation::Nearest)
+    };
+    let mut o = o;
+    o.actuator_calibration = o.actuator_transfer.clone();
+    let mut actuator = Actuator::new(&o, 1, 2.0)?;
+    let positive = actuator.advance(100.0, 0.0, 1.0)?;
+    let negative = actuator.advance(-100.0, 1.0, 1.0)?;
+    assert!((positive.endpoint - 2.0).abs() < 1e-14);
+    assert!((negative.endpoint + 2.0).abs() < 1e-14);
+    Ok(())
+}
+
+#[test]
+fn switching_tail_survives_unrepresentable_decay_coefficient() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_curve::SwitchingPole;
+    let o = Oscillator {
+        actuator_switching_poles: vec![SwitchingPole {
+            tau_s: 1.0,
+            signed_area_s_per_lsb: 1e300,
+            absolute_area_s_per_lsb: 0.0,
+        }],
+        ..dac(Modulation::Nearest)
+    };
+    let mut a = Actuator::new(&o, 1, 1001.0)?;
+    let _ = a.advance(o.actuator_step, 0.0, 1000.0)?;
+    let tail = a.advance(o.actuator_step, 1000.0, 1.0)?;
+    let expected = 1e300 * (-500.0_f64).exp() * (-500.0_f64).exp() * -(-1.0_f64).exp_m1();
+    assert!((tail.switching_phase_s / expected - 1.0).abs() < 1e-14);
+    Ok(())
+}

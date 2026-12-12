@@ -2,8 +2,12 @@
 //!
 //! Logged ambient, heater power and temperature observations are used. Heater gain and optional sensor
 //! offsets are linear parameters at each candidate time-constant pair.
-use crate::numeric::{Moments, count_f64};
-use crate::{config::Scenario, dynamics::cascade, regression::Qr};
+use crate::numeric::Moments;
+use crate::{
+    config::Scenario,
+    dynamics::{CascadeStep, StepCache},
+    regression::Qr,
+};
 use serde::{Deserialize, Serialize};
 use std::io::BufRead;
 
@@ -117,31 +121,84 @@ enum Basis {
     OvenOffset,
     CrystalOffset,
 }
-fn response(
-    rows: &[Measurement],
-    initial: [f64; 2],
-    taus: [f64; 2],
+struct BasisState {
     basis: Basis,
-) -> Vec<[f64; 2]> {
-    let (mut state, offset) = match basis {
-        Basis::Ambient => (initial, [0.0, 0.0]),
-        Basis::Heater => ([0.0, 0.0], [0.0, 0.0]),
-        Basis::OvenOffset => ([-1.0, 0.0], [1.0, 0.0]),
-        Basis::CrystalOffset => ([0.0, -1.0], [0.0, 1.0]),
-    };
-    let mut result = Vec::with_capacity(rows.len());
-    result.push([state[0] + offset[0], state[1] + offset[1]]);
-    for p in rows.windows(2) {
-        let input = match basis {
-            Basis::Ambient => p[0].ambient_c,
-            Basis::Heater => p[0].heater_w,
+    state: [f64; 2],
+    offset: [f64; 2],
+}
+
+impl BasisState {
+    const fn new(basis: Basis, initial: [f64; 2]) -> Self {
+        let (state, offset) = match basis {
+            Basis::Ambient => (initial, [0.0, 0.0]),
+            Basis::Heater => ([0.0, 0.0], [0.0, 0.0]),
+            Basis::OvenOffset => ([-1.0, 0.0], [1.0, 0.0]),
+            Basis::CrystalOffset => ([0.0, -1.0], [0.0, 1.0]),
+        };
+        Self {
+            basis,
+            state,
+            offset,
+        }
+    }
+
+    fn observed(&self) -> [f64; 2] {
+        [
+            self.state[0] + self.offset[0],
+            self.state[1] + self.offset[1],
+        ]
+    }
+
+    fn advance(&mut self, step: CascadeStep, row: Measurement) {
+        let input = match self.basis {
+            Basis::Ambient => row.ambient_c,
+            Basis::Heater => row.heater_w,
             _ => 0.0,
         };
-        state = cascade(state, input, p[1].time_s - p[0].time_s, taus);
-        result.push([state[0] + offset[0], state[1] + offset[1]]);
+        self.state = step.advance(self.state, input);
     }
-    result
 }
+
+struct Responses {
+    ambient: Vec<[f64; 2]>,
+    columns: Vec<Vec<[f64; 2]>>,
+}
+
+// Each physical interval has a single exact transition shared by all
+// linear basis trajectories. Prepare it once, not once per feature.
+fn response(rows: &[Measurement], initial: [f64; 2], taus: [f64; 2], basis: &[Basis]) -> Responses {
+    let mut ambient_state = BasisState::new(Basis::Ambient, initial);
+    let mut ambient = Vec::with_capacity(rows.len());
+    ambient.push(ambient_state.observed());
+    let mut states: Vec<_> = basis
+        .iter()
+        .copied()
+        .map(|b| BasisState::new(b, initial))
+        .collect();
+    let mut outputs: Vec<_> = states
+        .iter()
+        .map(|state| {
+            let mut output = Vec::with_capacity(rows.len());
+            output.push(state.observed());
+            output
+        })
+        .collect();
+    let mut cache = StepCache::new();
+    for p in rows.windows(2) {
+        let step = cache.get(p[1].time_s - p[0].time_s, |dt| CascadeStep::new(dt, taus));
+        ambient_state.advance(step, p[0]);
+        ambient.push(ambient_state.observed());
+        for (state, output) in states.iter_mut().zip(&mut outputs) {
+            state.advance(step, p[0]);
+            output.push(state.observed());
+        }
+    }
+    Responses {
+        ambient,
+        columns: outputs,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Observation {
     index: usize,
@@ -163,7 +220,7 @@ fn compare(
     coefficients: &[f64],
 ) -> Result<Validation, String> {
     let mut s = [Moments::default(); 2];
-    let mut normalized = 0.0;
+    let mut normalized = Moments::default();
     for o in obs {
         let prediction = base[o.index][o.sensor]
             + columns
@@ -173,15 +230,14 @@ fn compare(
                 .sum::<f64>();
         let error = prediction - o.value;
         s[o.sensor].add(error)?;
-        normalized += (error * o.weight).powi(2);
-    }
-    if !normalized.is_finite() {
-        return Err("nonfinite thermal prediction".into());
+        normalized.add(error * o.weight)?;
     }
     Ok(Validation {
         oven: sensor_error(s[0]).ok_or("missing oven observations")?,
         crystal: sensor_error(s[1]),
-        normalized_rms: (normalized / count_f64(obs.len())).sqrt(),
+        normalized_rms: normalized
+            .rms()
+            .ok_or("missing normalized thermal residuals")?,
     })
 }
 struct Fit {
@@ -197,11 +253,10 @@ fn fit_candidate(
     basis: &[Basis],
     training: &[Observation],
 ) -> Result<Fit, String> {
-    let base = response(rows, initial, taus, Basis::Ambient);
-    let columns: Vec<_> = basis
-        .iter()
-        .map(|&b| response(rows, initial, taus, b))
-        .collect();
+    let Responses {
+        ambient: base,
+        columns,
+    } = response(rows, initial, taus, basis);
     let design: Vec<Vec<_>> = columns
         .iter()
         .map(|c| {
@@ -396,11 +451,10 @@ pub fn fit(cfg: &Scenario, opt: Options, rows: &[Measurement]) -> Result<Report,
         }
     }
     let best = best.ok_or("no physically identifiable thermal candidate")?;
-    let base = response(rows, initial, best.taus, Basis::Ambient);
-    let columns: Vec<_> = basis
-        .iter()
-        .map(|&b| response(rows, initial, best.taus, b))
-        .collect();
+    let Responses {
+        ambient: base,
+        columns,
+    } = response(rows, initial, best.taus, &basis);
     let heldout = compare(&heldout, &base, &columns, &best.coefficients)?;
     let mut oven_offset = 0.0;
     let mut crystal_offset = 0.0;

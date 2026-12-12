@@ -1,5 +1,5 @@
 //! Static tuning calibration from chronological settled bench measurements.
-use crate::numeric::{Moments, code_f64, count_f64};
+use crate::numeric::{Moments, SquareSum, code_f64, count_f64, lerp};
 use crate::{
     actuator::Actuator,
     actuator_curve::{Curve, Point},
@@ -153,7 +153,7 @@ fn monotonic(points: &[Point], weights: &[usize], slope: f64) -> Vec<Point> {
             blocks.truncate(j);
             let a = &mut blocks[j - 1];
             let w = a.weight + b.weight;
-            a.mean += (b.mean - a.mean) * b.weight / w;
+            a.mean = lerp(a.mean, b.mean, b.weight / w);
             a.weight = w;
             a.last = b.last;
         }
@@ -187,7 +187,8 @@ fn validate_training(
         || measurements.iter().any(|m| {
             !m.time_s.is_finite()
                 || !m.fractional_frequency.is_finite()
-                || (code_f64(m.code)).abs() > limit
+                || m.code.unsigned_abs() > (1_u64 << 52)
+                || code_f64(m.code).abs() > limit
         })
     {
         return Err("invalid static DAC calibration options or measurements".into());
@@ -276,8 +277,11 @@ fn training_curve(
     calibration.validate(limit, o.actuator_step, true)?;
     let first = points.first().ok_or("missing first DAC point")?;
     let last = points.last().ok_or("missing last DAC point")?;
-    let slope =
-        (last.fractional_frequency - first.fractional_frequency) / code_f64(last.code - first.code);
+    let slope = difference_ratio(
+        last.fractional_frequency,
+        first.fractional_frequency,
+        code_f64(last.code - first.code),
+    );
     if !slope.is_finite() || slope <= 0.0 {
         return Err("DAC endpoint slope must be positive".into());
     }
@@ -292,6 +296,25 @@ fn training_curve(
         calibration,
         slope,
     })
+}
+
+// A finite difference quotient can survive an overflowing raw difference.
+fn difference_ratio(a: f64, b: f64, denominator: f64) -> f64 {
+    let difference = a - b;
+    if difference.is_finite() {
+        difference / denominator
+    } else {
+        a / denominator - b / denominator
+    }
+}
+
+fn weighted_difference(a: f64, b: f64, weight: f64) -> f64 {
+    let difference = a - b;
+    if difference.is_finite() {
+        difference * weight
+    } else {
+        a.mul_add(weight, -(b * weight))
+    }
 }
 
 /// Fit training-only static transfer and compare chronological held-out
@@ -314,29 +337,45 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         slope,
     } = training_curve(o, &opt, measurements)?;
     let first = points.first().ok_or("missing first DAC point")?;
-    let mut codes = Vec::new();
-    let mut projection = 0.0;
+    let last = points.last().ok_or("missing last DAC point")?;
+    let width = code_f64(last.code - first.code);
+    let endpoint_line = |code: i64| {
+        lerp(
+            first.fractional_frequency,
+            last.fractional_frequency,
+            code_f64(code - first.code) / width,
+        )
+    };
+    let mut codes = Vec::with_capacity(points.len());
+    let mut projection = SquareSum::default();
     let mut max_inl = 0.0_f64;
     let mut dnls = Vec::new();
     let mut hysteresis = None::<f64>;
     for (i, (p, c)) in points.iter().zip(&calibrated).enumerate() {
         let s = by_code.get(&p.code).ok_or("missing code accumulator")?;
-        let line = slope.mul_add(code_f64(p.code - first.code), first.fractional_frequency);
-        let inl = (p.fractional_frequency - line) / slope;
+        let inl = difference_ratio(p.fractional_frequency, endpoint_line(p.code), slope);
         max_inl = max_inl.max(inl.abs());
         let dnl = points.get(i + 1).and_then(|next| {
-            (next.code - p.code == 1)
-                .then_some((next.fractional_frequency - p.fractional_frequency) / slope - 1.0)
+            (next.code - p.code == 1).then(|| {
+                difference_ratio(next.fractional_frequency, p.fractional_frequency, slope) - 1.0
+            })
         });
         dnls.extend(dnl);
         let difference = (s.up.n > 0 && s.down.n > 0).then_some(s.up.mean() - s.down.mean());
         if let Some(v) = difference {
             hysteresis = Some(hysteresis.unwrap_or(0.0).max(v.abs()));
         }
-        projection = (count_f64(s.all.n)).mul_add(
-            (c.fractional_frequency - p.fractional_frequency).powi(2),
-            projection,
-        );
+        if !inl.is_finite()
+            || dnl.is_some_and(|x| !x.is_finite())
+            || difference.is_some_and(|x| !x.is_finite())
+        {
+            return Err("unrepresentable DAC calibration diagnostic".into());
+        }
+        projection.add(weighted_difference(
+            c.fractional_frequency,
+            p.fractional_frequency,
+            (count_f64(s.all.n) / count_f64(cut)).sqrt(),
+        ));
         codes.push(CodeReport {
             code: p.code,
             samples: s.all.n,
@@ -356,19 +395,21 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
         let value = m.fractional_frequency - zero;
         let code = code_f64(m.code);
         linear_error.add(code.mul_add(-o.actuator_step, value))?;
-        affine_error.add(slope.mul_add(
-            -(code - code_f64(first.code)),
-            value - first.fractional_frequency,
-        ))?;
+        affine_error.add(value - endpoint_line(m.code))?;
         physical_error.add(value - physical.value(code, o.actuator_step))?;
         calibration_error.add(value - calibration.value(code, o.actuator_step))?;
     }
+    let endpoint_gain = slope / o.actuator_step;
+    let projection_rms = projection.norm();
+    if !endpoint_gain.is_finite() || !projection_rms.is_finite() {
+        return Err("unrepresentable DAC calibration gain or projection RMS".into());
+    }
     let report=Report{options:opt,removed_training_zero_offset:zero,measured_transfer:physical,calibration,
         training_samples:cut,heldout_samples:measurements.len()-cut,measured_knots:points.len(),max_observed_code_gap:max_gap,
-        endpoint_gain:slope/o.actuator_step,max_abs_inl_lsb:max_inl,
+        endpoint_gain,max_abs_inl_lsb:max_inl,
         adjacent_dnl_count:dnls.len(),min_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::min),
         max_adjacent_dnl_lsb:dnls.iter().copied().reduce(f64::max),max_abs_up_down_difference:hysteresis,
-        training_calibration_projection_rms:(projection/count_f64(cut)).sqrt(),
+        training_calibration_projection_rms:projection_rms,
         heldout_linear_error:summary(linear_error),heldout_endpoint_affine_error:summary(affine_error),heldout_measured_transfer_error:summary(physical_error),heldout_calibration_error:summary(calibration_error),
         codes,assumptions:vec![
             "Chronological settled fractional-frequency readings. Remove training code-zero offset only when explicitly selected; this is not an automatic oscillator drift correction.".into(),

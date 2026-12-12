@@ -116,3 +116,48 @@ fn sparse_sweep_does_not_claim_unmeasured_adjacent_dnl() -> Result<(), String> {
     ));
     Ok(())
 }
+
+#[test]
+fn monotonic_projection_and_endpoint_diagnostics_survive_large_measured_values()
+-> Result<(), String> {
+    let mut cfg = Scenario::default();
+    cfg.oscillator.actuator_range = 8e307;
+    cfg.oscillator.actuator_step = 4e307;
+    let readings = [
+        (-2, -1.2e308),
+        (-1, 1e308),
+        (0, -1e308),
+        (1, 1.1e308),
+        (2, 1.2e308),
+    ];
+    let samples: Vec<_> = (0_u32..10)
+        .zip(readings.into_iter().cycle())
+        .map(|(i, (code, fractional_frequency))| Measurement {
+            time_s: f64::from(i),
+            code,
+            fractional_frequency,
+        })
+        .collect();
+    let opt = Options {
+        provenance: "Scaled nonmonotone sweep".into(),
+        training_end_s: 5.0,
+        min_training_samples_per_code: 1,
+        max_code_gap: 1,
+        min_slope_lsb: 0.1,
+        zero_reference: ZeroReference::Provided,
+        application: Application::CalibrationOnly,
+    };
+    let report = fit(&cfg.oscillator, opt, &samples)?;
+    assert!((report.endpoint_gain - 1.5).abs() < 1e-14);
+    let expected = 1.02e308 * (2.0_f64 / 5.0).sqrt();
+    assert!((report.training_calibration_projection_rms / expected - 1.0).abs() < 1e-14);
+    assert!(
+        report
+            .heldout_endpoint_affine_error
+            .rms
+            .ok_or("missing affine RMS")?
+            .is_finite()
+    );
+    assert!(report.min_adjacent_dnl_lsb.ok_or("missing DNL")? < -4.0);
+    Ok(())
+}

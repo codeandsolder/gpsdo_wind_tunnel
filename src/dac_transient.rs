@@ -2,8 +2,10 @@
 //!
 //! Observed code/phase step sequences supply the regression data. All columns are integrated over the actual
 //! measurement intervals; no sample-rate approximation of the poles.
+use crate::actuator_curve::TailStep;
+use crate::dynamics::{FirstOrderStep, StepCache};
+use crate::numeric::Moments;
 use crate::numeric::code_f64;
-use crate::numeric::count_f64;
 use crate::regression::Qr;
 use crate::{
     actuator::Actuator,
@@ -127,10 +129,12 @@ struct Interval {
 }
 fn analog(intervals: &[Interval], initial: f64, tau: f64) -> Vec<f64> {
     let mut state = initial;
+    let mut cache = StepCache::new();
     intervals
         .iter()
         .map(|i| {
-            let response = crate::dynamics::first_order(state, i.target, i.dt, tau);
+            let step = cache.get(i.dt, |dt| FirstOrderStep::new(dt, tau));
+            let response = step.advance(state, i.target);
             state = response.endpoint;
             response.mean * i.dt
         })
@@ -145,6 +149,7 @@ fn feature_columns(
         .iter()
         .map(|f| {
             let mut remaining = 0.0;
+            let mut cache = StepCache::new();
             intervals
                 .iter()
                 .map(|i| match f {
@@ -158,9 +163,9 @@ fn feature_columns(
                         } else {
                             i.change.abs()
                         };
-                        let area = remaining * -(-i.dt / poles[*p].tau_s).exp_m1();
-                        remaining -= area;
-                        area
+                        cache
+                            .get(i.dt, |dt| TailStep::new(dt, poles[*p].tau_s))
+                            .integrate(&mut remaining)
                     }
                 })
                 .collect()
@@ -174,11 +179,11 @@ fn compare(
     coefs: &[f64],
     start: usize,
     end: usize,
-) -> Validation {
+) -> Result<Validation, String> {
     let mut accumulated = 0.0;
     let mut total_dt = 0.0;
-    let mut increment_ss = 0.0;
-    let mut phase_ss = 0.0;
+    let mut increments = Moments::default();
+    let mut phases = Moments::default();
     for i in start..end {
         let predicted = analog[i]
             + columns
@@ -189,17 +194,21 @@ fn compare(
         let error = intervals[i].observed_phase_s - predicted;
         accumulated += error;
         total_dt += intervals[i].dt;
-        increment_ss = error.mul_add(error, increment_ss);
-        phase_ss = f64::mul_add(accumulated, accumulated, phase_ss);
+        increments.add(error)?;
+        phases.add(accumulated)?;
     }
     let count = end - start;
-    Validation {
-        intervals: count,
-        phase_increment_rms_s: (increment_ss / count_f64(count)).sqrt(),
-        mean_frequency_error: accumulated / total_dt,
-        accumulated_phase_error_s: accumulated,
-        accumulated_phase_rms_s: (phase_ss / count_f64(count)).sqrt(),
+    let mean_frequency_error = accumulated / total_dt;
+    if !total_dt.is_finite() || !mean_frequency_error.is_finite() {
+        return Err("unrepresentable transient validation interval or frequency".into());
     }
+    Ok(Validation {
+        intervals: count,
+        phase_increment_rms_s: increments.rms().ok_or("missing transient increments")?,
+        mean_frequency_error,
+        accumulated_phase_error_s: accumulated,
+        accumulated_phase_rms_s: phases.rms().ok_or("missing transient phases")?,
+    })
 }
 
 fn prepare_features(
@@ -233,7 +242,10 @@ fn prepare_features(
         || !(4..=1_000_001).contains(&measurements.len())
         || measurements.windows(2).any(|p| p[0].time_s >= p[1].time_s)
         || measurements.iter().any(|m| {
-            !m.time_s.is_finite() || !m.phase_s.is_finite() || (code_f64(m.code)).abs() > limit
+            !m.time_s.is_finite()
+                || !m.phase_s.is_finite()
+                || m.code.unsigned_abs() > (1_u64 << 52)
+                || code_f64(m.code).abs() > limit
         })
     {
         return Err("invalid transient options or chronological code/phase record".into());
@@ -338,17 +350,17 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
     let (intervals, center, initial) = build_intervals(o, measurements, cut)?;
     let columns = feature_columns(&intervals, &features, &opt.switching_poles);
     let qr = Qr::new(&columns, cut)?;
-    let mut best = None::<(f64, f64, Vec<f64>, Vec<f64>)>;
+    let mut best = None::<(f64, f64, Vec<f64>)>;
     let mut candidates = Vec::new();
     for &tau in &opt.actuator_tau_candidates_s {
-        let analog = analog(&intervals, initial, tau);
+        let analog = analog(&intervals[..cut], initial, tau);
         let y: Vec<_> = intervals[..cut]
             .iter()
             .zip(&analog)
             .map(|(i, a)| i.observed_phase_s - a)
             .collect();
         let coefficients = qr.solve(&y)?;
-        let training = compare(&intervals, &analog, &columns, &coefficients, 0, cut);
+        let training = compare(&intervals, &analog, &columns, &coefficients, 0, cut)?;
         let rms = training.phase_increment_rms_s;
         if !rms.is_finite() || coefficients.iter().any(|v| !v.is_finite()) {
             return Err("nonfinite transient fit".into());
@@ -358,10 +370,11 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             training_phase_increment_rms_s: rms,
         });
         if best.as_ref().is_none_or(|(cost, ..)| rms < *cost) {
-            best = Some((rms, tau, coefficients, analog));
+            best = Some((rms, tau, coefficients));
         }
     }
-    let (_, tau, coefficients, analog) = best.ok_or("no valid analog time constant")?;
+    let (_, tau, coefficients) = best.ok_or("no valid analog time constant")?;
+    let analog = analog(&intervals, initial, tau);
     let mut baseline = 0.0;
     let mut drift = 0.0;
     let mut signed = 0.0;
@@ -385,8 +398,8 @@ pub fn fit(o: &Oscillator, opt: Options, measurements: &[Measurement]) -> Result
             Feature::AbsolutePole(i) => poles[*i].absolute_area_s_per_lsb = v,
         }
     }
-    let training = compare(&intervals, &analog, &columns, &coefficients, 0, cut);
-    let heldout = compare(&intervals, &analog, &columns, &coefficients, cut, count);
+    let training = compare(&intervals, &analog, &columns, &coefficients, 0, cut)?;
+    let heldout = compare(&intervals, &analog, &columns, &coefficients, cut, count)?;
     Ok(Report{options:opt,actuator_tau_s:tau,baseline_frequency:baseline,baseline_drift_per_s:drift,baseline_time_s:center,
         signed_impulse_s_per_lsb:signed,absolute_impulse_s_per_lsb:absolute,switching_poles:poles,training,heldout,candidates,
         normalized_qr_min_diagonal:qr.min_diag,

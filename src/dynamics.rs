@@ -2,6 +2,31 @@
 use crate::noise::Interval;
 use crate::numeric::lerp;
 
+/// A bounded exact-cadence cache, useful for logged intervals that are
+/// usually uniform but may include arbitrary gaps or partial DAC ticks.
+#[derive(Debug, Clone, Copy)]
+pub struct StepCache<T> {
+    last: Option<(u64, T)>,
+}
+
+impl<T: Copy> StepCache<T> {
+    pub(crate) const fn new() -> Self {
+        Self { last: None }
+    }
+
+    pub(crate) fn get(&mut self, dt: f64, make: impl FnOnce(f64) -> T) -> T {
+        let key = dt.to_bits();
+        match self.last {
+            Some((cached, value)) if cached == key => value,
+            _ => {
+                let value = make(dt);
+                self.last = Some((key, value));
+                value
+            }
+        }
+    }
+}
+
 /// Exact coefficients of a constant-input first-order system over one interval.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstOrderStep {
@@ -51,11 +76,6 @@ fn blend(start: f64, target: f64, response: f64, remaining: f64) -> f64 {
     } else {
         lerp(target, start, remaining)
     }
-}
-
-/// State of dy/dt = (target - y)/tau and its interval average under ZOH.
-pub fn first_order(start: f64, target: f64, dt: f64, tau: f64) -> Interval {
-    FirstOrderStep::new(dt, tau).advance(start, target)
 }
 
 fn step_mean(r: f64, response: f64) -> f64 {
@@ -155,21 +175,16 @@ impl CascadeStep {
     }
 }
 
-/// Exact endpoint of two cascaded real first-order poles with constant input.
-pub fn cascade(start: [f64; 2], target: f64, dt: f64, tau: [f64; 2]) -> [f64; 2] {
-    CascadeStep::new(dt, tau).advance(start, target)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{cascade, first_order};
+    use super::{CascadeStep, FirstOrderStep};
 
     #[test]
     fn step_between_extreme_finite_endpoints_remains_finite() {
-        let v = first_order(-1e308, 1e308, 1.0, 1.0);
+        let v = FirstOrderStep::new(1.0, 1.0).advance(-1e308, 1e308);
         assert!((v.endpoint / 1e308 - ((-2.0_f64).mul_add((-1.0_f64).exp(), 1.0))).abs() < 1e-15);
         assert!((v.mean / 1e308 - (2.0_f64.mul_add((-1.0_f64).exp(), -1.0))).abs() < 1e-15);
-        let y = cascade([-1e308, -1e308], 1e308, 1.0, [1.0, 1.0]);
+        let y = CascadeStep::new(1.0, [1.0, 1.0]).advance([-1e308, -1e308], 1e308);
         assert!((y[1] / 1e308 - ((-4.0_f64).mul_add((-1.0_f64).exp(), 1.0))).abs() < 1e-15);
     }
 
@@ -179,18 +194,18 @@ mod tests {
             let dt = 1e-12;
             let target = 1e200;
             let expected = target * (dt / taus[0]) * (dt / taus[1]) * 0.5;
-            let actual = cascade([0.0, 0.0], target, dt, taus);
+            let actual = CascadeStep::new(dt, taus).advance([0.0, 0.0], target);
             assert!((actual[1] / expected - 1.0).abs() < 1e-11);
             let weights = super::CascadeStep::new(dt, taus).transfer();
             assert!((weights[1] * target / expected - 1.0).abs() < 1e-11);
         }
-        let tiny = cascade([0.0, 0.0], 1e300, 1e-200, [1.0, 1.0]);
+        let tiny = CascadeStep::new(1e-200, [1.0, 1.0]).advance([0.0, 0.0], 1e300);
         assert!((tiny[1] / 5e-101 - 1.0).abs() < 1e-14);
     }
 
     #[test]
     fn long_interval_retains_small_initial_state_contribution() {
-        let v = first_order(1e200, 0.0, 100.0, 1.0);
+        let v = FirstOrderStep::new(100.0, 1.0).advance(1e200, 0.0);
         assert!((v.endpoint / 1e200 / (-100.0_f64).exp() - 1.0).abs() < 1e-14);
         assert!((v.mean / 1e198 - 1.0).abs() < 1e-14);
     }
