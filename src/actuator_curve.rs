@@ -76,22 +76,30 @@ impl Curve {
     /// Bracket a requested calibrated frequency by adjacent integer codes.
     /// The inverse search identifies the measured segment; both adjacent
     /// code values are interpolated within that same segment.
-    pub(crate) fn bracket(&self, target: f64, step: f64, limit: f64) -> CodeBracket {
+    pub(crate) fn bracket(
+        &self,
+        target: f64,
+        step: f64,
+        limit: f64,
+    ) -> Result<CodeBracket, String> {
+        if !target.is_finite() {
+            return Err("nonfinite calibrated DAC target".into());
+        }
         let Self::Table { points } = self else {
             let code = (target / step).clamp(-limit, limit);
-            return CodeBracket {
+            return Ok(CodeBracket {
                 lo: code.floor(),
                 hi: code.ceil(),
                 low: code.floor() * step,
                 high: code.ceil() * step,
-            };
+            });
         };
         let i = points.partition_point(|p| p.fractional_frequency < target);
         if i == 0 {
-            return CodeBracket::at(points[0]);
+            return Ok(CodeBracket::at(points[0]));
         }
         let Some(&b) = points.get(i) else {
-            return CodeBracket::at(points[points.len() - 1]);
+            return Ok(CodeBracket::at(points[points.len() - 1]));
         };
         let a = points[i - 1];
         let f = crate::numeric::fraction(a.fractional_frequency, b.fractional_frequency, target);
@@ -110,7 +118,7 @@ impl Curve {
         let mut low = value(lo);
         let mut high = value(hi);
         if target >= low && target <= high {
-            return CodeBracket { lo, hi, low, high };
+            return Ok(CodeBracket { lo, hi, low, high });
         }
         // The inverse coordinate can lose a fractional code at large
         // offsets. Search only the measured segment if its initial
@@ -126,18 +134,25 @@ impl Curve {
             hi = code_f64(b.code);
             high = b.fractional_frequency;
         }
-        while hi - lo > 1.0 {
-            let mid = lo.midpoint(hi).floor();
-            let frequency = value(mid);
+        let mut lo_code = lo.to_i64().ok_or("invalid lower DAC code")?;
+        let mut hi_code = hi.to_i64().ok_or("invalid upper DAC code")?;
+        while hi_code - lo_code > 1 {
+            let mid = lo_code + (hi_code - lo_code) / 2;
+            let frequency = value(code_f64(mid));
             if frequency < target {
-                lo = mid;
+                lo_code = mid;
                 low = frequency;
             } else {
-                hi = mid;
+                hi_code = mid;
                 high = frequency;
             }
         }
-        CodeBracket { lo, hi, low, high }
+        Ok(CodeBracket {
+            lo: code_f64(lo_code),
+            hi: code_f64(hi_code),
+            low,
+            high,
+        })
     }
 }
 
@@ -150,7 +165,7 @@ pub(crate) struct CodeBracket {
 }
 
 impl CodeBracket {
-    fn at(point: Point) -> Self {
+    const fn at(point: Point) -> Self {
         let code = code_f64(point.code);
         Self {
             lo: code,
@@ -228,22 +243,28 @@ pub(crate) fn validate_dynamics(
 /// subtracting an almost equal integrated area.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TailStep {
-    decay: f64,
+    decay: [f64; 2],
     response: f64,
 }
 
 impl TailStep {
     pub(crate) fn new(dt: f64, tau: f64) -> Self {
         let r = -dt / tau;
+        let decay = r.exp();
+        let factors = if decay < f64::MIN_POSITIVE {
+            [(0.5 * r).exp(); 2]
+        } else {
+            [decay, 1.0]
+        };
         Self {
-            decay: r.exp(),
+            decay: factors,
             response: -r.exp_m1(),
         }
     }
 
     pub(crate) fn integrate(self, remaining: &mut f64) -> f64 {
         let phase = *remaining * self.response;
-        *remaining *= self.decay;
+        *remaining = (*remaining * self.decay[0]) * self.decay[1];
         phase
     }
 }

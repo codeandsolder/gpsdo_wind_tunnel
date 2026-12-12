@@ -525,3 +525,22 @@ fn nonlinear_actuator_clips_requested_command_to_public_calibrated_bounds() -> R
     assert!((negative.endpoint + 2.0).abs() < 1e-14);
     Ok(())
 }
+
+#[test]
+fn switching_tail_survives_unrepresentable_decay_coefficient() -> Result<(), String> {
+    use gpsdo_wind_tunnel::actuator_curve::SwitchingPole;
+    let o = Oscillator {
+        actuator_switching_poles: vec![SwitchingPole {
+            tau_s: 1.0,
+            signed_area_s_per_lsb: 1e300,
+            absolute_area_s_per_lsb: 0.0,
+        }],
+        ..dac(Modulation::Nearest)
+    };
+    let mut a = Actuator::new(&o, 1, 1001.0)?;
+    let _ = a.advance(o.actuator_step, 0.0, 1000.0)?;
+    let tail = a.advance(o.actuator_step, 1000.0, 1.0)?;
+    let expected = 1e300 * (-500.0_f64).exp() * (-500.0_f64).exp() * -(-1.0_f64).exp_m1();
+    assert!((tail.switching_phase_s / expected - 1.0).abs() < 1e-14);
+    Ok(())
+}

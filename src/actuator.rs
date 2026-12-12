@@ -150,7 +150,7 @@ impl<'a> Actuator<'a> {
         ]
     }
 
-    pub(crate) fn rails(&self) -> [f64; 2] {
+    pub(crate) const fn rails(&self) -> [f64; 2] {
         self.rails
     }
 
@@ -239,7 +239,7 @@ impl<'a> Actuator<'a> {
         clippy::float_cmp,
         reason = "integral DAC coordinates and exact half-code ties specify the rounding rule"
     )]
-    fn update_code(&mut self, command: f64) -> f64 {
+    fn update_code(&mut self, command: f64) -> Result<f64, String> {
         let limit = self.limit;
         let code = if matches!(self.calibration, Curve::Linear) {
             let wanted = (command / self.step).clamp(-limit, limit);
@@ -273,7 +273,7 @@ impl<'a> Actuator<'a> {
             } else {
                 wanted
             };
-            let bracket = self.calibration.bracket(adjusted, self.step, limit);
+            let bracket = self.calibration.bracket(adjusted, self.step, limit)?;
             let (code, actual) = if bracket.lo == bracket.hi || bracket.low == bracket.high {
                 (bracket.lo, bracket.low)
             } else {
@@ -310,7 +310,7 @@ impl<'a> Actuator<'a> {
                 transient.transition(change);
             }
         }
-        change
+        Ok(change)
     }
 
     fn switching_integral(&mut self, dt: f64) -> f64 {
@@ -368,7 +368,7 @@ impl<'a> Actuator<'a> {
             loop {
                 let next = count_f64(self.tick) * period;
                 if next <= cursor + tolerance {
-                    let change = self.update_code(command);
+                    let change = self.update_code(command)?;
                     activity += change.abs();
                     switching_phase_s += self
                         .switch_signed_phase
@@ -386,7 +386,7 @@ impl<'a> Actuator<'a> {
                 }
             }
         } else {
-            let change = self.update_code(command);
+            let change = self.update_code(command)?;
             activity = change.abs();
             integral = self.integrate(self.target, dt);
             switching_phase_s = self

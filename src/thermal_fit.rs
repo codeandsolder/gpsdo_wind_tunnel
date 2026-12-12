@@ -128,7 +128,7 @@ struct BasisState {
 }
 
 impl BasisState {
-    fn new(basis: Basis, initial: [f64; 2]) -> Self {
+    const fn new(basis: Basis, initial: [f64; 2]) -> Self {
         let (state, offset) = match basis {
             Basis::Ambient => (initial, [0.0, 0.0]),
             Basis::Heater => ([0.0, 0.0], [0.0, 0.0]),
