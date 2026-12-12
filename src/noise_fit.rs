@@ -257,6 +257,54 @@ fn fit_components(
         PhaseNoise::Known { sigma_s } => sigma_s,
         _ => 0.0,
     };
+    let AmplitudeFit {
+        amplitudes,
+        scale,
+        converged,
+        iterations,
+        max_cos,
+    } = fit_amplitudes(&components, known, observations)?;
+    let mut fitted: Vec<_> = components
+        .into_iter()
+        .zip(amplitudes)
+        .map(|(component, amplitude)| FitComponent {
+            component,
+            amplitude,
+            fitted: true,
+        })
+        .collect();
+    if matches!(opt.phase_noise, PhaseNoise::Known { .. }) {
+        fitted.insert(
+            0,
+            FitComponent {
+                component: Component::WhitePhase,
+                amplitude: known,
+                fitted: false,
+            },
+        );
+    }
+    Ok(ComponentFit {
+        fitted,
+        scale,
+        converged,
+        iterations,
+        max_cos,
+    })
+}
+
+struct AmplitudeFit {
+    amplitudes: Vec<f64>,
+    scale: f64,
+    converged: bool,
+    iterations: usize,
+    max_cos: f64,
+}
+
+fn fit_amplitudes(
+    components: &[Component],
+    known: f64,
+    observations: &[(f64, Allan, Allan)],
+) -> Result<AmplitudeFit, String> {
     let peak = observations
         .iter()
         .map(|(_, tr, _)| tr.deviation)
@@ -329,27 +377,8 @@ fn fit_components(
     if amplitudes.iter().any(|a| !a.is_finite()) {
         return Err("nonfinite fitted oscillator amplitude".into());
     }
-    let mut fitted: Vec<_> = components
-        .into_iter()
-        .zip(amplitudes)
-        .map(|(component, amplitude)| FitComponent {
-            component,
-            amplitude,
-            fitted: true,
-        })
-        .collect();
-    if matches!(opt.phase_noise, PhaseNoise::Known { .. }) {
-        fitted.insert(
-            0,
-            FitComponent {
-                component: Component::WhitePhase,
-                amplitude: known,
-                fitted: false,
-            },
-        );
-    }
-    Ok(ComponentFit {
-        fitted,
+    Ok(AmplitudeFit {
+        amplitudes,
         scale,
         converged,
         iterations,

@@ -34,15 +34,15 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
     } else {
         1.0
     };
+    let inverse_scale = 1.0 / scale;
     let mut diffs = Vec::with_capacity(terms);
     let mut moments = Moments::default();
     for i in 0..terms {
-        let d = if scale > 1.0 {
-            (phase[i + 2 * m] / scale - phase[i + m] / scale)
-                - (phase[i + m] / scale - phase[i] / scale)
-        } else {
-            (phase[i + 2 * m] - phase[i + m]) - (phase[i + m] - phase[i])
-        };
+        let d = second_difference(
+            phase[i] * inverse_scale,
+            phase[i + m] * inverse_scale,
+            phase[i + 2 * m] * inverse_scale,
+        );
         moments.add(d).ok()?;
         diffs.push(d);
     }
@@ -91,12 +91,16 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
     })
 }
 
+fn second_difference(first: f64, middle: f64, last: f64) -> f64 {
+    (last - middle) - (middle - first)
+}
+
 pub(crate) fn allan_difference(first: f64, middle: f64, last: f64, tau: f64) -> f64 {
-    let d = (last - middle) - (middle - first);
+    let d = second_difference(first, middle, last);
     if d.is_finite() {
         d / tau
     } else {
-        let d = (last * 0.25 - middle * 0.25) - (middle * 0.25 - first * 0.25);
+        let d = second_difference(first * 0.25, middle * 0.25, last * 0.25);
         crate::numeric::positive_product([d.abs(), 4.0], [tau]).copysign(d)
     }
 }
