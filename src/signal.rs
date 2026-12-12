@@ -60,7 +60,7 @@ pub fn weights(signals: &[Signal], mask: u16) -> Option<[f64; MAX_SIGNALS]> {
         }
         let p = (std::f64::consts::LN_10 / 10.0).mul_add(
             s.cn0_offset_db,
-            2.0 * s.code_rms_bandwidth_hz.ln() - s.dll_bandwidth_hz.ln(),
+            2.0_f64.mul_add(s.code_rms_bandwidth_hz.ln(), -s.dll_bandwidth_hz.ln()),
         );
         let a = ionosphere_scale(s.carrier_hz);
         if !p.is_finite() || !a.is_finite() || a <= 0.0 || s.carrier_hz <= 0.0 {
