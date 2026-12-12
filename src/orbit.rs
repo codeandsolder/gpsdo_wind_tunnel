@@ -52,6 +52,10 @@ pub fn site_ecef(site: &Site) -> (Vec3, Vec3) {
 
 pub(crate) fn rotate_z(v: Vec3, theta: f64) -> Vec3 {
     let (s, c) = theta.sin_cos();
+    rotate_with(v, s, c)
+}
+
+fn rotate_with(v: Vec3, s: f64, c: f64) -> Vec3 {
     [
         f64::mul_add(s, -v[1], c * v[0]),
         f64::mul_add(c, v[1], s * v[0]),
@@ -136,29 +140,45 @@ impl Constellation {
         }
     }
 
-    /// Propagated satellite position, absent for an invalid index or time.
-    #[must_use = "the propagated position may be unavailable for an invalid index or time"]
-    pub fn position(&self, id: u32, time_s: f64) -> Option<Vec3> {
-        let slot = self.slots.get(id as usize)?;
-        if !time_s.is_finite() {
-            return None;
-        }
+    // The orbital position in the frame whose x axis is the ascending
+    // node and whose z axis is Earth's spin axis. Earth rotation is
+    // deliberately applied separately at the requested frame epoch.
+    fn node_position(&self, slot: Slot, time_s: f64) -> Vec3 {
         let mean = self
             .mean_motion
             .mul_add(time_s, slot.mean_phase)
             .rem_euclid(TAU);
         let e = self.eccentricity;
         let mut eccentric = mean;
+        let mut trig = eccentric.sin_cos();
+        // Newton iteration for the validated low-eccentricity domain.
+        // Once the representable angle stops changing, another iteration
+        // is exactly redundant. Reuse its sine and cosine at convergence.
         for _ in 0..6 {
-            eccentric -=
-                (e.mul_add(-eccentric.sin(), eccentric) - mean) / e.mul_add(-eccentric.cos(), 1.0);
+            let (sin, cos) = trig;
+            let next = eccentric - (e.mul_add(-sin, eccentric) - mean) / e.mul_add(-cos, 1.0);
+            if next.to_bits() == eccentric.to_bits() {
+                break;
+            }
+            eccentric = next;
+            trig = eccentric.sin_cos();
         }
-        let (sin, cos) = eccentric.sin_cos();
+        let (sin, cos) = trig;
         let x = self.semi_major * (cos - e);
         let y = self.transverse_radius * sin;
         let [si, ci] = self.inclination;
+        [x, y * ci, y * si]
+    }
+
+    /// Propagated satellite position, absent for an invalid index or time.
+    #[must_use = "the propagated position may be unavailable for an invalid index or time"]
+    pub fn position(&self, id: u32, time_s: f64) -> Option<Vec3> {
+        let slot = *self.slots.get(id as usize)?;
+        if !time_s.is_finite() {
+            return None;
+        }
         let pos = rotate_z(
-            [x, y * ci, y * si],
+            self.node_position(slot, time_s),
             EARTH_RATE.mul_add(-time_s, slot.ascending_node),
         );
         pos.into_iter().all(f64::is_finite).then_some(pos)
@@ -167,19 +187,27 @@ impl Constellation {
     /// Iterate transmit time, then rotate the transmit ECEF coordinate into receive ECEF.
     #[must_use = "the reception-frame position may be unavailable for invalid inputs"]
     pub fn received_position(&self, id: u32, t: f64, receiver: Vec3) -> Option<Vec3> {
-        if !receiver.into_iter().all(f64::is_finite) {
+        let slot = *self.slots.get(id as usize)?;
+        if !t.is_finite() || !receiver.into_iter().all(f64::is_finite) {
             return None;
         }
+        // The transmit ECEF rotation and subsequent Earth-rotation
+        // correction compose to the receive-frame rotation, independent
+        // of light time. Solve distance in the node frame and rotate the
+        // final position only once.
+        let (sin, cos) = EARTH_RATE.mul_add(-t, slot.ascending_node).sin_cos();
+        let receiver = rotate_with(receiver, -sin, cos);
         let mut delay = 0.075;
         let mut pos = [0.0; 3];
         for _ in 0..3 {
-            pos = rotate_z(self.position(id, t - delay)?, -EARTH_RATE * delay);
+            pos = self.node_position(slot, t - delay);
             delay = norm(sub(pos, receiver)) / C;
             if !delay.is_finite() {
                 return None;
             }
         }
-        Some(pos)
+        let pos = rotate_with(pos, sin, cos);
+        pos.into_iter().all(f64::is_finite).then_some(pos)
     }
 }
 
