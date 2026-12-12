@@ -118,7 +118,7 @@ impl Moments {
 
 /// Convex interpolation with exact endpoints, without overflowing the
 /// difference of opposite-sign finite endpoints.
-pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     let d = b - a;
     if d.is_finite() {
         if t <= 0.5 {
@@ -132,7 +132,7 @@ pub(crate) fn lerp(a: f64, b: f64, t: f64) -> f64 {
 }
 
 /// Coordinate of an interior point on an ordered finite interval.
-pub(crate) fn fraction(a: f64, b: f64, x: f64) -> f64 {
+pub fn fraction(a: f64, b: f64, x: f64) -> f64 {
     let d = b - a;
     if d.is_finite() {
         (x - a) / d

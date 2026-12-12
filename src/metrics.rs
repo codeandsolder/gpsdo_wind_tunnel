@@ -47,7 +47,7 @@ pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
         diffs.push(d);
     }
     let adev = allan_deviation(moments.rms()?, scale, tau);
-    let modified_rms = modified_rms(&diffs, m)?;
+    let modified_rms = modified_rms(&diffs, m).ok()?;
     let mdev = modified_rms.map(|rms| allan_deviation(rms, scale, tau));
     let tdev = modified_rms.map(|rms| rms * (scale / 6.0_f64.sqrt()));
     let mut hi: VecDeque<usize> = VecDeque::new();
@@ -101,13 +101,13 @@ fn allan_deviation(rms: f64, scale: f64, tau: f64) -> f64 {
     }
 }
 
-fn modified_rms(diffs: &[f64], m: usize) -> Option<Option<f64>> {
+fn modified_rms(diffs: &[f64], m: usize) -> Result<Option<f64>, String> {
     if diffs.len() < m {
-        return Some(None);
+        return Ok(None);
     }
     let scale = diffs.iter().map(|d| d.abs()).fold(0.0, f64::max);
     if scale == 0.0 {
-        return Some(Some(0.0));
+        return Ok(Some(0.0));
     }
     // Normalize before rolling sums; their magnitude is bounded by the
     // sample count rather than the physical units of the phase differences.
@@ -125,12 +125,14 @@ fn modified_rms(diffs: &[f64], m: usize) -> Option<Option<f64>> {
         mean = update(d / scale);
     }
     let mut stats = Moments::default();
-    stats.add(mean).ok()?;
+    stats.add(mean)?;
     for i in m..diffs.len() {
         update(-diffs[i - m] / scale);
-        stats.add(update(diffs[i] / scale)).ok()?;
+        stats.add(update(diffs[i] / scale))?;
     }
-    Some(Some(stats.rms()? * scale))
+    Ok(Some(
+        stats.rms().ok_or("missing modified Allan samples")? * scale,
+    ))
 }
 
 #[derive(Debug, Clone, Serialize)]
