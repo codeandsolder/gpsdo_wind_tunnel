@@ -166,7 +166,7 @@ impl<'a> Actuator<'a> {
     pub(crate) fn from_validated(validated: ValidatedScenario<'a>) -> Self {
         let cfg = validated.get();
         let duration = (cfg.duration_s / cfg.step_s).round() * cfg.step_s;
-        Self::construct(&cfg.oscillator, cfg.seed, duration)
+        Self::construct(&cfg.oscillator, validated.seed(), duration)
     }
 
     fn construct(o: &'a Oscillator, seed: u64, duration_s: f64) -> Self {

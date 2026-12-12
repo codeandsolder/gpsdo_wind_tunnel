@@ -66,6 +66,7 @@ pub trait ClockPlant {
 
 pub struct Plant<'a> {
     cfg: &'a Scenario,
+    seed: u64,
     state: PlantSample,
     ambient: Ou,
     ambient_step: OuStep,
@@ -87,6 +88,7 @@ impl<'a> Plant<'a> {
             .clamp(t.heater_min_w, t.heater_max_w);
         Self {
             cfg,
+            seed: validated.seed(),
             state: PlantSample {
                 phase_s: o.initial_phase_s,
                 fractional_frequency: o.initial_fractional_frequency,
@@ -141,7 +143,8 @@ impl Plant<'_> {
         effects: crate::coupling::Effects,
     ) -> ThermalStep {
         let t = &self.cfg.thermal;
-        let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
+        let seed = self.seed;
+        let z = |source, channel| normal(seed, source, channel, sample);
         let ambient = if t.ambient_daily_amplitude_k == 0.0 {
             t.ambient_c + effects.ambient_k
         } else {
@@ -214,7 +217,8 @@ impl ClockPlant for Plant<'_> {
         }
         let actuation = self.actuator.advance(command, time_s, dt)?;
         let o = &self.cfg.oscillator;
-        let z = |source, channel| normal(self.cfg.seed, source, channel, sample);
+        let seed = self.seed;
+        let z = |source, channel| normal(seed, source, channel, sample);
         let ThermalStep {
             ambient,
             heater,

@@ -153,7 +153,7 @@ impl<'a> ReplayReceiver<'a> {
         Self {
             cfg,
             trace,
-            front_end: ReceiverFrontEnd::new(cfg),
+            front_end: ReceiverFrontEnd::new(validated),
             previous: None,
             latency: FixLatency::new(cfg.rx.latency_epochs),
             epochs: EpochSequence::new(cfg.step_s * f64::from(cfg.receiver_period_steps)),
@@ -187,7 +187,7 @@ impl<'a> ReplayReceiver<'a> {
         let (delay_phase_var, delay_rate_var) = self.front_end.noise_variance();
         let fix = Fix {
             time_s: epoch.time_s,
-            phase_s: ReceiverFrontEnd::timestamp(self.cfg, epoch, phase + error_s),
+            phase_s: self.front_end.timestamp(self.cfg, epoch, phase + error_s),
             frequency,
             phase_sigma_s: self
                 .trace

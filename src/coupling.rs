@@ -219,7 +219,7 @@ impl<'a> Couplings<'a> {
 
     pub(crate) fn from_validated(scenario: crate::config::ValidatedScenario<'a>) -> Self {
         let cfg = scenario.get();
-        Self::construct(&cfg.couplings, cfg.seed, cfg.step_s)
+        Self::construct(&cfg.couplings, scenario.seed(), cfg.step_s)
     }
 
     fn construct(cfg: &'a [Coupling], seed: u64, period_s: f64) -> Self {

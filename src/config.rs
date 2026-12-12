@@ -498,7 +498,10 @@ pub struct Outage {
 
 /// Borrowed scenario whose numerical and workload invariants have been checked.
 #[derive(Clone, Copy)]
-pub struct ValidatedScenario<'a>(&'a Scenario);
+pub struct ValidatedScenario<'a> {
+    scenario: &'a Scenario,
+    seed: u64,
+}
 
 impl<'a> ValidatedScenario<'a> {
     /// Validate a scenario before constructing simulation components.
@@ -507,13 +510,25 @@ impl<'a> ValidatedScenario<'a> {
     /// The scenario violates a numerical or workload invariant.
     pub fn new(scenario: &'a Scenario) -> Result<Self, String> {
         scenario.validate()?;
-        Ok(Self(scenario))
+        Ok(Self {
+            scenario,
+            seed: scenario.seed,
+        })
     }
 
     /// Access the immutable validated configuration.
     #[must_use = "the returned reference is the validated configuration"]
     pub const fn get(self) -> &'a Scenario {
-        self.0
+        self.scenario
+    }
+
+    /// The seed is independent of all validated configuration invariants.
+    pub(crate) const fn with_seed(self, seed: u64) -> Self {
+        Self { seed, ..self }
+    }
+
+    pub(crate) const fn seed(self) -> u64 {
+        self.seed
     }
 }
 

@@ -365,6 +365,94 @@ pub struct TraceSpectra {
 
 type TraceChannel = (&'static str, &'static str, fn(&crate::sim::Sample) -> f64);
 
+// A trace with a missing receiver epoch is not uniformly sampled at
+// receiver cadence. Validate the flags before forming spectral channels.
+fn receiver_grid(rows: &[crate::sim::Sample], cfg: &crate::config::Scenario) -> Result<(), String> {
+    use num_traits::ToPrimitive as _;
+    let cadence = u64::from(cfg.receiver_period_steps);
+    let latency_steps = cadence * u64::from(cfg.rx.latency_epochs);
+    for row in rows {
+        let coordinate = row.time_s / cfg.step_s;
+        let step = coordinate
+            .round()
+            .to_u64()
+            .ok_or("receiver trace outside simulation grid")?;
+        if (coordinate - count_f64(step)).abs() > 1e-7
+            || row.receiver_epoch != (step != 0 && step % cadence == 0)
+        {
+            return Err(format!("invalid receiver epoch at {} s", row.time_s));
+        }
+        match (row.fix_phase_s, row.fix_age_s) {
+            (None, None) => {}
+            (Some(_), Some(age))
+                if row.receiver_epoch
+                    && step >= latency_steps
+                    && age >= 0.0
+                    && (age / cfg.step_s - count_f64(latency_steps)).abs() <= 1e-6 => {}
+            _ => {
+                return Err(format!(
+                    "invalid receiver fix timestamp at {} s",
+                    row.time_s
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct ReceiverSeries {
+    measured: Vec<Option<f64>>,
+    core: Vec<Option<f64>>,
+    error: Vec<Option<f64>>,
+}
+
+fn receiver_series(
+    rows: &[crate::sim::Sample],
+    first: usize,
+    cfg: &crate::config::Scenario,
+) -> Result<ReceiverSeries, String> {
+    let delay =
+        usize::try_from(u64::from(cfg.receiver_period_steps) * u64::from(cfg.rx.latency_epochs))
+            .map_err(|_| "receiver latency exceeds index range")?;
+    let mut series = ReceiverSeries {
+        measured: Vec::new(),
+        core: Vec::new(),
+        error: Vec::new(),
+    };
+    for (i, row) in rows
+        .iter()
+        .enumerate()
+        .skip(first)
+        .filter(|(_, row)| row.receiver_epoch)
+    {
+        let paired = if let Some(phase) = row.fix_phase_s {
+            let time = row.time_s - row.fix_age_s.ok_or("missing validated fix age")?;
+            if time < cfg.warmup_s {
+                None
+            } else {
+                let truth = i
+                    .checked_sub(delay)
+                    .and_then(|i| rows.get(i))
+                    .ok_or("receiver fix refers to missing plant sample")?;
+                if (truth.time_s - time).abs() / cfg.step_s > 1e-6 {
+                    return Err("receiver fix does not match plant epoch".into());
+                }
+                let error = phase - truth.core_phase_s;
+                if !error.is_finite() {
+                    return Err("nonfinite receiver phase error".into());
+                }
+                Some((phase, truth.core_phase_s, error))
+            }
+        } else {
+            None
+        };
+        series.measured.push(paired.map(|v| v.0));
+        series.core.push(paired.map(|v| v.1));
+        series.error.push(paired.map(|v| v.2));
+    }
+    Ok(series)
+}
+
 /// Analyze plant and receiver spectra at their respective cadences.
 ///
 /// The coupled clock, actuator and thermal states use the plant cadence. Receiver latency is removed
@@ -379,6 +467,7 @@ pub fn analyze_trace(
 ) -> Result<TraceSpectra, String> {
     cfg.validate()?;
     crate::metrics::validate_grid(rows, cfg.step_s)?;
+    receiver_grid(rows, cfg)?;
     let first = rows.partition_point(|r| r.time_s < cfg.warmup_s || r.time_s == 0.0);
     let after = &rows[first..];
     let definitions: [TraceChannel; 10] = [
@@ -414,55 +503,50 @@ pub fn analyze_trace(
             hop_samples: segment_samples / 2,
         },
     )?;
-    let mut measured = Vec::new();
-    let mut core = Vec::new();
-    let mut error = Vec::new();
-    for r in after.iter().filter(|r| r.receiver_epoch) {
-        let paired = r.fix_phase_s.zip(r.fix_age_s).and_then(|(phase, age)| {
-            let time = r.time_s - age;
-            if time < cfg.warmup_s {
-                return None;
-            }
-            let i = rows.partition_point(|row| row.time_s < cfg.step_s.mul_add(-1e-7, time));
-            let truth = rows
-                .get(i)
-                .filter(|row| (row.time_s - time).abs() < cfg.step_s * 1e-6)?;
-            Some((phase, truth.core_phase_s))
-        });
-        measured.push(paired.map(|(v, _)| v));
-        core.push(paired.map(|(_, v)| v));
-        error.push(paired.map(|(v, x)| v - x));
-    }
+    let ReceiverSeries {
+        measured,
+        core,
+        error,
+    } = receiver_series(rows, first, cfg)?;
     let receiver_segment = (segment_samples / (cfg.receiver_period_steps as usize))
         .next_power_of_two()
         .max(8);
-    let rx = welch(
-        &[
-            Signal {
-                name: "measured_phase",
-                unit: "s",
-                values: &measured,
+    let hop = receiver_segment / 2;
+    let has_complete_segment = error
+        .windows(receiver_segment)
+        .step_by(hop)
+        .any(|window| window.iter().all(Option::is_some));
+    let (receiver, receiver_unavailable_reason) = if has_complete_segment {
+        let rx = welch(
+            &[
+                Signal {
+                    name: "measured_phase",
+                    unit: "s",
+                    values: &measured,
+                },
+                Signal {
+                    name: "core_phase_at_measurement",
+                    unit: "s",
+                    values: &core,
+                },
+                Signal {
+                    name: "receiver_phase_error",
+                    unit: "s",
+                    values: &error,
+                },
+            ],
+            WelchConfig {
+                step_s: cfg.step_s * f64::from(cfg.receiver_period_steps),
+                segment_samples: receiver_segment,
+                hop_samples: receiver_segment / 2,
             },
-            Signal {
-                name: "core_phase_at_measurement",
-                unit: "s",
-                values: &core,
-            },
-            Signal {
-                name: "receiver_phase_error",
-                unit: "s",
-                values: &error,
-            },
-        ],
-        WelchConfig {
-            step_s: cfg.step_s * f64::from(cfg.receiver_period_steps),
-            segment_samples: receiver_segment,
-            hop_samples: receiver_segment / 2,
-        },
-    );
-    let (receiver, receiver_unavailable_reason) = match rx {
-        Ok(s) => (Some(s), None),
-        Err(e) => (None, Some(e)),
+        )?;
+        (Some(rx), None)
+    } else {
+        (
+            None,
+            Some("no complete jointly valid receiver Welch segment".into()),
+        )
     };
     Ok(TraceSpectra {
         plant,
