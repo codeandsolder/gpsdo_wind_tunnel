@@ -100,8 +100,8 @@ impl ClockPlant for SyntheticPlant {
 }
 struct SyntheticReceiver;
 impl TimingReceiver for SyntheticReceiver {
-    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
-        Some(Fix {
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String> {
+        Ok(Some(Fix {
             time_s: epoch.time_s,
             phase_s: f64::NAN,
             frequency: None,
@@ -109,7 +109,7 @@ impl TimingReceiver for SyntheticReceiver {
             frequency_sigma: None,
             satellites: 1,
             position_delta_m: [0.0; 3],
-        })
+        }))
     }
 }
 struct FreeRunning;
@@ -299,8 +299,8 @@ fn actuator_rejects_bad_calibration_and_invalid_intervals() -> Result<(), String
 
 struct RepeatedFix;
 impl TimingReceiver for RepeatedFix {
-    fn observe(&mut self, _: ReceiverEpoch) -> Option<Fix> {
-        Some(Fix {
+    fn observe(&mut self, _: ReceiverEpoch) -> Result<Option<Fix>, String> {
+        Ok(Some(Fix {
             time_s: 1.0,
             phase_s: 0.0,
             frequency: None,
@@ -308,7 +308,7 @@ impl TimingReceiver for RepeatedFix {
             frequency_sigma: None,
             satellites: 4,
             position_delta_m: [0.0; 3],
-        })
+        }))
     }
 }
 
@@ -337,7 +337,7 @@ fn invalid_kalman_innovation_is_not_silently_discarded() -> Result<(), String> {
             time_s: 1.0,
             dt: 1.0,
             outage: false,
-        })
+        })?
         .ok_or("missing synthetic fix")?;
     fix.phase_sigma_s = f64::MAX;
     assert!(controller.advance(Some(fix), 1.0, 1.0).is_err());
@@ -498,5 +498,81 @@ fn multipath_variogram_rejects_invalid_coordinates() -> Result<(), String> {
     assert!(resolved.code_variogram(0, 0, -1.0, 1.0).is_err());
     assert!(resolved.code_variogram(0, 0, 1.0, 0.0).is_err());
     assert!(resolved.code_variogram(0, 0, 1.0, 1.0)?[0] > 0.0);
+    Ok(())
+}
+
+#[test]
+fn receiver_errors_are_distinct_from_outages_and_cannot_be_hidden_by_latency() -> Result<(), String>
+{
+    let mut cfg = short_scenario();
+    cfg.rx.latency_epochs = 4;
+    cfg.rx.acquisition_s = 0.0;
+    cfg.sky.zenith_cn0_dbhz = 100.0;
+    let mut receiver = GnssReceiver::new(&cfg)?;
+    let epoch = ReceiverEpoch {
+        phase_s: 0.0,
+        fractional_frequency: 0.0,
+        temperature_c: cfg.thermal.ambient_c,
+        extra_delay_s: 0.0,
+        sample: 1,
+        time_s: 1.0,
+        dt: 1.0,
+        outage: true,
+    };
+    assert!(
+        receiver
+            .observe(ReceiverEpoch {
+                dt: f64::NAN,
+                ..epoch
+            })
+            .is_err()
+    );
+    assert!(receiver.observe(epoch)?.is_none());
+    assert!(receiver.observe(epoch).is_err());
+    assert!(
+        receiver
+            .observe(ReceiverEpoch {
+                time_s: 3.0,
+                sample: 3,
+                ..epoch
+            })
+            .is_err()
+    );
+    assert!(
+        receiver
+            .observe(ReceiverEpoch {
+                time_s: 2.0,
+                sample: 2,
+                outage: false,
+                phase_s: f64::MAX,
+                ..epoch
+            })
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn receiver_solver_distinguishes_invalid_observation_from_rank_deficiency() -> Result<(), String> {
+    use gpsdo_wind_tunnel::rx::{Observation, solve};
+    let mut observation = Observation {
+        sat_id: 1,
+        elevation_deg: 45.0,
+        cn0_dbhz: 45.0,
+        line_of_sight: [0.0, 0.0, 1.0],
+        code_residual_m: 1.0,
+        carrier_residual_m: 0.0,
+        range_rate_residual_mps: None,
+        code_sigma_m: 1.0,
+        rate_sigma_mps: 1.0,
+        ionosphere_mapping: 0.0,
+        troposphere_mapping: 0.0,
+        signal_mask: 1,
+    };
+    assert!(solve(&[observation], true, false, [0.0; 2])?.is_none());
+    assert!(solve(&[observation], false, false, [0.0; 2])?.is_some());
+    observation.code_sigma_m = 0.0;
+    assert!(solve(&[observation], true, false, [0.0; 2]).is_err());
+    assert!(solve(&[], false, false, [0.0, f64::NAN]).is_err());
     Ok(())
 }

@@ -134,7 +134,7 @@ fn track_band(
     rx: &Receiver,
     epoch: ReceiverEpoch,
     input: BandInput,
-) -> Option<BandMeasurement> {
+) -> Result<Option<BandMeasurement>, String> {
     let BandInput {
         seed,
         key,
@@ -142,10 +142,13 @@ fn track_band(
         code,
         carrier,
     } = input;
+    if ![cn0_dbhz, code, carrier].into_iter().all(f64::is_finite) {
+        return Err("nonfinite band input".into());
+    }
     let dt = epoch.dt;
     if cn0_dbhz < rx.tracking_cn0_dbhz || (!band.locked && cn0_dbhz < rx.acquisition_cn0_dbhz) {
         band.lose_lock();
-        return None;
+        return Ok(None);
     }
     if band.locked
         && uniform(seed, 15, key, epoch.sample) < -(-signal.cycle_slip_rate_per_s * dt).exp_m1()
@@ -155,11 +158,11 @@ fn track_band(
     if !band.locked {
         if (epoch.fractional_frequency * signal.carrier_hz).abs() > rx.acquisition_search_hz {
             band.lose_lock();
-            return None;
+            return Ok(None);
         }
         band.acquisition_elapsed += dt;
         if band.acquisition_elapsed < rx.acquisition_s {
-            return None;
+            return Ok(None);
         }
         band.locked = true;
     }
@@ -168,13 +171,16 @@ fn track_band(
         .map_or(epoch.fractional_frequency * signal.carrier_hz, |last| {
             (carrier - last) / dt * signal.carrier_hz / C
         });
+    if !residual_rate.is_finite() {
+        return Err("nonfinite tracking residual rate".into());
+    }
     if residual_rate.abs() > rx.tracking_residual_limit_hz
         || band
             .residual_rate_hz
             .is_some_and(|last| (residual_rate - last).abs() / dt > rx.tracking_slew_limit_hz_per_s)
     {
         band.lose_lock();
-        return None;
+        return Ok(None);
     }
     band.physical_carrier = Some(carrier);
     band.residual_rate_hz = Some(residual_rate);
@@ -204,14 +210,26 @@ fn track_band(
         );
     let delta = band.prev_carrier.map(|previous| raw_carrier - previous);
     band.prev_carrier = Some(raw_carrier);
-    Some(BandMeasurement {
+    if ![
+        raw_code,
+        raw_carrier,
+        noise.code_sigma_m,
+        noise.carrier_sigma_m,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        || delta.is_some_and(|d| !d.is_finite())
+    {
+        return Err("nonfinite tracked band measurement".into());
+    }
+    Ok(Some(BandMeasurement {
         code: raw_code,
         carrier: raw_carrier,
         delta,
         code_sigma: noise.code_sigma_m,
         carrier_sigma: noise.carrier_sigma_m,
         cn0_dbhz,
-    })
+    }))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -281,7 +299,56 @@ pub struct ReceiverEpoch {
     pub outage: bool,
 }
 pub trait TimingReceiver {
-    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix>;
+    /// Advance a receiver by one epoch. A missing fix is ordinary receiver
+    /// behavior, not a numerical or input error.
+    ///
+    /// # Errors
+    /// Invalid epoch cadence, malformed input, or unrepresentable receiver
+    /// state or result. A numerical failure terminates the simulation.
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String>;
+}
+
+/// Fixed receiver cadence; omitted epochs must be supplied as outages so
+/// stochastic state, acquisition timers and latency remain synchronized.
+pub(crate) struct EpochSequence {
+    period_s: f64,
+    previous: Option<(f64, u64)>,
+}
+
+impl EpochSequence {
+    pub(crate) const fn new(period_s: f64) -> Self {
+        Self {
+            period_s,
+            previous: None,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, epoch: ReceiverEpoch) -> Result<(), String> {
+        if ![
+            epoch.phase_s,
+            epoch.fractional_frequency,
+            epoch.temperature_c,
+            epoch.extra_delay_s,
+            epoch.time_s,
+            epoch.dt,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || epoch.time_s < 0.0
+            || epoch.dt <= 0.0
+            || (epoch.dt / self.period_s - 1.0).abs() > 1e-10
+            || self.previous.is_some_and(|(time, sample)| {
+                epoch.sample <= sample || ((epoch.time_s - time) / self.period_s - 1.0).abs() > 1e-7
+            })
+        {
+            return Err(format!(
+                "invalid receiver input or cadence at {} s",
+                epoch.time_s
+            ));
+        }
+        self.previous = Some((epoch.time_s, epoch.sample));
+        Ok(())
+    }
 }
 
 /// Delay both successful and missing observations by the same number of epochs.
@@ -379,6 +446,7 @@ pub struct GnssReceiver<'a> {
     multipath: crate::multipath::Resolved,
     observations: Vec<Observation>,
     latency: FixLatency,
+    epochs: EpochSequence,
 }
 
 struct ChannelContext<'a> {
@@ -410,40 +478,43 @@ struct ChannelGeometry {
 }
 
 impl ChannelContext<'_> {
-    fn satellite_positions(&self, i: usize, id: u32) -> Option<(Vec3, Vec3, f64)> {
+    fn satellite_positions(&self, i: usize, id: u32) -> Result<Option<(Vec3, Vec3, f64)>, String> {
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
         let time_s = self.epoch.time_s;
-        let result = if let Some(track) = self.cfg.sky.recorded.tracks.get(i) {
+        if let Some(track) = s.recorded.tracks.get(i) {
             let epoch = time_s + s.recorded.start_offset_s;
+            if !epoch.is_finite() {
+                return Err("nonfinite recorded ephemeris epoch".into());
+            }
             let truth = crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t));
             let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
                 track.model_state(t, epoch - r.nav_decode_latency_s)
             });
-            let (truth, predicted) = truth.zip(predicted)?;
-            (
-                predicted.position_m,
-                truth.position_m,
-                truth.clock_s - predicted.clock_s,
-            )
+            Ok(truth.zip(predicted).map(|(truth, predicted)| {
+                (
+                    predicted.position_m,
+                    truth.position_m,
+                    truth.clock_s - predicted.clock_s,
+                )
+            }))
         } else {
-            {
-                let nominal = self
-                    .constellation
-                    .received_position(id, time_s, self.site)?;
-                let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
-                    nominal
-                } else {
-                    self.constellation
-                        .received_position(id, time_s, self.assumed_site)?
-                };
-                (predicted, nominal, 0.0)
-            }
-        };
-        Some(result)
+            let nominal = self
+                .constellation
+                .received_position(id, time_s, self.site)
+                .ok_or("invalid synthetic satellite position")?;
+            let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
+                nominal
+            } else {
+                self.constellation
+                    .received_position(id, time_s, self.assumed_site)
+                    .ok_or("invalid synthetic satellite model position")?
+            };
+            Ok(Some((predicted, nominal, 0.0)))
+        }
     }
 
-    fn geometry(&self, ch: &mut Channel, i: usize) -> Option<ChannelGeometry> {
+    fn geometry(&self, ch: &mut Channel, i: usize) -> Result<Option<ChannelGeometry>, String> {
         let ReceiverEpoch {
             phase_s,
             sample,
@@ -463,18 +534,9 @@ impl ChannelContext<'_> {
         } = *self;
         let recorded = s.recorded.tracks.get(i);
         let id = if let Some(track) = recorded {
-            // Recorded GPS tracks are validated before construction.
-            let Some(prn) = track.gps_prn() else {
-                ch.lose_lock();
-                return None;
-            };
-            prn
+            track.gps_prn().ok_or("invalid recorded satellite PRN")?
         } else {
-            let Ok(id) = u32::try_from(i) else {
-                ch.lose_lock();
-                return None;
-            };
-            id
+            u32::try_from(i).map_err(|_| "invalid synthetic satellite index")?
         };
         let key = u64::from(id) | if recorded.is_some() { 1 << 32 } else { 0 };
         let error = std::array::from_fn(|axis| {
@@ -492,36 +554,59 @@ impl ChannelContext<'_> {
             z(13, key),
         );
         let mp = ch.multipath.advance(seed, key, sample, dt);
-        let Some((predicted, truth, clock_residual)) = self.satellite_positions(i, id) else {
+        if !error
+            .into_iter()
+            .chain([clock])
+            .chain(mp.code_m)
+            .chain(mp.carrier_m)
+            .all(f64::is_finite)
+        {
+            return Err("nonfinite satellite error process".into());
+        }
+        let Some((predicted, truth, clock_residual)) = self.satellite_positions(i, id)? else {
             ch.lose_lock();
-            return None;
+            return Ok(None);
         };
         let actual = add(truth, error);
         let true_vector = sub(actual, self.site);
         let true_distance = norm(true_vector);
+        if !true_distance.is_finite() || true_distance <= 0.0 {
+            return Err("invalid true satellite range".into());
+        }
         let sin_el = dot(scale(true_vector, 1.0 / true_distance), self.up).clamp(-1.0, 1.0);
         if outage || sin_el <= 0.0 || sin_el < self.cfg.site.elevation_mask_deg.to_radians().sin() {
             ch.lose_lock();
-            return None;
+            return Ok(None);
         }
         let cn0_dbhz = s.zenith_cn0_dbhz
             - self.budget.noise_figure_db
             - self.budget.implementation_loss_db
             - r.interference_loss_db;
         let estimated_vector = sub(predicted, self.assumed_site);
-        let los = scale(estimated_vector, 1.0 / norm(estimated_vector));
+        let estimated_distance = norm(estimated_vector);
+        if !estimated_distance.is_finite() || estimated_distance <= 0.0 {
+            return Err("invalid predicted satellite range".into());
+        }
+        let los = scale(estimated_vector, 1.0 / estimated_distance);
         // Exact stable range difference: (|a|^2-|b|^2)/(|a|+|b|).
         let geometric = dot(
             sub(true_vector, estimated_vector),
             add(true_vector, estimated_vector),
-        ) / (true_distance + norm(estimated_vector));
+        ) / (true_distance + estimated_distance);
         let iono_mapping = signal::ionosphere_mapping(sin_el, s.ionosphere_shell_height_m);
         let tropo_mapping = signal::troposphere_mapping(sin_el);
         let nondispersive = tropo.mul_add(
             tropo_mapping,
             C.mul_add(phase_s - clock - clock_residual - common + delay, geometric),
         );
-        Some(ChannelGeometry {
+        if ![sin_el, cn0_dbhz, iono_mapping, tropo_mapping, nondispersive]
+            .into_iter()
+            .chain(los)
+            .all(f64::is_finite)
+        {
+            return Err("nonfinite satellite geometry or range residual".into());
+        }
+        Ok(Some(ChannelGeometry {
             id,
             key,
             mp,
@@ -531,14 +616,14 @@ impl ChannelContext<'_> {
             tropo_mapping,
             nondispersive,
             cn0_dbhz,
-        })
+        }))
     }
 
     fn track_bands(
         &self,
         ch: &mut Channel,
         geometry: &ChannelGeometry,
-    ) -> ([Option<BandMeasurement>; MAX_SIGNALS], u16) {
+    ) -> Result<([Option<BandMeasurement>; MAX_SIGNALS], u16), String> {
         let ChannelGeometry {
             key,
             mp,
@@ -576,16 +661,18 @@ impl ChannelContext<'_> {
                         nondispersive - dispersive + mp.carrier_m[b] / sin_el,
                     ),
                 },
-            );
+            )?;
             if bands[b].is_some() {
                 mask |= 1 << b;
             }
         }
-        (bands, mask)
+        Ok((bands, mask))
     }
 
-    fn observe(&self, ch: &mut Channel, i: usize) -> Option<Observation> {
-        let geometry = self.geometry(ch, i)?;
+    fn observe(&self, ch: &mut Channel, i: usize) -> Result<Option<Observation>, String> {
+        let Some(geometry) = self.geometry(ch, i)? else {
+            return Ok(None);
+        };
         let ChannelGeometry {
             id,
             los,
@@ -598,10 +685,10 @@ impl ChannelContext<'_> {
         let dt = epoch.dt;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
-        let (bands, mask) = self.track_bands(ch, &geometry);
+        let (bands, mask) = self.track_bands(ch, &geometry)?;
         let Some(weights) = self.combination_weights[usize::from(mask)] else {
             ch.reset_arc();
-            return None;
+            return Ok(None);
         };
         let mut raw_code = 0.0;
         let mut raw_carrier = 0.0;
@@ -658,8 +745,7 @@ impl ChannelContext<'_> {
             C * s.satellite_clock_sigma_s,
             s.ephemeris_sigma_m.mul_add(s.ephemeris_sigma_m, code_var),
         ) + mp_variance.code_m2)
-            .sqrt()
-            .max(1e-6);
+            .sqrt();
         let rate_sigma = ((2.0 * (C * s.satellite_clock_sigma_s).powi(2)).mul_add(
             -(-dt / s.satellite_clock_correlation_s).exp_m1(),
             (2.0 * s.ephemeris_sigma_m.powi(2))
@@ -667,7 +753,21 @@ impl ChannelContext<'_> {
         ) + mp_variance.carrier_difference_m2)
             .sqrt()
             / dt;
-        Some(Observation {
+        if ![
+            sigma,
+            rate_sigma,
+            code_residual,
+            raw_carrier,
+            dispersive_gain,
+            cn0_dbhz,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || rate.is_some_and(|v| !v.is_finite())
+        {
+            return Err("nonfinite combined receiver observation".into());
+        }
+        Ok(Some(Observation {
             sat_id: id,
             elevation_deg: sin_el.asin().to_degrees(),
             cn0_dbhz,
@@ -675,12 +775,12 @@ impl ChannelContext<'_> {
             code_residual_m: code_residual,
             carrier_residual_m: raw_carrier,
             range_rate_residual_mps: rate,
-            code_sigma_m: sigma,
+            code_sigma_m: sigma.max(1e-6),
             rate_sigma_mps: rate_sigma.max(1e-9),
             ionosphere_mapping: dispersive_gain * iono_mapping,
             troposphere_mapping: tropo_mapping,
             signal_mask: mask,
-        })
+        }))
     }
 }
 
@@ -722,6 +822,7 @@ impl<'a> GnssReceiver<'a> {
             multipath,
             observations: Vec::with_capacity(count),
             latency: FixLatency::new(cfg.rx.latency_epochs),
+            epochs: EpochSequence::new(cfg.step_s * f64::from(cfg.receiver_period_steps)),
         })
     }
 
@@ -730,7 +831,7 @@ impl<'a> GnssReceiver<'a> {
         &self.observations
     }
 
-    fn measure(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
+    fn measure(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String> {
         let ReceiverEpoch {
             sample, time_s, dt, ..
         } = epoch;
@@ -757,6 +858,9 @@ impl<'a> GnssReceiver<'a> {
             z(3, 0),
         );
         let delay = self.front_end.delay(self.cfg, epoch);
+        if ![iono, tropo, common, delay].into_iter().all(f64::is_finite) {
+            return Err("nonfinite common receiver error process".into());
+        }
         self.observations.clear();
         let context = ChannelContext {
             cfg: self.cfg,
@@ -773,17 +877,23 @@ impl<'a> GnssReceiver<'a> {
             common,
             delay,
         };
-        self.observations.extend(
-            self.channels
-                .iter_mut()
-                .enumerate()
-                .filter_map(|(i, ch)| context.observe(ch, i)),
-        );
+        for (i, ch) in self.channels.iter_mut().enumerate() {
+            if let Some(observation) = context
+                .observe(ch, i)
+                .map_err(|e| format!("channel {i}: {e}"))?
+            {
+                self.observations.push(observation);
+            }
+        }
         if self.observations.len() < r.min_satellites as usize {
-            return None;
+            return Ok(None);
         }
         let atmosphere = [s.ionosphere_sigma_m, s.troposphere_sigma_m];
-        let (solution, var) = solve(&self.observations, r.estimate_position, false, atmosphere)?;
+        let Some((solution, var)) =
+            solve(&self.observations, r.estimate_position, false, atmosphere)?
+        else {
+            return Ok(None);
+        };
         let rate_factor = (2.0 * -(-dt / s.atmosphere_correlation_s).exp_m1()).sqrt() / dt;
         let frequency = if self
             .observations
@@ -797,7 +907,7 @@ impl<'a> GnssReceiver<'a> {
                 r.estimate_position,
                 true,
                 atmosphere.map(|v| v * rate_factor),
-            )
+            )?
         } else {
             None
         };
@@ -810,7 +920,7 @@ impl<'a> GnssReceiver<'a> {
                 / dt.powi(2)
                 + rate_var;
         let phase = ReceiverFrontEnd::timestamp(self.cfg, epoch, solution[0] / C);
-        Some(Fix {
+        let fix = Fix {
             time_s,
             phase_s: phase,
             frequency: frequency.map(|(v, _)| v[0] / C),
@@ -818,14 +928,17 @@ impl<'a> GnssReceiver<'a> {
             frequency_sigma: frequency.map(|(_, v)| (v / C.powi(2) + common_rate_var).sqrt()),
             satellites: self.observations.len(),
             position_delta_m: [solution[1], solution[2], solution[3]],
-        })
+        };
+        fix.validate(epoch.time_s, None)?;
+        Ok(Some(fix))
     }
 }
 
 impl TimingReceiver for GnssReceiver<'_> {
-    fn observe(&mut self, epoch: ReceiverEpoch) -> Option<Fix> {
-        let fix = self.measure(epoch);
-        self.latency.push(fix)
+    fn observe(&mut self, epoch: ReceiverEpoch) -> Result<Option<Fix>, String> {
+        self.epochs.advance(epoch)?;
+        let fix = self.measure(epoch)?;
+        Ok(self.latency.push(fix))
     }
 }
 
@@ -861,19 +974,22 @@ fn qr_row(
 /// augmented least-squares system with their Gaussian priors. For carrier
 /// increments, the caller supplies the corresponding rate-domain sigmas.
 /// A zero prior sigma disables the mode rather than creating infinite weight.
-#[must_use = "the returned solution contains the estimated receiver clock and position"]
+/// Insufficient or rank-deficient geometry produces no solution.
+///
+/// # Errors
+/// Invalid observation/prior or unrepresentable numerical solution.
 pub fn solve(
     obs: &[Observation],
     position: bool,
     rate: bool,
     shared_sigma: [f64; 2],
-) -> Option<([f64; 4], f64)> {
+) -> Result<Option<([f64; 4], f64)>, String> {
     let physical = if position { 4 } else { 1 };
     let mut modes = [None; 2];
     let mut n = physical;
     for (i, &sigma) in shared_sigma.iter().enumerate() {
         if !sigma.is_finite() || sigma < 0.0 {
-            return None;
+            return Err("invalid shared receiver prior".into());
         }
         if sigma > 0.0 {
             modes[i] = Some(n);
@@ -901,7 +1017,7 @@ pub fn solve(
             (o.code_residual_m, o.code_sigma_m)
         };
         if !v.is_finite() || !sigma.is_finite() || sigma <= 0.0 {
-            return None;
+            return Err("invalid receiver observation or uncertainty".into());
         }
         let mut row = [0.0; MAX_COLUMNS + 1];
         row[0] = 1.0;
@@ -919,18 +1035,24 @@ pub fn solve(
             *value /= sigma;
         }
         if !row.iter().all(|v| v.is_finite()) {
-            return None;
+            return Err("nonfinite weighted receiver design row".into());
         }
         qr_row(&mut r, row, n);
         count += 1;
     }
     if count < physical {
-        return None;
+        return Ok(None);
+    }
+    if !r.iter().flatten().all(|v| v.is_finite()) {
+        return Err("nonfinite receiver QR factorization".into());
     }
     for i in 0..n {
         let col_norm = r[..=i].iter().fold(0.0_f64, |norm, row| norm.hypot(row[i]));
-        if !col_norm.is_finite() || col_norm == 0.0 || r[i][i].abs() < 1e-13 * col_norm {
-            return None;
+        if !col_norm.is_finite() {
+            return Err("nonfinite receiver QR column norm".into());
+        }
+        if col_norm == 0.0 || r[i][i].abs() < 1e-13 * col_norm {
+            return Ok(None);
         }
     }
     let mut x = [0.0; MAX_COLUMNS];
@@ -946,5 +1068,9 @@ pub fn solve(
     }
     let var = inverse_row.iter().map(|v| v * v).sum::<f64>();
     let result = std::array::from_fn(|i| if i < physical { x[i] } else { 0.0 });
-    (result.iter().all(|v| v.is_finite()) && var.is_finite() && var > 0.0).then_some((result, var))
+    if result.iter().all(|v| v.is_finite()) && var.is_finite() && var > 0.0 {
+        Ok(Some((result, var)))
+    } else {
+        Err("nonfinite or unrepresentable receiver solution covariance".into())
+    }
 }

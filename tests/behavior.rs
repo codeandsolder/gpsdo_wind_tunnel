@@ -154,11 +154,11 @@ fn surveyed_wls_and_position_recovery() -> Result<(), String> {
             signal_mask: 1,
         })
         .collect();
-    let (x, _) = solve(&obs, true, false, [0.0; 2]).ok_or("singular")?;
+    let (x, _) = solve(&obs, true, false, [0.0; 2])?.ok_or("singular")?;
     for (a, b) in x.into_iter().zip([7.0, 2.0, -3.0, 4.0]) {
         assert!((a - b).abs() < 1e-12);
     }
-    assert!(solve(&obs[..2], true, false, [0.0; 2]).is_none());
+    assert!(solve(&obs[..2], true, false, [0.0; 2])?.is_none());
     Ok(())
 }
 
@@ -909,13 +909,13 @@ fn shared_atmosphere_covariance_does_not_average_down() -> Result<(), String> {
         signal_mask: 1,
     };
     let obs = vec![o; 32];
-    let (x, v) = solve(&obs, false, false, [3.0, 4.0]).ok_or("correlated fit")?;
+    let (x, v) = solve(&obs, false, false, [3.0, 4.0])?.ok_or("correlated fit")?;
     assert!((x[0] - 7.0).abs() < 1e-9);
     assert!((v - (25.0 + 0.01_f64.powi(2) / 32.0)).abs() < 1e-8);
-    let (x, v) = solve(&obs, false, true, [0.3, 0.4]).ok_or("correlated rate fit")?;
+    let (x, v) = solve(&obs, false, true, [0.3, 0.4])?.ok_or("correlated rate fit")?;
     assert!((x[0] - 2.0).abs() < 1e-10);
     assert!((v - (0.25 + 0.02_f64.powi(2) / 32.0)).abs() < 1e-9);
-    assert!(solve(&obs, true, false, [3.0, 4.0]).is_none());
+    assert!(solve(&obs, true, false, [3.0, 4.0])?.is_none());
     Ok(())
 }
 
@@ -963,7 +963,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
             time_s: time,
             dt: 1.0,
             outage: false,
-        });
+        })?;
         if let Some(fix) = fix {
             valid += 1;
             assert!(
@@ -1000,7 +1000,7 @@ fn multiband_receiver_cancels_iono_and_does_not_bridge_unlocked_carrier_arcs() -
                 time_s: f64::from(u32::try_from(i).map_err(|e| e.to_string())?),
                 dt: 1.0,
                 outage: false
-            })
+            })?
             .is_none()
         );
     }

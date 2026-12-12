@@ -236,6 +236,7 @@ fn simulate_validated(
                 dt: rx_dt,
                 outage: outage || interrupted,
             })
+            .map_err(|e| format!("receiver at {t} s: {e}"))?
         } else {
             None
         };
