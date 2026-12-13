@@ -1,28 +1,38 @@
 #!/usr/bin/env bash
 # Compare two release binaries using deterministic paired simulation workloads.
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=benchmark-common.sh
+source "$script_dir/benchmark-common.sh"
 if [[ $# -lt 3 ]]; then
     echo "usage: $0 BASE_BINARY CANDIDATE_BINARY WORK_DIRECTORY [WORKLOAD ...]" >&2
     exit 2
 fi
 base=$(realpath "$1")
 candidate=$(realpath "$2")
-root=$(realpath "$3")
+root=$3
 shift 3
-workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay spectrum-l1 spectrum-replay)
+supported=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay spectrum-l1 spectrum-replay)
+workloads=("${supported[@]}")
 if [[ $# -gt 0 ]]; then
     workloads=("$@")
 fi
 for workload in "${workloads[@]}"; do
-    case "$workload" in
-        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid|run-l1|run-replay|spectrum-l1|spectrum-replay) ;;
-        *) echo "unknown workload: $workload" >&2; exit 2 ;;
-    esac
+    known=false
+    for name in "${supported[@]}"; do
+        if [[ $workload == "$name" ]]; then
+            known=true
+            break
+        fi
+    done
+    if [[ $known == false ]]; then
+        echo "unknown workload: $workload" >&2
+        exit 2
+    fi
 done
-mkdir -p "$root"
-work=$(mktemp -d "$root/paired-study.XXXXXXXX")
+work=$(benchmark_scratch "$root" paired-study)
 trap 'rm -rf -- "$work"' EXIT
-repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+repo=$(cd -- "$script_dir/.." && pwd)
 jq -n '{duration_s:200000,warmup_s:20000}' > "$work/l1.json"
 jq '.duration_s=86400 | .warmup_s=7200' "$repo/examples/multiband.json" > "$work/multiband.json"
 # Joint position solve with a surveyed-position offset, using the same
@@ -108,9 +118,7 @@ run() {
         args=(study "$work/$workload.json" "$work/$study.json" "$output")
         report=results.json
     fi
-    /usr/bin/time -f "BENCH,$workload,$revision,$repeat,%e,%U,%S,%M" -o "$work/timing" \
-        "$bin" "${args[@]}" >/dev/null
-    cat "$work/timing"
+    benchmark_measure BENCH "$workload" "$revision" "$repeat" "$work/timing" "$bin" "${args[@]}"
     if [[ $repeat == 1 ]]; then
         if [[ $workload == run-* ]]; then
             printf 'TRACE_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(sha256sum "$output/trace.csv" | cut -d ' ' -f1)"
@@ -133,13 +141,7 @@ for repeat in 1 2 3; do
             replay-grid|recorded-grid|single-seed-grid) study="$workload-study" ;;
             *) study=multi-study ;;
         esac
-        if (( repeat % 2 == 1 )); then
-            run "$workload" base "$repeat" "$base" "$study"
-            run "$workload" candidate "$repeat" "$candidate" "$study"
-        else
-            run "$workload" candidate "$repeat" "$candidate" "$study"
-            run "$workload" base "$repeat" "$base" "$study"
-        fi
+        benchmark_pair run "$workload" "$repeat" "$base" "$candidate" "$study"
         if [[ $repeat == 1 ]]; then
             # A numerical algorithm change may legitimately alter rounding.
             # Report shape equality and the largest relative metric differences
@@ -177,7 +179,8 @@ for repeat in 1 2 3; do
                      select(($y|type)=="number" and $x!=$y) |
                      {path:$p,base:$x,candidate:$y,
                       relative:((($x-$y)|fabs)/([($x|fabs),($y|fabs)]|max))}
-                 ]|sort_by(.relative)|reverse|.[:5])}'                 "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
+                 ]|sort_by(.relative)|reverse|.[:5])}' \
+                "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
                 sed 's/^/RESULT_DIFF /'
             fi
             rm -f "$work/$workload-base-results.json" "$work/$workload-candidate-results.json"

@@ -69,11 +69,11 @@ Configuration change: former flat signal tracking parameters belong inside `rx.s
 cargo test --locked --all-targets
 ```
 
-Tests use behavioral reference cases: free run integration, lock and holdover, different receiver cadences, surveyed geometry and position recovery, RF noise cascade, OU variance/correlation, deterministic intervention effects, and analytically known stability/transfer-function cases.
+The integration suite in tests/behavior is organized by subsystem; its shared scenario fixtures are in tests/behavior/fixtures.rs. Tests use behavioral reference cases: free run integration, lock and holdover, different receiver cadences, surveyed geometry and position recovery, RF noise cascade, OU variance/correlation, deterministic intervention effects, and analytically known stability/transfer-function cases.
 
 ## Paired performance measurement
 
-Use the same locked release compiler and cache configuration for both revisions,
+The benchmark scripts require Bash, jq and GNU time. Use the same locked release compiler and cache configuration for both revisions,
 and execute them on the same machine:
 
 ```sh
@@ -103,9 +103,7 @@ metrics are reported separately because numerical/model changes can affect
 the simulated result. Temporary traces, targets and detached worktrees are
 removed on completion. No benchmark is part of routine CI.
 
-## License and data attribution
-
-Original software and documentation are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party GNSS data excerpts retain their original terms; see [fixture provenance](tests/fixtures/README.md) and the qualification directories. IGS data and products are openly available under the [IGS terms of use](https://connect.igs.org/wp-content/uploads/2020/09/IGS-Data-and-Product-Disclaimer-and-Terms-of-Use-200805.pdf). Credit the original station operators and analysis centers, including CODE (orbit DOI 10.48620/97772; clock DOI 10.48620/97773).
+### Real-station workloads
 
 For paired real-station measurements, use already-built release binaries and
 the same local decoded RINEX 3 observations and precise products:
@@ -123,3 +121,7 @@ revisions, reports elapsed/CPU time and peak RSS, hashes each result file and
 reports byte equality. Compact Hatanaka decoding is deliberately outside the
 timed interval; do not redistribute external observations or products. All
 generated output is confined to a temporary directory removed on exit.
+
+## License and data attribution
+
+Original software and documentation are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party GNSS data excerpts retain their original terms; see [fixture provenance](tests/fixtures/README.md) and the qualification directories. IGS data and products are openly available under the [IGS terms of use](https://connect.igs.org/wp-content/uploads/2020/09/IGS-Data-and-Product-Disclaimer-and-Terms-of-Use-200805.pdf). Credit the original station operators and analysis centers, including CODE (orbit DOI 10.48620/97772; clock DOI 10.48620/97773).
