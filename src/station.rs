@@ -1245,7 +1245,7 @@ pub fn analyze_profiles(
                         };
                         let elevation = dot(g.ray, local.z).clamp(-1.0, 1.0).asin().to_degrees();
                         if elevation >= options.elevation_mask_deg {
-                            profile.observe(elevation, &o)?;
+                            profile.observe(elevation, o)?;
                         }
                     }
                 }
