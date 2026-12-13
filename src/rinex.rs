@@ -1,5 +1,5 @@
 //! Shared streaming RINEX 3 GPS observation decoder.
-use crate::ephemeris::{Epoch, parse_epoch_fields, valid_gps_prn};
+use crate::ephemeris::{Epoch, GpsPrn, parse_epoch_fields};
 use crate::numeric::fortran_f64;
 use std::io::BufRead;
 
@@ -13,21 +13,21 @@ pub struct Metadata {
     pub approx_ecef_m: Option<[f64; 3]>,
     pub clock_offsets_applied: Option<u8>,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct SatelliteObservation {
-    pub satellite: String,
+    pub satellite: GpsPrn,
     pub code_m: [Option<f64>; 2],
     pub phase_cycles: [Option<f64>; 2],
     pub lli: [u8; 2],
     pub cn0_dbhz: [Option<f64>; 2],
 }
-pub enum Event {
+pub enum Event<'a> {
     Header(Metadata),
     Break,
     Epoch {
         time: Epoch,
         power_loss: bool,
-        observations: Vec<SatelliteObservation>,
+        observations: &'a [SatelliteObservation],
     },
 }
 fn parse_triple(data: &str) -> Result<[f64; 3], String> {
@@ -209,20 +209,58 @@ fn header(
     Err("truncated RINEX header".into())
 }
 
+fn observation(line: &str, h: &Header, sat: GpsPrn) -> Result<SatelliteObservation, String> {
+    let get = |idx: Option<usize>| idx.map_or(Ok(None), |i| field(line, i));
+    let code = [get(h.code[0])?, get(h.code[1])?].map(|v| v.map(|v| v.value).filter(|v| *v > 0.0));
+    let phase = [get(h.phase[0])?, get(h.phase[1])?];
+    let cn0 = [get(h.cn0[0])?, get(h.cn0[1])?]
+        .map(|v| v.map(|v| v.value).filter(|v| (0.0..=100.0).contains(v)));
+    Ok(SatelliteObservation {
+        satellite: sat,
+        code_m: code,
+        phase_cycles: phase.map(|v| v.map(|v| v.value)),
+        lli: phase.map(|v| v.map_or(0, |v| v.lli)),
+        cn0_dbhz: cn0,
+    })
+}
+
+// Match BufRead::lines newline semantics without allocating a String for
+// every observation record.
+fn next_line(reader: &mut impl BufRead, line: &mut String) -> Result<bool, String> {
+    line.clear();
+    if reader.read_line(line).map_err(|e| e.to_string())? == 0 {
+        return Ok(false);
+    }
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(true)
+}
+
+/// Decode GPS observations from chronological RINEX 3 documents. Each
+/// epoch borrows the decoder's reusable observation buffer until the
+/// callback returns; copy individual observations only if needed later.
+///
+/// # Errors
+/// Malformed header, observation record, unsupported data convention or
+/// a consumer error.
 pub fn read_observations(
-    reader: impl BufRead,
+    mut reader: impl BufRead,
     signals: &[String; 2],
-    mut event: impl FnMut(Event) -> Result<(), String>,
+    mut event: impl FnMut(Event<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut lines = reader.lines();
+    let mut line = String::new();
+    let mut observations = Vec::new();
     let mut h = None::<Header>;
-    while let Some(line) = lines.next() {
-        let line = line.map_err(|e| e.to_string())?;
+    while next_line(&mut reader, &mut line)? {
         if line
             .get(60..)
             .is_some_and(|v| v.trim() == "RINEX VERSION / TYPE")
         {
-            let parsed = header(&line, &mut lines, signals)?;
+            let parsed = header(&line, &mut reader.by_ref().lines(), signals)?;
             event(Event::Header(parsed.metadata.clone()))?;
             h = Some(parsed);
             continue;
@@ -234,14 +272,16 @@ pub fn read_observations(
         let epoch = line
             .strip_prefix('>')
             .ok_or("expected RINEX epoch record")?;
-        let fields: Vec<_> = epoch.split_whitespace().collect();
-        if fields.len() < 8 {
-            return Err("truncated RINEX epoch".into());
-        }
-        let flag = fields[6]
+        let fields = epoch.split_whitespace();
+        let mut tail = fields.clone().skip(6);
+        let flag = tail
+            .next()
+            .ok_or("truncated RINEX epoch")?
             .parse::<u8>()
             .map_err(|_| "invalid RINEX epoch flag")?;
-        let count = fields[7]
+        let count = tail
+            .next()
+            .ok_or("truncated RINEX epoch")?
             .parse::<usize>()
             .map_err(|_| "invalid RINEX record count")?;
         if count > 4096 {
@@ -257,53 +297,40 @@ pub fn read_observations(
             }
             event(Event::Break)?;
             for _ in 0..count {
-                lines
-                    .next()
-                    .ok_or("truncated RINEX event")?
-                    .map_err(|e| e.to_string())?;
+                if !next_line(&mut reader, &mut line)? {
+                    return Err("truncated RINEX event".into());
+                }
             }
             continue;
         }
-        let time = parse_epoch_fields(fields[..6].iter().copied())?;
-        let mut observations = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let time = parse_epoch_fields(fields.take(6))?;
+        observations.clear();
+        let mut seen = [false; GpsPrn::SLOTS];
         for _ in 0..count {
-            let obs = lines
-                .next()
-                .ok_or("truncated RINEX satellite epoch")?
-                .map_err(|e| e.to_string())?;
-            let sat_bytes = obs.as_bytes();
+            if !next_line(&mut reader, &mut line)? {
+                return Err("truncated RINEX satellite epoch".into());
+            }
+            let sat_bytes = line.as_bytes();
             if sat_bytes.len() < 3
                 || !sat_bytes[0].is_ascii_uppercase()
                 || !sat_bytes[1..3].iter().all(u8::is_ascii_digit)
             {
                 return Err("invalid RINEX satellite record or epoch count".into());
             }
-            if !obs.starts_with('G') {
+            if !line.starts_with('G') {
                 continue;
             }
-            let sat = obs.get(..3).ok_or("truncated GPS satellite identifier")?;
-            if !valid_gps_prn(sat) || !seen.insert(sat.to_owned()) {
-                return Err("invalid or duplicate GPS satellite record".into());
+            let sat = GpsPrn::parse(line.get(..3).ok_or("truncated GPS satellite identifier")?)
+                .ok_or("invalid GPS satellite record")?;
+            if std::mem::replace(&mut seen[sat.index()], true) {
+                return Err("duplicate GPS satellite record".into());
             }
-            let get = |idx: Option<usize>| idx.map_or(Ok(None), |i| field(&obs, i));
-            let code =
-                [get(h.code[0])?, get(h.code[1])?].map(|v| v.map(|v| v.value).filter(|v| *v > 0.0));
-            let phase = [get(h.phase[0])?, get(h.phase[1])?];
-            let cn0 = [get(h.cn0[0])?, get(h.cn0[1])?]
-                .map(|v| v.map(|v| v.value).filter(|v| (0.0..=100.0).contains(v)));
-            observations.push(SatelliteObservation {
-                satellite: sat.to_owned(),
-                code_m: code,
-                phase_cycles: phase.map(|v| v.map(|v| v.value)),
-                lli: phase.map(|v| v.map_or(0, |v| v.lli)),
-                cn0_dbhz: cn0,
-            });
+            observations.push(observation(&line, h, sat)?);
         }
         event(Event::Epoch {
             time,
             power_loss: flag == 1,
-            observations,
+            observations: &observations,
         })?;
     }
     if h.is_none() {

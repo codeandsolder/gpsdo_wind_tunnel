@@ -471,3 +471,68 @@ fn sparse_replay_import_default_controller_remains_stable() -> Result<(), String
     assert!(metrics.fix_availability > 0.99);
     Ok(())
 }
+
+#[test]
+fn rinex_epoch_decoder_preserves_selected_fields_and_document_boundaries() -> Result<(), String> {
+    use gpsdo_wind_tunnel::rinex::{Event, read_observations};
+    let header = [
+        record(
+            "     3.04           OBSERVATION DATA    M: MIXED",
+            "RINEX VERSION / TYPE",
+        ),
+        record("G    6 C1C L1C S1C C2W L2W S2W", "SYS / # / OBS TYPES"),
+        record("2026 11 28 0 0 0 GPS", "TIME OF FIRST OBS"),
+        record("DBHZ", "SIGNAL STRENGTH UNIT"),
+        record("", "END OF HEADER"),
+    ]
+    .concat();
+    let row = format!(
+        "G99{:14.3}  {:14.3}17{:14.3}  {:14.3}  {:14.3}27",
+        22_000_000.0, 110_000_000.0, 45.0, 22_000_001.0, 90_000_000.0
+    );
+    let text = format!("{header}> 2026 11 28 0 0 0 0 2\nE11\n{row}\n> 2026 11 28 0 0 1 3 1\nevent text\n{header}> 2026 11 28 0 0 2 1 1\nG01").replace('\n',"\r\n");
+    let signals = ["1C".into(), "2W".into()];
+    let mut order = Vec::new();
+    read_observations(Cursor::new(text), &signals, |event| {
+        match event {
+            Event::Header(_) => order.push("header"),
+            Event::Break => order.push("break"),
+            Event::Epoch {
+                power_loss,
+                observations,
+                ..
+            } => {
+                assert_eq!(observations.len(), 1);
+                let o = observations[0];
+                if power_loss {
+                    order.push("power loss");
+                    assert_eq!(o.satellite.to_string(), "G01");
+                    assert_eq!(o.code_m, [None; 2]);
+                    assert_eq!(o.phase_cycles, [None; 2]);
+                } else {
+                    order.push("epoch");
+                    assert_eq!(o.satellite.to_string(), "G99");
+                    assert_eq!(
+                        o.code_m.map(|v| v.map(f64::to_bits)),
+                        [
+                            Some(22_000_000.0_f64.to_bits()),
+                            Some(22_000_001.0_f64.to_bits())
+                        ]
+                    );
+                    assert_eq!(o.lli, [1, 2]);
+                    assert_eq!(
+                        o.cn0_dbhz.map(|v| v.map(f64::to_bits)),
+                        [Some(45.0_f64.to_bits()), None]
+                    );
+                }
+            }
+        }
+        Ok(())
+    })?;
+    assert_eq!(order, ["header", "epoch", "break", "header", "power loss"]);
+    for rows in ["G00\nG01", "G99\nG99", "G01", "G01          123\nG02"] {
+        let text = format!("{header}> 2026 11 28 0 0 0 0 2\n{rows}");
+        assert!(read_observations(Cursor::new(text), &signals, |_| Ok(())).is_err());
+    }
+    Ok(())
+}

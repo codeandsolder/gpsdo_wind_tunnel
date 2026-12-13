@@ -3,7 +3,7 @@
 //! Within uninterrupted carrier arcs, code-minus-carrier combinations cancel the receiver/satellite clocks,
 //! geometry, neutral atmosphere and first-order ionosphere. Their variograms
 //! characterize the remaining code/phase multipath and tracking noise.
-use crate::ephemeris::Epoch;
+use crate::ephemeris::{Epoch, GpsPrn};
 use crate::numeric::{Bivariate, count_f64, floor_bin};
 use crate::orbit::C;
 use crate::signal::ionosphere_scale;
@@ -112,7 +112,7 @@ struct Analyzer {
     frequency: [f64; 2],
     origin: Option<Epoch>,
     last_epoch: Option<i64>,
-    history: BTreeMap<String, VecDeque<Point>>,
+    history: [VecDeque<Point>; GpsPrn::SLOTS],
     lags: Vec<LagAccumulator>,
     cn0: Bivariate,
     documents: u64,
@@ -156,7 +156,7 @@ impl Analyzer {
             frequency,
             origin: None,
             last_epoch: None,
-            history: BTreeMap::new(),
+            history: std::array::from_fn(|_| VecDeque::new()),
             lags,
             cn0: Bivariate::default(),
             documents: 0,
@@ -167,6 +167,12 @@ impl Analyzer {
             half_cycle: 0,
         })
     }
+    fn break_arcs(&mut self) {
+        for history in &mut self.history {
+            history.clear();
+        }
+    }
+
     fn epoch(&mut self, epoch: Epoch, power_loss: bool) -> Result<i64, String> {
         let origin = *self.origin.get_or_insert(epoch);
         let sample = epoch.relative(origin) / self.cfg.period_s;
@@ -181,7 +187,7 @@ impl Analyzer {
             return Err("duplicate or unordered RINEX epochs".into());
         }
         if power_loss || self.last_epoch.is_some_and(|last| index - last != 1) {
-            self.history.clear();
+            self.break_arcs();
         }
         self.last_epoch = Some(index);
         self.epochs += 1;
@@ -189,7 +195,7 @@ impl Analyzer {
     }
     fn point(
         &mut self,
-        sat: &str,
+        sat: GpsPrn,
         index: i64,
         code: [f64; 2],
         phase_cycles: [f64; 2],
@@ -198,11 +204,11 @@ impl Analyzer {
     ) -> Result<(), String> {
         if lli.iter().any(|v| v & 1 != 0) {
             self.slips += 1;
-            self.history.remove(sat);
+            self.history[sat.index()].clear();
         }
         if lli.iter().any(|v| v & 2 != 0) {
             self.half_cycle += 1;
-            self.history.remove(sat);
+            self.history[sat.index()].clear();
             return Ok(());
         }
         let phase = std::array::from_fn(|i| phase_cycles[i] * C / self.frequency[i]);
@@ -214,7 +220,7 @@ impl Analyzer {
         if let Some(cn0) = cn0 {
             self.cn0.add(cn0)?;
         }
-        let history = self.history.entry(sat.into()).or_default();
+        let history = &mut self.history[sat.index()];
         if history.back().is_some_and(|last| last.index + 1 != index) {
             history.clear();
         }
@@ -396,9 +402,9 @@ fn consume(reader: impl BufRead, analyzer: &mut Analyzer) -> Result<(), String> 
         match event {
             Event::Header(_) => {
                 analyzer.documents += 1;
-                analyzer.history.clear();
+                analyzer.break_arcs();
             }
-            Event::Break => analyzer.history.clear(),
+            Event::Break => analyzer.break_arcs(),
             Event::Epoch {
                 time,
                 power_loss,
@@ -408,14 +414,14 @@ fn consume(reader: impl BufRead, analyzer: &mut Analyzer) -> Result<(), String> 
                 for o in observations {
                     let ([Some(a), Some(b)], [Some(c), Some(d)]) = (o.code_m, o.phase_cycles)
                     else {
-                        analyzer.history.remove(&o.satellite);
+                        analyzer.history[o.satellite.index()].clear();
                         continue;
                     };
                     let cn0 = match o.cn0_dbhz {
                         [Some(a), Some(b)] => Some([a, b]),
                         _ => None,
                     };
-                    analyzer.point(&o.satellite, index, [a, b], [c, d], o.lli, cn0)?;
+                    analyzer.point(o.satellite, index, [a, b], [c, d], o.lli, cn0)?;
                 }
             }
         }
@@ -436,7 +442,7 @@ pub fn analyze(
     let mut analyzer = Analyzer::new(cfg)?;
     for reader in readers {
         consume(reader, &mut analyzer)?;
-        analyzer.history.clear();
+        analyzer.break_arcs();
     }
     analyzer.report()
 }

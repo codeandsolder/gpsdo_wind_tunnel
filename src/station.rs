@@ -6,8 +6,8 @@ use crate::antenna::{
 use crate::bias::BiasTable;
 use crate::calibration::frequency;
 use crate::ephemeris::{
-    Epoch, ModelInput, PreciseInput, ProductSampler, RecordedSky, import_products, parse_epoch,
-    parse_epoch_fields,
+    Epoch, GpsPrn, ModelInput, PreciseInput, ProductSampler, RecordedSky, import_products,
+    parse_epoch, parse_epoch_fields,
 };
 use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64, lerp};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, site_from_ecef, sub};
@@ -614,7 +614,7 @@ struct Processor<'a, W> {
     origin: Epoch,
     label: String,
     clock: StationClock,
-    tracks: BTreeMap<String, ProductSampler<'a>>,
+    tracks: BTreeMap<GpsPrn, (&'a str, ProductSampler<'a>)>,
     antennas: Antennas,
     biases: BiasTable,
     local: Basis,
@@ -625,7 +625,9 @@ struct Processor<'a, W> {
     frequency: [f64; 2],
     weights: [f64; 2],
     metadata: Option<Metadata>,
-    history: BTreeMap<String, Arc>,
+    history: [Option<Arc>; GpsPrn::SLOTS],
+    epoch_obs: Vec<Obs>,
+    rate_scratch: Vec<f64>,
     noise: NoiseModel,
     training_profile: SignalProfile,
     heldout_profile: SignalProfile,
@@ -648,17 +650,17 @@ struct Processor<'a, W> {
     writer: W,
 }
 impl<W: Write> Processor<'_, W> {
-    fn event(&mut self, event: Event) -> Result<(), String> {
+    fn event(&mut self, event: Event<'_>) -> Result<(), String> {
         match event {
             Event::Header(meta) => {
                 check_metadata(&self.opt, &self.clock, self.metadata.as_ref(), &meta)?;
                 self.metadata = Some(meta);
                 self.documents += 1;
-                self.history.clear();
+                self.history.fill(None);
                 self.reference_integral = None;
             }
             Event::Break => {
-                self.history.clear();
+                self.history.fill(None);
                 self.reference_integral = None;
             }
             Event::Epoch {
@@ -675,17 +677,19 @@ impl<W: Write> Processor<'_, W> {
         observation: SatelliteObservation,
         sun: Vec3,
     ) -> Result<Option<Obs>, String> {
-        let old = self.history.remove(&observation.satellite);
+        let old = self.history[observation.satellite.index()].take();
         let pseudorange = match observation.code_m {
             [Some(band_a), Some(band_b)] => combination(self.weights, [band_a, band_b]),
             [Some(band_a), None] | [None, Some(band_a)] => band_a,
             [None, None] => return Ok(None),
         };
-        let geometry_state = match self.tracks.get_mut(&observation.satellite) {
-            Some(track) => geometry(track, time_s, pseudorange, self.clock.position)?,
-            None => None,
+        let Some((name, track)) = self.tracks.get_mut(&observation.satellite) else {
+            self.no_geometry += 1;
+            return Ok(None);
         };
-        let Some(geometry_state) = geometry_state else {
+        let name = *name;
+        let Some(geometry_state) = geometry(track, time_s, pseudorange, self.clock.position)?
+        else {
             self.no_geometry += 1;
             return Ok(None);
         };
@@ -713,7 +717,7 @@ impl<W: Write> Processor<'_, W> {
             bias: bias_pair,
             antenna: ant,
             body,
-        }) = self.corrections(&observation, geometry_state, time_s, sun)?
+        }) = self.corrections(name, geometry_state, time_s, sun)?
         else {
             return Ok(None);
         };
@@ -761,7 +765,7 @@ impl<W: Write> Processor<'_, W> {
     }
     fn corrections(
         &mut self,
-        observation: &SatelliteObservation,
+        satellite: &str,
         geometry_state: Geometry,
         time_s: f64,
         sun: Vec3,
@@ -770,12 +774,8 @@ impl<W: Write> Processor<'_, W> {
             .metadata
             .as_ref()
             .ok_or("missing observation metadata")?;
-        let bias_a = self
-            .biases
-            .code_m(&observation.satellite, &self.code_signals[0], time_s);
-        let bias_b = self
-            .biases
-            .code_m(&observation.satellite, &self.code_signals[1], time_s);
+        let bias_a = self.biases.code_m(satellite, &self.code_signals[0], time_s);
+        let bias_b = self.biases.code_m(satellite, &self.code_signals[1], time_s);
         let Some(bias_pair) = bias_a.zip(bias_b) else {
             self.no_bias += 1;
             return Ok(None);
@@ -785,7 +785,7 @@ impl<W: Write> Processor<'_, W> {
             return Ok(None);
         };
         let Some(ant) = self.antennas.corrections(
-            &observation.satellite,
+            satellite,
             &meta.antenna_serial,
             &self.opt.signals,
             crate::antenna::CorrectionGeometry {
@@ -838,25 +838,25 @@ impl<W: Write> Processor<'_, W> {
                     ],
                 );
                 rate = continuous.map(|p| (carrier - p.carrier_m) / self.opt.period_s);
-                self.history.insert(
-                    observation.satellite,
-                    Arc {
-                        t: time_s,
-                        carrier_m: carrier,
-                        windup,
-                    },
-                );
+                self.history[observation.satellite.index()] = Some(Arc {
+                    t: time_s,
+                    carrier_m: carrier,
+                    windup,
+                });
             }
         }
         rate
     }
     fn estimate_rate(&mut self, obs: &[Obs]) -> (Option<f64>, usize) {
-        let mut rates: Vec<_> = obs.iter().filter_map(|o| o.rate_mps).collect();
-        rates.sort_by(f64::total_cmp);
+        let rates = &mut self.rate_scratch;
+        rates.clear();
+        rates.extend(obs.iter().filter_map(|o| o.rate_mps));
         let mut rate = None;
         let mut rate_n = 0;
         if rates.len() >= self.opt.min_satellites {
-            let median = rates[rates.len() / 2];
+            let middle = rates.len() / 2;
+            let (_, median, _) = rates.select_nth_unstable_by(middle, f64::total_cmp);
+            let median = *median;
             let mut sum = 0.0;
             let mut weight = 0.0;
             for o in obs {
@@ -896,15 +896,11 @@ impl<W: Write> Processor<'_, W> {
         self.training_finalized = true;
         Ok(())
     }
-    #[expect(
-        clippy::float_cmp,
-        reason = "history is retained only for observations at the current epoch"
-    )]
     fn epoch(
         &mut self,
         t: f64,
         power_loss: bool,
-        observations: Vec<SatelliteObservation>,
+        observations: &[SatelliteObservation],
     ) -> Result<(), String> {
         if self.last_time.is_some_and(|p| t <= p) {
             return Err("duplicate or unordered station epochs".into());
@@ -917,21 +913,26 @@ impl<W: Write> Processor<'_, W> {
                 .last_time
                 .is_some_and(|p| (t - p - self.opt.period_s).abs() > 1e-7 * self.opt.period_s)
         {
-            self.history.clear();
+            self.history.fill(None);
             self.reference_integral = None;
         }
         self.last_time = Some(t);
         self.epochs += 1;
         let sun = sun_ecef(self.origin, t, self.clock.gps_minus_utc_s);
-        let mut obs = Vec::with_capacity(observations.len());
-        for observation in observations {
+        let mut obs = std::mem::take(&mut self.epoch_obs);
+        obs.clear();
+        for &observation in observations {
             if let Some(o) = self.observation(t, observation, sun)? {
                 obs.push(o);
             }
         }
-        // Keep only histories at the latest epoch. Missing satellites
-        // cannot reconnect an old carrier ambiguity.
-        self.history.retain(|_, p| p.t == t);
+        // Clear missing satellites explicitly, even when the time grid
+        // is near its floating-point precision limit.
+        for history in &mut self.history {
+            if history.is_some_and(|p| p.t.to_bits() != t.to_bits()) {
+                *history = None;
+            }
+        }
         let training = t < self.opt.training_end_s;
         if !training {
             self.finalize_training()?;
@@ -1002,6 +1003,7 @@ impl<W: Write> Processor<'_, W> {
             field(rate)
         )
         .map_err(|e| e.to_string())?;
+        self.epoch_obs = obs;
         Ok(())
     }
     fn report(self) -> Result<Report, String> {
@@ -1088,8 +1090,11 @@ pub fn analyze(
     let tracks = sky
         .tracks
         .iter()
-        .map(|t| (t.name.clone(), t.truth.sampler()))
-        .collect();
+        .map(|t| {
+            let prn = GpsPrn::parse(&t.name).ok_or("invalid station product PRN")?;
+            Ok((prn, (t.name.as_str(), t.truth.sampler())))
+        })
+        .collect::<Result<_, String>>()?;
     writeln!(writer,"time_s,reference_clock_s,satellites,raw_clock_s,bias_clock_s,corrected_clock_s,learned_clock_s,learned_wet_clock_s,carrier_rate,rate_satellites").map_err(|e|e.to_string())?;
     let signals = options.signals.clone();
     let code_signals = signals.each_ref().map(|s| format!("C{s}"));
@@ -1109,7 +1114,9 @@ pub fn analyze(
         frequency,
         weights: if_weights(frequency),
         metadata: None,
-        history: BTreeMap::new(),
+        history: [None; GpsPrn::SLOTS],
+        epoch_obs: Vec::new(),
+        rate_scratch: Vec::new(),
         noise: NoiseModel::default(),
         training_profile: SignalProfile::default(),
         heldout_profile: SignalProfile::default(),
@@ -1133,7 +1140,7 @@ pub fn analyze(
     };
     for reader in readers {
         read_observations(reader, &signals, |e| p.event(e))?;
-        p.history.clear();
+        p.history.fill(None);
         p.reference_integral = None;
     }
     p.writer.flush().map_err(|e| e.to_string())?;
@@ -1185,8 +1192,11 @@ pub fn analyze_profiles(
     let mut tracks: BTreeMap<_, _> = sky
         .tracks
         .iter()
-        .map(|t| (t.name.as_str(), t.truth.sampler()))
-        .collect();
+        .map(|t| {
+            let prn = GpsPrn::parse(&t.name).ok_or("invalid station product PRN")?;
+            Ok((prn, t.truth.sampler()))
+        })
+        .collect::<Result<_, String>>()?;
     let mut train = SignalProfile::default();
     let mut heldout = SignalProfile::default();
     let mut metadata = None;
@@ -1225,7 +1235,7 @@ pub fn analyze_profiles(
                             [Some(a), None] | [None, Some(a)] => a,
                             [None, None] => continue,
                         };
-                        let geometry_state = match tracks.get_mut(o.satellite.as_str()) {
+                        let geometry_state = match tracks.get_mut(&o.satellite) {
                             Some(track) => geometry(track, t, pseudorange, clock.position)?,
                             None => None,
                         };
