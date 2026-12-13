@@ -947,7 +947,7 @@ fn study_edits_respect_ancestor_replacement_and_pointer_order() -> Result<(), St
         &[
             set(
                 "/rx",
-                serde_json::json!({"signals":[{"carrier_hz":1575420000.0,"dll_bandwidth_hz":1.0}]}),
+                serde_json::json!({"signals":[{"carrier_hz":1_575_420_000.0,"dll_bandwidth_hz":1.0}]}),
             ),
             scale("/rx/signals/0/dll_bandwidth_hz", 2.0),
             set("/sky/planes", serde_json::json!("intermediate")),
@@ -981,5 +981,62 @@ fn study_edits_respect_ancestor_replacement_and_pointer_order() -> Result<(), St
     ] {
         assert!(apply(&cfg, &[set(path, serde_json::json!(1))]).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn study_precise_product_edits_copy_only_the_changed_series() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        ephemeris::{ModelInput, ModelTrack, PreciseInput, import_products},
+        study::{Change, apply},
+    };
+    use std::sync::Arc;
+    let input = PreciseInput {
+        sp3: include_str!("fixtures/code-g01.sp3"),
+        clock: Some(include_str!("fixtures/code-g01.clk")),
+    };
+    let mut cfg = short_scenario();
+    cfg.sky.recorded = import_products(input, ModelInput::Precise(input))?;
+    let untouched = apply(
+        &cfg,
+        &[Change::Scale {
+            path: "/sky/satellite_clock_sigma_s".into(),
+            factor: 0.5,
+        }],
+    )?;
+    assert!(Arc::ptr_eq(
+        &cfg.sky.recorded.tracks,
+        &untouched.sky.recorded.tracks
+    ));
+    let changed = apply(
+        &cfg,
+        &[Change::Scale {
+            path: "/sky/recorded/tracks/0/truth/clock/0/clock_s".into(),
+            factor: 2.0,
+        }],
+    )?;
+    let original = &cfg.sky.recorded.tracks[0];
+    let modified = &changed.sky.recorded.tracks[0];
+    assert!(Arc::ptr_eq(&original.truth.orbit, &modified.truth.orbit));
+    assert!(
+        (modified.truth.clock[0].clock_s / original.truth.clock[0].clock_s - 2.0).abs() < 1e-14
+    );
+    let (
+        ModelTrack::Precise {
+            track: original_model,
+        },
+        ModelTrack::Precise {
+            track: modified_model,
+        },
+    ) = (&original.model, &modified.model)
+    else {
+        return Err("missing precise model".into());
+    };
+    assert!(Arc::ptr_eq(&original_model.orbit, &modified_model.orbit));
+    assert!(Arc::ptr_eq(&original_model.clock, &modified_model.clock));
+    assert_eq!(
+        original.truth.clock[0].clock_s.to_bits(),
+        original_model.clock[0].clock_s.to_bits()
+    );
     Ok(())
 }

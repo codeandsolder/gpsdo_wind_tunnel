@@ -18,7 +18,7 @@ pub enum Change {
     },
 }
 impl Change {
-    fn path(&self) -> &str {
+    pub(crate) fn path(&self) -> &str {
         match self {
             Self::Scale { path, .. } | Self::Set { path, .. } => path,
         }

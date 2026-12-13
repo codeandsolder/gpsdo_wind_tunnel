@@ -20,9 +20,7 @@ pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
     let edits = changes
         .iter()
         .map(|change| {
-            let path = match change {
-                Change::Set { path, .. } | Change::Scale { path, .. } => path,
-            };
+            let path = change.path();
             if !path.starts_with('/') || path == "/" {
                 return Err(format!("expected a non-root JSON pointer: {path}"));
             }
@@ -95,8 +93,8 @@ fn patch_json<T: Clone + Serialize + DeserializeOwned>(
     for edit in remaining {
         let entry = value
             .pointer_mut(edit.path)
-            .ok_or_else(|| format!("unknown parameter {}", edit.path))?;
-        change_value(entry, edit.change, edit.path)?;
+            .ok_or_else(|| format!("unknown parameter {}", edit.change.path()))?;
+        change_value(entry, edit.change, edit.change.path())?;
     }
     serde_json::from_value(value).map_err(|e| e.to_string())
 }
