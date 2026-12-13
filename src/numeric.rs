@@ -26,21 +26,35 @@ pub fn floor_bin(value: f64, width: i32) -> Option<i32> {
         .checked_mul(width)
 }
 
-/// Parse a finite scientific numeric field, including Fortran D exponents.
-/// Ordinary E/decimal fields borrow the input without a replacement allocation.
-pub fn fortran_f64(value: &str, field: &str) -> Result<f64, String> {
-    let value = value.trim_ascii();
-    let parsed = if value.as_bytes().iter().any(|b| matches!(b, b'D' | b'd')) {
-        value.replace(['D', 'd'], "E").parse::<f64>()
-    } else {
-        value.parse::<f64>()
-    }
-    .map_err(|_| format!("invalid {field}"))?;
-    if parsed.is_finite() {
-        Ok(parsed)
+const FORTRAN_FLOAT: lexical_core::ParseFloatOptions = lexical_core::ParseFloatOptions::builder()
+    .exponent(b'd')
+    .build_strict();
+
+fn finite_number(parsed: lexical_core::Result<f64>, field: &str) -> Result<f64, String> {
+    let value = parsed.map_err(|_| format!("invalid {field}"))?;
+    if value.is_finite() {
+        Ok(value)
     } else {
         Err(format!("nonfinite {field}"))
     }
+}
+
+/// Parse a finite decimal field using the normal E exponent convention.
+pub fn decimal_f64(value: &str, field: &str) -> Result<f64, String> {
+    finite_number(lexical_core::parse(value.trim_ascii().as_bytes()), field)
+}
+
+/// Parse a finite scientific numeric field, including Fortran D exponents.
+/// Both exponent conventions use the original bytes without allocation.
+pub fn fortran_f64(value: &str, field: &str) -> Result<f64, String> {
+    let bytes = value.trim_ascii().as_bytes();
+    let parsed = lexical_core::parse(bytes).or_else(|_| {
+        lexical_core::parse_with_options::<f64, { lexical_core::format::STANDARD }>(
+            bytes,
+            &FORTRAN_FLOAT,
+        )
+    });
+    finite_number(parsed, field)
 }
 
 #[derive(Debug, Default, Clone, Copy)]

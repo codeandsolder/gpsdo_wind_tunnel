@@ -1,7 +1,7 @@
 //! ANTEX 1.4 absolute GPS antenna correction, with time-valid satellite
 //! calibrations, receiver serial/type selection and azimuth/zenith PCV.
 use crate::ephemeris::{Epoch, parse_epoch};
-use crate::numeric::count_f64;
+use crate::numeric::{count_f64, decimal_f64};
 use crate::orbit::{Vec3, add, dot, norm, rotate_z, scale, sub};
 use crate::text_input::{Records, lossy_text};
 use num_traits::ToPrimitive;
@@ -9,15 +9,9 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 
 fn numbers(s: &str) -> Result<Vec<f64>, String> {
-    let out = s
-        .split_ascii_whitespace()
-        .map(str::parse::<f64>)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "invalid ANTEX numeric value")?;
-    if out.iter().any(|v| !v.is_finite()) {
-        return Err("nonfinite ANTEX value".into());
-    }
-    Ok(out)
+    s.split_ascii_whitespace()
+        .map(|field| decimal_f64(field, "ANTEX numeric value"))
+        .collect()
 }
 
 #[derive(Debug, Clone)]

@@ -54,7 +54,12 @@ impl<R: BufRead> Records<R> {
 
     pub fn next_text(&mut self) -> Result<Option<&str>, String> {
         self.next_bytes()?
-            .map(|bytes| std::str::from_utf8(bytes).map_err(|e| e.to_string()))
+            .map(|bytes| {
+                // The fast path returns a validated borrowed str.
+                // On invalid text preserve the standard detailed error.
+                smoothutf8::from_utf8(bytes)
+                    .map_or_else(|| std::str::from_utf8(bytes).map_err(|e| e.to_string()), Ok)
+            })
             .transpose()
     }
 
