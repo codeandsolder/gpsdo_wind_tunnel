@@ -26,21 +26,35 @@ pub fn floor_bin(value: f64, width: i32) -> Option<i32> {
         .checked_mul(width)
 }
 
-/// Parse a finite scientific numeric field, including Fortran D exponents.
-/// Ordinary E/decimal fields borrow the input without a replacement allocation.
-pub fn fortran_f64(value: &str, field: &str) -> Result<f64, String> {
-    let value = value.trim_ascii();
-    let parsed = if value.as_bytes().iter().any(|b| matches!(b, b'D' | b'd')) {
-        value.replace(['D', 'd'], "E").parse::<f64>()
-    } else {
-        value.parse::<f64>()
-    }
-    .map_err(|_| format!("invalid {field}"))?;
-    if parsed.is_finite() {
-        Ok(parsed)
+const FORTRAN_FLOAT: lexical_core::ParseFloatOptions = lexical_core::ParseFloatOptions::builder()
+    .exponent(b'd')
+    .build_strict();
+
+fn finite_number(parsed: lexical_core::Result<f64>, field: &str) -> Result<f64, String> {
+    let value = parsed.map_err(|_| format!("invalid {field}"))?;
+    if value.is_finite() {
+        Ok(value)
     } else {
         Err(format!("nonfinite {field}"))
     }
+}
+
+/// Parse a finite decimal field using the normal E exponent convention.
+pub fn decimal_f64(value: &str, field: &str) -> Result<f64, String> {
+    finite_number(lexical_core::parse(value.trim_ascii().as_bytes()), field)
+}
+
+/// Parse a finite scientific numeric field, including Fortran D exponents.
+/// Both exponent conventions use the original bytes without allocation.
+pub fn fortran_f64(value: &str, field: &str) -> Result<f64, String> {
+    let bytes = value.trim_ascii().as_bytes();
+    let parsed = lexical_core::parse(bytes).or_else(|_| {
+        lexical_core::parse_with_options::<f64, { lexical_core::format::STANDARD }>(
+            bytes,
+            &FORTRAN_FLOAT,
+        )
+    });
+    finite_number(parsed, field)
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -304,6 +318,42 @@ impl Bivariate {
 #[cfg(test)]
 mod tests {
     use super::Bivariate;
+
+    #[test]
+    fn scientific_fields_accept_decimal_and_fortran_exponents_and_reject_invalid_values()
+    -> Result<(), String> {
+        use super::fortran_f64;
+        for (text, expected) in [
+            (" +1234.56789 ", 1234.56789_f64),
+            ("-.125D+3", -125.0),
+            ("1.18320145736e-04", 0.000_118_320_145_736),
+            ("1.18320145736E-04", 0.000_118_320_145_736),
+            ("1.18320145736d-04", 0.000_118_320_145_736),
+            ("2.2250738585072014E-308", f64::MIN_POSITIVE),
+            ("4.9406564584124654D-324", f64::from_bits(1)),
+            ("9007199254740993", 9_007_199_254_740_992.0),
+            ("-0D+10", -0.0),
+            ("1e-9999", 0.0),
+        ] {
+            let actual = fortran_f64(text, "scientific field")?;
+            assert_eq!(
+                actual.is_sign_negative(),
+                expected.is_sign_negative(),
+                "{text}"
+            );
+            assert!(
+                actual.to_bits().abs_diff(expected.to_bits()) <= 1,
+                "{text}: {actual}"
+            );
+        }
+        for text in [
+            "", " ", "+", ".", "1.2.3", "1D", "1e+", "1D2E3", "123junk", "1_000", "NaN", "-inf",
+            "1D9999", "1e309",
+        ] {
+            assert!(fortran_f64(text, "scientific field").is_err(), "{text}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn bivariate_regression_and_correlation_survive_incompatible_physical_scales()

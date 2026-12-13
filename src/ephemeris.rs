@@ -1,6 +1,6 @@
 //! Recorded ECEF orbit and clock products, with independent sample rates.
 //! All internal times are relative GPS seconds; UTC is not silently accepted.
-use crate::numeric::{count_f64, fortran_f64};
+use crate::numeric::{count_f64, decimal_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
 use crate::text_input::Records;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
@@ -785,16 +785,10 @@ struct Product {
     series: BTreeMap<GpsPrn, ProductTrack>,
 }
 fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
-    let x = line
-        .get(start..end)
-        .ok_or("truncated SP3 numeric field")?
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| "invalid SP3 numeric field")?;
-    if !x.is_finite() {
-        return Err("nonfinite SP3 field".into());
-    }
-    Ok(x)
+    decimal_f64(
+        line.get(start..end).ok_or("truncated SP3 numeric field")?,
+        "SP3 numeric field",
+    )
 }
 
 fn sp3_header(reader: &mut Records<impl BufRead>) -> Result<(String, f64), String> {
