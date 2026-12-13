@@ -6,7 +6,7 @@ use crate::antenna::{
 use crate::bias::BiasTable;
 use crate::calibration::frequency;
 use crate::ephemeris::{
-    Epoch, ModelInput, PreciseInput, ProductTrack, RecordedSky, import_products, parse_epoch,
+    Epoch, ModelInput, PreciseInput, ProductSampler, RecordedSky, import_products, parse_epoch,
     parse_epoch_fields,
 };
 use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64, lerp};
@@ -212,20 +212,30 @@ struct Geometry {
 /// satellite-clock transmission time; subtract the satellite clock offset
 /// before evaluating the precise orbit. Rotate into the receive ECEF frame
 /// using the geometric propagation interval, not receiver clock bias.
-fn geometry(track: &ProductTrack, t: f64, pseudorange: f64, receiver: Vec3) -> Option<Geometry> {
+fn geometry(
+    track: &mut ProductSampler<'_>,
+    t: f64,
+    pseudorange: f64,
+    receiver: Vec3,
+) -> Result<Option<Geometry>, String> {
     let tag = t - pseudorange / C;
     let mut tx = tag;
-    let mut state = track.state(tx)?;
+    let Some(mut state) = track.state(tx)? else {
+        return Ok(None);
+    };
     for _ in 0..4 {
         let next = tag - state.clock_s;
         if (next - tx).abs() < 1e-10 {
             break;
         }
         tx = next;
-        state = track.state(tx)?;
+        let Some(next_state) = track.state(tx)? else {
+            return Ok(None);
+        };
+        state = next_state;
     }
     if (tag - state.clock_s - tx).abs() > 1e-9 {
-        return None;
+        return Ok(None);
     }
     let mut delay = norm(sub(state.position_m, receiver)) / C;
     let mut pos = state.position_m;
@@ -233,14 +243,14 @@ fn geometry(track: &ProductTrack, t: f64, pseudorange: f64, receiver: Vec3) -> O
         pos = rotate_z(state.position_m, -EARTH_RATE * delay);
         delay = norm(sub(pos, receiver)) / C;
     }
-    let ray = unit(sub(pos, receiver))?;
-    Some(Geometry {
+    let ray = unit(sub(pos, receiver)).ok_or("invalid station propagation vector")?;
+    Ok(Some(Geometry {
         range_m: norm(sub(pos, receiver)),
         clock_s: state.clock_s,
         ray,
         position: pos,
         tx_s: tx,
-    })
+    }))
 }
 
 /// Compute pressure-derived hydrostatic delay with an explicit wet prior.
@@ -604,7 +614,7 @@ struct Processor<'a, W> {
     origin: Epoch,
     label: String,
     clock: StationClock,
-    tracks: BTreeMap<String, &'a ProductTrack>,
+    tracks: BTreeMap<String, ProductSampler<'a>>,
     antennas: Antennas,
     biases: BiasTable,
     local: Basis,
@@ -671,11 +681,11 @@ impl<W: Write> Processor<'_, W> {
             [Some(band_a), None] | [None, Some(band_a)] => band_a,
             [None, None] => return Ok(None),
         };
-        let Some(geometry_state) = self
-            .tracks
-            .get(&observation.satellite)
-            .and_then(|track| geometry(track, time_s, pseudorange, self.clock.position))
-        else {
+        let geometry_state = match self.tracks.get_mut(&observation.satellite) {
+            Some(track) => geometry(track, time_s, pseudorange, self.clock.position)?,
+            None => None,
+        };
+        let Some(geometry_state) = geometry_state else {
             self.no_geometry += 1;
             return Ok(None);
         };
@@ -1078,7 +1088,7 @@ pub fn analyze(
     let tracks = sky
         .tracks
         .iter()
-        .map(|t| (t.name.clone(), &t.truth))
+        .map(|t| (t.name.clone(), t.truth.sampler()))
         .collect();
     writeln!(writer,"time_s,reference_clock_s,satellites,raw_clock_s,bias_clock_s,corrected_clock_s,learned_clock_s,learned_wet_clock_s,carrier_rate,rate_satellites").map_err(|e|e.to_string())?;
     let signals = options.signals.clone();
@@ -1172,10 +1182,10 @@ pub fn analyze_profiles(
     let clock = StationClock::parse(clock_text, &options.station, origin)?;
     let site = site_from_ecef(clock.position).ok_or("invalid surveyed ECEF")?;
     let local = local_basis(site.latitude_deg, site.longitude_deg);
-    let tracks: BTreeMap<_, _> = sky
+    let mut tracks: BTreeMap<_, _> = sky
         .tracks
         .iter()
-        .map(|t| (t.name.as_str(), &t.truth))
+        .map(|t| (t.name.as_str(), t.truth.sampler()))
         .collect();
     let mut train = SignalProfile::default();
     let mut heldout = SignalProfile::default();
@@ -1215,10 +1225,11 @@ pub fn analyze_profiles(
                             [Some(a), None] | [None, Some(a)] => a,
                             [None, None] => continue,
                         };
-                        let Some(g) = tracks
-                            .get(o.satellite.as_str())
-                            .and_then(|track| geometry(track, t, pseudorange, clock.position))
-                        else {
+                        let geometry_state = match tracks.get_mut(o.satellite.as_str()) {
+                            Some(track) => geometry(track, t, pseudorange, clock.position)?,
+                            None => None,
+                        };
+                        let Some(g) = geometry_state else {
                             missing_geometry += 1;
                             continue;
                         };

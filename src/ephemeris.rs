@@ -92,22 +92,21 @@ impl ProductTrack {
                 .all(|p| p.time_s.is_finite() && p.clock_s.is_finite())
     }
 
-    /// Interpolate orbit and independent clock, without bridging a flagged gap.
-    #[must_use = "the returned satellite state is available only within coverage"]
-    pub fn state(&self, time_s: f64) -> Option<SatelliteState> {
-        let (position_m, velocity_mps) =
-            interpolate_orbit(&self.orbit, time_s, self.max_orbit_gap_s)?;
-        let clock = interpolate_clock(&self.clock, time_s, self.max_clock_gap_s)?;
-        let correction = if self.apply_relativistic_correction {
-            -2.0 * dot(position_m, velocity_mps) / C.powi(2)
-        } else {
-            0.0
-        };
-        Some(SatelliteState {
-            position_m,
-            clock_s: clock + correction,
-            group_delay_s: 0.0,
-        })
+    /// Prepare a reusable interpolator borrowing this immutable product.
+    #[must_use = "the sampler reuses the current orbit polynomial"]
+    pub fn sampler(&self) -> ProductSampler<'_> {
+        ProductSampler {
+            track: self,
+            orbit: OrbitSampler::new(&self.orbit, self.max_orbit_gap_s),
+        }
+    }
+
+    /// Interpolate one orbit and independent clock state without bridging a gap.
+    ///
+    /// # Errors
+    /// Invalid time or unrepresentable interpolation.
+    pub fn state(&self, time_s: f64) -> Result<Option<SatelliteState>, String> {
+        self.sampler().state(time_s)
     }
 
     fn coverage(&self) -> Option<(f64, f64)> {
@@ -135,14 +134,29 @@ impl Track {
         }
         Some(u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0'))
     }
-    #[must_use = "the state may be unavailable at this reception epoch"]
-    pub fn model_state(&self, time_s: f64, received_by_s: f64) -> Option<SatelliteState> {
-        match &self.model {
-            ModelTrack::Truth => self.truth.state(time_s),
-            ModelTrack::Precise { track } => track.state(time_s),
-            ModelTrack::Broadcast { messages } => {
-                crate::broadcast::select(messages, time_s, received_by_s).map(|e| e.state(time_s))
-            }
+    /// Interpolate one model state, subject to the navigation reception cutoff.
+    ///
+    /// # Errors
+    /// Invalid epoch or nonfinite model state.
+    pub fn model_state(
+        &self,
+        time_s: f64,
+        received_by_s: f64,
+    ) -> Result<Option<SatelliteState>, String> {
+        self.sampler().model_state(time_s, received_by_s)
+    }
+
+    pub(crate) fn sampler(&self) -> TrackSampler<'_> {
+        TrackSampler {
+            truth: self.truth.sampler(),
+            precise: match &self.model {
+                ModelTrack::Precise { track } => Some(track.sampler()),
+                _ => None,
+            },
+            broadcast: match &self.model {
+                ModelTrack::Broadcast { messages } => Some(messages),
+                _ => None,
+            },
         }
     }
 }
@@ -204,11 +218,91 @@ pub struct SatelliteState {
     pub group_delay_s: f64,
 }
 
+/// Independent orbit interpolation state for one immutable product. Only
+/// the last selected stencil is retained, so memory is bounded regardless
+/// of the length of the recorded data.
+pub struct ProductSampler<'a> {
+    track: &'a ProductTrack,
+    orbit: OrbitSampler<'a>,
+}
+
+impl ProductSampler<'_> {
+    /// Evaluate the product at an arbitrary epoch. Repeated nearby queries
+    /// reuse polynomial coefficients; a gap remains an absent state.
+    ///
+    /// # Errors
+    /// Invalid time or unrepresentable interpolation.
+    pub fn state(&mut self, time_s: f64) -> Result<Option<SatelliteState>, String> {
+        let Some(clock) = interpolate_clock(&self.track.clock, time_s, self.track.max_clock_gap_s)?
+        else {
+            return Ok(None);
+        };
+        let Some((position_m, velocity_mps)) = self.orbit.at(time_s)? else {
+            return Ok(None);
+        };
+        let correction = if self.track.apply_relativistic_correction {
+            -2.0 * dot(position_m, velocity_mps) / C.powi(2)
+        } else {
+            0.0
+        };
+        checked_state(SatelliteState {
+            position_m,
+            clock_s: clock + correction,
+            group_delay_s: 0.0,
+        })
+        .map(Some)
+    }
+}
+
+pub(crate) struct TrackSampler<'a> {
+    pub(crate) truth: ProductSampler<'a>,
+    precise: Option<ProductSampler<'a>>,
+    broadcast: Option<&'a [crate::broadcast::Ephemeris]>,
+}
+
+impl TrackSampler<'_> {
+    pub(crate) const fn uses_truth(&self) -> bool {
+        self.precise.is_none() && self.broadcast.is_none()
+    }
+
+    pub(crate) fn model_state(
+        &mut self,
+        time_s: f64,
+        received_by_s: f64,
+    ) -> Result<Option<SatelliteState>, String> {
+        if !time_s.is_finite() || !received_by_s.is_finite() {
+            return Err("invalid model ephemeris epoch".into());
+        }
+        if let Some(track) = &mut self.precise {
+            track.state(time_s)
+        } else if let Some(messages) = self.broadcast {
+            crate::broadcast::select(messages, time_s, received_by_s)
+                .map(|e| checked_state(e.state(time_s)))
+                .transpose()
+        } else {
+            self.truth.state(time_s)
+        }
+    }
+}
+
+fn checked_state(state: SatelliteState) -> Result<SatelliteState, String> {
+    if state
+        .position_m
+        .into_iter()
+        .chain([state.clock_s, state.group_delay_s])
+        .all(f64::is_finite)
+    {
+        Ok(state)
+    } else {
+        Err("nonfinite satellite product state".into())
+    }
+}
+
 #[expect(
     clippy::float_cmp,
     reason = "an exact product epoch permits a one-sided interpolation stencil across a gap"
 )]
-fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint]> {
+fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<std::ops::Range<usize>> {
     if points.len() < 2 || !t.is_finite() {
         return None;
     }
@@ -239,86 +333,198 @@ fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<&[OrbitPoint
             break;
         }
     }
-    (hi - lo >= 2).then_some(&points[lo..hi])
+    (hi - lo >= 2).then_some(lo..hi)
 }
 
-/// Local polynomial position and analytic derivative in ECEF. The derivative
-/// is evaluated with the same basis, including at exact sample timestamps.
-#[must_use = "the returned orbit state may be unavailable across a gap"]
+type OrbitState = (Vec3, Vec3);
+
+struct OrbitPolynomial {
+    range: std::ops::Range<usize>,
+    origin: f64,
+    scale: f64,
+    nodes: [f64; 9],
+    coefficients: [Vec3; 9],
+}
+
+impl OrbitPolynomial {
+    fn new(points: &[OrbitPoint], range: std::ops::Range<usize>) -> Result<Self, String> {
+        let points = &points[range.clone()];
+        let n = points.len();
+        // Translation of all Newton nodes does not change divided
+        // differences. Anchor the polynomial at a fixed central node
+        // rather than the evaluation epoch so it can be reused.
+        let origin = points[n / 2].time_s;
+        let scale = (points[n - 1].time_s - points[0].time_s) / count_f64(n - 1);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("invalid orbit interpolation time scale".into());
+        }
+        let mut nodes = [0.0; 9];
+        let mut coefficients = [[0.0; 3]; 9];
+        for (i, p) in points.iter().enumerate() {
+            nodes[i] = (p.time_s - origin) / scale;
+            coefficients[i] = p.position_m;
+        }
+        for order in 1..n {
+            for i in (order..n).rev() {
+                let denominator = nodes[i] - nodes[i - order];
+                for axis in 0..3 {
+                    coefficients[i][axis] =
+                        (coefficients[i][axis] - coefficients[i - 1][axis]) / denominator;
+                }
+            }
+        }
+        if nodes[..n]
+            .iter()
+            .chain(coefficients[..n].iter().flatten())
+            .any(|v| !v.is_finite())
+        {
+            return Err("nonfinite orbit interpolation polynomial".into());
+        }
+        Ok(Self {
+            range,
+            origin,
+            scale,
+            nodes,
+            coefficients,
+        })
+    }
+
+    fn at(&self, time_s: f64) -> Result<OrbitState, String> {
+        let t = (time_s - self.origin) / self.scale;
+        let n = self.range.len();
+        let mut value = self.coefficients[n - 1];
+        let mut derivative = [0.0; 3];
+        for i in (0..n - 1).rev() {
+            let d = t - self.nodes[i];
+            for axis in 0..3 {
+                derivative[axis] = d.mul_add(derivative[axis], value[axis]);
+                value[axis] = d.mul_add(value[axis], self.coefficients[i][axis]);
+            }
+        }
+        let derivative = derivative.map(|x| x / self.scale);
+        if value.into_iter().chain(derivative).all(f64::is_finite) {
+            Ok((value, derivative))
+        } else {
+            Err("nonfinite interpolated orbit state".into())
+        }
+    }
+}
+
+struct OrbitSampler<'a> {
+    points: &'a [OrbitPoint],
+    max_gap_s: f64,
+    polynomial: Option<OrbitPolynomial>,
+}
+
+impl<'a> OrbitSampler<'a> {
+    const fn new(points: &'a [OrbitPoint], max_gap_s: f64) -> Self {
+        Self {
+            points,
+            max_gap_s,
+            polynomial: None,
+        }
+    }
+
+    fn at(&mut self, time_s: f64) -> Result<Option<OrbitState>, String> {
+        if !time_s.is_finite() || !self.max_gap_s.is_finite() || self.max_gap_s <= 0.0 {
+            return Err("invalid orbit interpolation epoch or maximum gap".into());
+        }
+        let Some(range) = stencil(self.points, time_s, self.max_gap_s) else {
+            return Ok(None);
+        };
+        if self.polynomial.as_ref().is_none_or(|p| p.range != range) {
+            self.polynomial = Some(OrbitPolynomial::new(self.points, range)?);
+        }
+        self.polynomial
+            .as_ref()
+            .ok_or("missing prepared orbit polynomial")?
+            .at(time_s)
+            .map(Some)
+    }
+}
+
+/// Local polynomial position and analytic derivative in ECEF, including
+/// at exact sample timestamps. No extrapolation across product gaps.
+///
+/// # Errors
+/// Invalid interpolation coordinates or nonfinite polynomial/state.
 pub fn interpolate_orbit(
     points: &[OrbitPoint],
     time_s: f64,
     max_gap_s: f64,
-) -> Option<(Vec3, Vec3)> {
-    let points = stencil(points, time_s, max_gap_s)?;
-    // Newton divided differences in normalized time, followed by simultaneous
-    // Horner evaluation of polynomial and derivative. O(n²), no allocation.
-    let scale = (points.last()?.time_s - points.first()?.time_s) / count_f64(points.len() - 1);
-    let mut nodes = [0.0; 9];
-    let mut coefficients = [[0.0; 3]; 9];
-    let n = points.len();
-    for (i, p) in points.iter().enumerate() {
-        nodes[i] = (p.time_s - time_s) / scale;
-        coefficients[i] = p.position_m;
-    }
-    for order in 1..n {
-        for i in (order..n).rev() {
-            let denominator = nodes[i] - nodes[i - order];
-            for axis in 0..3 {
-                coefficients[i][axis] =
-                    (coefficients[i][axis] - coefficients[i - 1][axis]) / denominator;
-            }
-        }
-    }
-    let mut value = coefficients[n - 1];
-    let mut derivative = [0.0; 3];
-    for i in (0..n - 1).rev() {
-        for axis in 0..3 {
-            derivative[axis] = f64::mul_add(derivative[axis], -nodes[i], value[axis]);
-            value[axis] = f64::mul_add(value[axis], -nodes[i], coefficients[i][axis]);
-        }
-    }
-    Some((value, derivative.map(|x| x / scale)))
+) -> Result<Option<OrbitState>, String> {
+    OrbitSampler::new(points, max_gap_s).at(time_s)
 }
 
 /// Independent linear clock interpolation with an explicit discontinuity gate.
-#[must_use = "the returned clock correction may be unavailable across a gap"]
+///
+/// # Errors
+/// Invalid time/gap or nonfinite interpolated clock.
 #[expect(
     clippy::float_cmp,
     reason = "the exact clock sample must be returned without interpolation"
 )]
-pub fn interpolate_clock(points: &[ClockPoint], time_s: f64, max_gap_s: f64) -> Option<f64> {
+pub fn interpolate_clock(
+    points: &[ClockPoint],
+    time_s: f64,
+    max_gap_s: f64,
+) -> Result<Option<f64>, String> {
+    if !time_s.is_finite() || !max_gap_s.is_finite() || max_gap_s <= 0.0 {
+        return Err("invalid clock interpolation epoch or maximum gap".into());
+    }
     let upper = points.partition_point(|p| p.time_s < time_s);
-    let b = points.get(upper)?;
-    if b.time_s == time_s {
-        return Some(b.clock_s);
+    let Some(b) = points.get(upper) else {
+        return Ok(None);
+    };
+    let value = if b.time_s == time_s {
+        b.clock_s
+    } else {
+        if upper == 0 {
+            return Ok(None);
+        }
+        let a = points[upper - 1];
+        if b.break_before || b.time_s - a.time_s > max_gap_s {
+            return Ok(None);
+        }
+        crate::numeric::lerp(
+            a.clock_s,
+            b.clock_s,
+            crate::numeric::fraction(a.time_s, b.time_s, time_s),
+        )
+    };
+    if value.is_finite() {
+        Ok(Some(value))
+    } else {
+        Err("nonfinite interpolated clock".into())
     }
-    if upper == 0 {
-        return None;
-    }
-    let a = points[upper - 1];
-    if b.break_before || b.time_s - a.time_s > max_gap_s {
-        return None;
-    }
-    let w = (time_s - a.time_s) / (b.time_s - a.time_s);
-    Some(w.mul_add(b.clock_s - a.clock_s, a.clock_s))
 }
 
 /// Evaluate at iterated transmit time, then rotate into receive-time ECEF.
+///
+/// # Errors
+/// Invalid reception geometry, or errors evaluating a satellite state.
 pub fn receive(
     time_s: f64,
     receiver: Vec3,
-    mut state: impl FnMut(f64) -> Option<SatelliteState>,
-) -> Option<SatelliteState> {
+    mut state: impl FnMut(f64) -> Result<Option<SatelliteState>, String>,
+) -> Result<Option<SatelliteState>, String> {
+    if !time_s.is_finite() || !receiver.into_iter().all(f64::is_finite) {
+        return Err("invalid satellite reception epoch or position".into());
+    }
     let mut delay = 0.075;
     let mut result = None;
     for _ in 0..3 {
-        let mut s = state(time_s - delay)?;
+        let Some(mut s) = state(time_s - delay)? else {
+            return Ok(None);
+        };
         s.position_m = rotate_z(s.position_m, -EARTH_RATE * delay);
         delay = norm(sub(s.position_m, receiver)) / C;
-        result = Some(s);
+        if !delay.is_finite() || delay <= 0.0 {
+            return Err("invalid satellite propagation delay".into());
+        }
+        result = Some(checked_state(s)?);
     }
-    result
+    Ok(result)
 }
 
 #[derive(Debug, Clone, Copy)]
