@@ -2,6 +2,7 @@
 # Compare two release binaries using deterministic paired simulation workloads.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source-path=SCRIPTDIR
 # shellcheck source=benchmark-common.sh
 source "$script_dir/benchmark-common.sh"
 if [[ $# -lt 3 ]]; then

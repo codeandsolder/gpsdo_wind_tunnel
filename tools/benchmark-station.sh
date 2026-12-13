@@ -3,6 +3,7 @@
 # files remain on the host; no network access or archive redistribution.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source-path=SCRIPTDIR
 # shellcheck source=benchmark-common.sh
 source "$script_dir/benchmark-common.sh"
 if [[ $# -lt 9 ]]; then
@@ -39,7 +40,7 @@ run() {
     case "$workload" in
         station) args=(station-observations "$sp3" "$clk" "$bia" "$antex" "$options" "$output");;
         profile) args=(station-signal-profile "$sp3" "$clk" "$options" "$output/profile.json");;
-        calibration) args=(calibrate-rinex "$first" "$second" "$period" 1,2,5,10,30,60 "$output/calibration.json");;
+        calibration) args=(calibrate-rinex "$first" "$second" "$period" "1,2,5,10,30,60" "$output/calibration.json");;
         *) return 2;;
     esac
     benchmark_measure STATION_BENCH "$workload" "$revision" "$repeat" "$work/timing" \

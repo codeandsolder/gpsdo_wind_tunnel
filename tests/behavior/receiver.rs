@@ -1,7 +1,7 @@
 use super::fixtures::{no_noise, short_scenario};
 use gpsdo_wind_tunnel::{
     config::{ControlMode, ObservationMode, Outage, Receiver, RfStage, Scenario},
-    rx::{GnssReceiver, Observation, ReceiverEpoch, rf_budget, solve},
+    rx::{GnssReceiver, Observation, ReceiverEpoch, TimingReceiver, rf_budget, solve},
     sim::run,
 };
 

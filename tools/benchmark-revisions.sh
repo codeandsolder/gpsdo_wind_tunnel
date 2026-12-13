@@ -3,6 +3,7 @@
 # compiler cache, then measure both on the same host.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source-path=SCRIPTDIR
 # shellcheck source=benchmark-common.sh
 source "$script_dir/benchmark-common.sh"
 if [[ $# -lt 2 ]]; then
