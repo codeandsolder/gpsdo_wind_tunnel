@@ -3,7 +3,7 @@
 //! measured delay); a missing applicable bias is not treated as zero.
 use crate::ephemeris::Epoch;
 use crate::orbit::C;
-use crate::text_input::next_lossy_line;
+use crate::text_input::Records;
 use std::collections::BTreeMap;
 use std::io::BufRead;
 
@@ -42,15 +42,15 @@ fn epoch(value: &str) -> Result<Epoch, String> {
     Epoch::year_day(year, day, sec)
 }
 impl BiasTable {
-    pub(crate) fn parse(mut reader: impl BufRead, origin: Epoch) -> Result<Self, String> {
+    pub(crate) fn parse(reader: impl BufRead, origin: Epoch) -> Result<Self, String> {
         let mut absolute = false;
         let mut gps = false;
         let mut model = String::new();
         let mut clock_reference = None;
         let mut section = false;
         let mut entries = BTreeMap::<String, BTreeMap<String, Vec<Entry>>>::new();
-        let mut bytes = Vec::new();
-        while let Some(line) = next_lossy_line(&mut reader, &mut bytes)? {
+        let mut reader = Records::new(reader);
+        while let Some(line) = reader.next_lossy()? {
             let line = line.as_ref();
             let fields: Vec<_> = line.split_ascii_whitespace().collect();
             match fields.as_slice() {

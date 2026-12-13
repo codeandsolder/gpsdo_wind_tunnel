@@ -1,7 +1,7 @@
 //! Shared streaming RINEX 3 GPS observation decoder.
 use crate::ephemeris::{Epoch, GpsPrn, parse_epoch_fields};
 use crate::numeric::fortran_f64;
-use crate::text_input::next_line;
+use crate::text_input::Records;
 use std::io::BufRead;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -107,11 +107,7 @@ fn select_observables(
     })
 }
 
-fn header(
-    first: &str,
-    lines: &mut impl Iterator<Item = std::io::Result<String>>,
-    signals: &[String; 2],
-) -> Result<Header, String> {
+fn check_version(first: &str) -> Result<(), String> {
     let version = first
         .get(..9)
         .ok_or("missing RINEX version")?
@@ -121,16 +117,19 @@ fn header(
     if !(3.0..4.0).contains(&version) || first.as_bytes().get(20) != Some(&b'O') {
         return Err("expected RINEX 3 observation file".into());
     }
+    Ok(())
+}
+
+fn header(reader: &mut Records<impl BufRead>, signals: &[String; 2]) -> Result<Header, String> {
     let mut types = Vec::new();
     let mut count = None;
     let mut active = b' ';
     let mut gps = false;
     let mut dbhz = false;
     let mut metadata = Metadata::default();
-    for line in lines {
-        let line = line.map_err(|e| e.to_string())?;
+    while let Some(line) = reader.next_text()? {
         let label = line.get(60..).unwrap_or("").trim();
-        let data = line.get(..60).unwrap_or(&line);
+        let data = line.get(..60).unwrap_or(line);
         match label {
             "SYS / # / OBS TYPES" => {
                 let system = *line
@@ -237,19 +236,20 @@ fn observation(line: &str, h: &Header, sat: GpsPrn) -> Result<SatelliteObservati
 /// Malformed header, observation record, unsupported data convention or
 /// a consumer error.
 pub fn read_observations(
-    mut reader: impl BufRead,
+    reader: impl BufRead,
     signals: &[String; 2],
     mut event: impl FnMut(Event<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut line = String::new();
+    let mut reader = Records::new(reader);
     let mut observations = Vec::new();
     let mut h = None::<Header>;
-    while next_line(&mut reader, &mut line)? {
+    while let Some(line) = reader.next_text()? {
         if line
             .get(60..)
             .is_some_and(|v| v.trim() == "RINEX VERSION / TYPE")
         {
-            let parsed = header(&line, &mut reader.by_ref().lines(), signals)?;
+            check_version(line)?;
+            let parsed = header(&mut reader, signals)?;
             event(Event::Header(parsed.metadata.clone()))?;
             h = Some(parsed);
             continue;
@@ -286,7 +286,7 @@ pub fn read_observations(
             }
             event(Event::Break)?;
             for _ in 0..count {
-                if !next_line(&mut reader, &mut line)? {
+                if reader.next_text()?.is_none() {
                     return Err("truncated RINEX event".into());
                 }
             }
@@ -296,9 +296,9 @@ pub fn read_observations(
         observations.clear();
         let mut seen = [false; GpsPrn::SLOTS];
         for _ in 0..count {
-            if !next_line(&mut reader, &mut line)? {
-                return Err("truncated RINEX satellite epoch".into());
-            }
+            let line = reader
+                .next_text()?
+                .ok_or("truncated RINEX satellite epoch")?;
             let sat_bytes = line.as_bytes();
             if sat_bytes.len() < 3
                 || !sat_bytes[0].is_ascii_uppercase()
@@ -314,7 +314,7 @@ pub fn read_observations(
             if std::mem::replace(&mut seen[sat.index()], true) {
                 return Err("duplicate GPS satellite record".into());
             }
-            observations.push(observation(&line, h, sat)?);
+            observations.push(observation(line, h, sat)?);
         }
         event(Event::Epoch {
             time,

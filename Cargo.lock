@@ -161,6 +161,7 @@ dependencies = [
 name = "gpsdo_wind_tunnel"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "ndarray",
  "ndarray-npy",
  "num-traits",
