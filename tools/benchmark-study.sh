@@ -14,8 +14,50 @@ trap 'rm -rf -- "$work"' EXIT
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 jq -n '{duration_s:200000,warmup_s:20000}' > "$work/l1.json"
 jq '.duration_s=86400 | .warmup_s=7200' "$repo/examples/multiband.json" > "$work/multiband.json"
+# Joint position solve with a surveyed-position offset, using the same
+# three-band front end and nominal constellation.
+jq '.rx.estimate_position=true | .site.survey_error_m=[15,-20,10]' "$work/multiband.json" > "$work/position.json"
+# Generate synthetic sampled ECEF products. This exercises the recorded
+# interpolation path without downloading or redistributing station data.
+jq -n '
+    def tau: 6.283185307179586;
+    def orbit($id; $t):
+        ((($id / 4 | floor) * tau) / 6) as $node
+        | (($id % 4) * tau / 4 + ($id / 4 | floor) * tau / 24 + $t * (tau / 43082)) as $a
+        | ($node - $t * 7.2921151467e-5) as $theta
+        | (26560000 * ($a | cos)) as $x
+        | (26560000 * ($a | sin) * (55 * tau / 360 | cos)) as $y
+        | [$x * ($theta | cos) - $y * ($theta | sin),
+           $x * ($theta | sin) + $y * ($theta | cos),
+           26560000 * ($a | sin) * (55 * tau / 360 | sin)];
+    {duration_s:21600,warmup_s:1800,sky:{recorded:{
+        epoch_label:"synthetic benchmark ECEF",start_offset_s:1,
+        tracks:[range(0;24) as $id |
+            {name:("G" + (("0" + (($id+1)|tostring))[-2:])),
+             truth:{orbit:[range(-900;22501;300) as $t |
+                          {time_s:$t,position_m:orbit($id;$t)}],
+                    clock:[range(-900;22501;300) as $t |
+                           {time_s:$t,clock_s:0}],
+                    max_orbit_gap_s:300,max_clock_gap_s:300,
+                    apply_relativistic_correction:true},
+             model:{kind:"truth"}}]
+    }}}' > "$work/recorded.json"
+# Explicitly synthetic receiver-output replay, including deterministic gaps.
+jq -n '
+    def phase($t): 1e-9 * ($t / 60 | sin);
+    {duration_s:86400,warmup_s:7200,rx:{source:{kind:"replay",trace:{
+        label:"synthetic benchmark replay",reference:"synthetic clock",
+        epoch_label:"synthetic seconds",provenance:"generated sine and gaps",
+        period_s:1,start_s:0,phase_sigma_s:1e-9,rate_sigma:1e-11,
+        samples:[range(0;86401) as $t |
+            if $t % 300 == 0 then {kind:"missing"}
+            elif $t % 300 == 1 then {kind:"phase",error_s:phase($t)}
+            else {kind:"phase_and_rate",error_s:phase($t),
+                  rate_error:(phase($t)-phase($t-1))} end]
+    }}}}' > "$work/replay.json"
 jq -n '{seeds:[1,2,3,4],taus_s:[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000],interventions:[],pair_interactions:false,grid:[],pareto_metrics:[]}' > "$work/study.json"
 jq '.seeds=[1,2]' "$work/study.json" > "$work/multi-study.json"
+jq '.taus_s |= map(select(. <= 5000))' "$work/multi-study.json" > "$work/recorded-study.json"
 printf 'BENCH,workload,revision,repeat,elapsed_s,user_s,system_s,peak_rss_kib\n'
 run() {
     local workload=$1 revision=$2 repeat=$3 bin=$4 study=$5
@@ -31,9 +73,12 @@ run() {
 }
 # Alternate ordering to reduce warm-machine and background-load bias.
 for repeat in 1 2 3; do
-    for workload in l1 multiband; do
-        study=study
-        [[ $workload != multiband ]] || study=multi-study
+    for workload in l1 multiband position recorded replay; do
+        case "$workload" in
+            l1|replay) study=study ;;
+            recorded) study=recorded-study ;;
+            *) study=multi-study ;;
+        esac
         if (( repeat % 2 == 1 )); then
             run "$workload" base "$repeat" "$base" "$study"
             run "$workload" candidate "$repeat" "$candidate" "$study"
