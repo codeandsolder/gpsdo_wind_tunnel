@@ -246,6 +246,27 @@ impl PatternReader {
     }
 }
 
+// ANTEX labels are physical byte columns, even in historical files
+// containing non-UTF8 comments. Inspect only the label before deciding
+// whether an otherwise irrelevant grid row needs text decoding.
+fn record_label(bytes: &[u8]) -> &str {
+    std::str::from_utf8(
+        bytes
+            .get(60..80)
+            .or_else(|| bytes.get(60..))
+            .unwrap_or_default(),
+    )
+    .unwrap_or_default()
+    .trim_ascii()
+}
+
+fn antenna_boundary(label: &str) -> bool {
+    matches!(
+        label,
+        "START OF ANTENNA" | "TYPE / SERIAL NO" | "END OF ANTENNA"
+    )
+}
+
 impl Antennas {
     pub(crate) fn parse(
         mut reader: impl BufRead,
@@ -264,24 +285,8 @@ impl Antennas {
         };
         let mut bytes = Vec::new();
         while next_bytes_line(&mut reader, &mut bytes)? {
-            // Fixed-column labels are ASCII even when a historical
-            // comment contains non-UTF8 bytes. Most receiver grid rows
-            // are irrelevant to the requested antenna; skip decoding.
-            let label = std::str::from_utf8(
-                bytes
-                    .get(60..80)
-                    .or_else(|| bytes.get(60..))
-                    .unwrap_or_default(),
-            )
-            .unwrap_or_default()
-            .trim_ascii();
-            if !in_header
-                && !wanted
-                && !matches!(
-                    label,
-                    "START OF ANTENNA" | "TYPE / SERIAL NO" | "END OF ANTENNA"
-                )
-            {
+            let label = record_label(&bytes);
+            if !in_header && !wanted && !antenna_boundary(label) {
                 continue;
             }
             let line = lossy_text(&bytes);
@@ -347,22 +352,7 @@ impl Antennas {
                 "END OF ANTENNA" => {
                     let a = current.take().ok_or("unmatched ANTEX end")?;
                     wanted = false;
-                    if a.patterns.is_empty() {
-                        continue;
-                    }
-                    // Ignore incompatible historical records, but require the
-                    // requested calibration release for any selected interval.
-                    if a.model != model {
-                        continue;
-                    }
-                    if a.start_s > a.end_s {
-                        return Err("invalid ANTEX validity interval".into());
-                    }
-                    if a.serial.len() == 3 && a.serial.starts_with('G') && a.svn.starts_with('G') {
-                        out.satellites.entry(a.serial.clone()).or_default().push(a);
-                    } else {
-                        out.receivers.push(a);
-                    }
+                    out.insert(a, model)?;
                 }
                 _ => patterns.consume(label, data, line, &mut current)?,
             }
@@ -373,6 +363,23 @@ impl Antennas {
             );
         }
         Ok(out)
+    }
+
+    fn insert(&mut self, a: Antenna, model: &str) -> Result<(), String> {
+        // Ignore incompatible historical records, but require the
+        // requested calibration release for any selected interval.
+        if a.patterns.is_empty() || a.model != model {
+            return Ok(());
+        }
+        if a.start_s > a.end_s {
+            return Err("invalid ANTEX validity interval".into());
+        }
+        if a.serial.len() == 3 && a.serial.starts_with('G') && a.svn.starts_with('G') {
+            self.satellites.entry(a.serial.clone()).or_default().push(a);
+        } else {
+            self.receivers.push(a);
+        }
+        Ok(())
     }
 
     fn satellite(&self, sat: &str, time_s: f64) -> Option<&Antenna> {
