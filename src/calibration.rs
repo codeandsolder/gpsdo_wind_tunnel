@@ -40,9 +40,30 @@ pub fn multipath_combinations(
     carrier_m: [f64; 2],
     frequency_hz: [f64; 2],
 ) -> [f64; 2] {
-    let a = frequency_hz.map(ionosphere_scale);
-    let iono_free = (carrier_m[0] - carrier_m[1]) * 2.0 / (a[0] - a[1]);
-    std::array::from_fn(|i| f64::mul_add(a[i], iono_free, code_m[i] - carrier_m[i]))
+    MultipathCombination::new(frequency_hz).evaluate(code_m, carrier_m)
+}
+
+#[derive(Clone, Copy)]
+struct MultipathCombination {
+    dispersive: [f64; 2],
+    difference: f64,
+}
+
+impl MultipathCombination {
+    fn new(frequency_hz: [f64; 2]) -> Self {
+        let dispersive = frequency_hz.map(ionosphere_scale);
+        Self {
+            dispersive,
+            difference: dispersive[0] - dispersive[1],
+        }
+    }
+
+    fn evaluate(self, code_m: [f64; 2], carrier_m: [f64; 2]) -> [f64; 2] {
+        let iono_free = (carrier_m[0] - carrier_m[1]) * 2.0 / self.difference;
+        std::array::from_fn(|i| {
+            f64::mul_add(self.dispersive[i], iono_free, code_m[i] - carrier_m[i])
+        })
+    }
 }
 
 fn summary(stats: Bivariate) -> Result<CovarianceSummary, String> {
@@ -110,6 +131,7 @@ struct LagAccumulator {
 struct Analyzer {
     cfg: CalibrationConfig,
     frequency: [f64; 2],
+    combination: MultipathCombination,
     origin: Option<Epoch>,
     last_epoch: Option<i64>,
     history: [VecDeque<Point>; GpsPrn::SLOTS],
@@ -154,6 +176,7 @@ impl Analyzer {
         Ok(Self {
             cfg,
             frequency,
+            combination: MultipathCombination::new(frequency),
             origin: None,
             last_epoch: None,
             history: std::array::from_fn(|_| VecDeque::new()),
@@ -212,7 +235,7 @@ impl Analyzer {
             return Ok(());
         }
         let phase = std::array::from_fn(|i| phase_cycles[i] * C / self.frequency[i]);
-        let mp = multipath_combinations(code, phase, self.frequency);
+        let mp = self.combination.evaluate(code, phase);
         if !mp.iter().all(|v| v.is_finite()) {
             return Err(format!("nonfinite multipath combination for {sat}"));
         }

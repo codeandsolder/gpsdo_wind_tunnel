@@ -536,3 +536,40 @@ fn rinex_epoch_decoder_preserves_selected_fields_and_document_boundaries() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn station_antenna_parser_rejects_malformed_azimuth_and_duplicate_noazi()
+-> Result<(), Box<dyn std::error::Error>> {
+    let StationFixture {
+        sp3,
+        clk,
+        bias,
+        antex,
+        rinex,
+        options,
+    } = station_fixture()?;
+    // The test receiver and satellites are azimuth-independent. Inject
+    // malformed grid records that must not become usable corrections.
+    for replacement in [
+        "   NOAZI   0.0   0.0\n   NOAZI   0.0   0.0\n",
+        "   NOAZI   0.0   0.0\n     NaN   0.0   0.0\n",
+        "   NOAZI\n   NOAZI   0.0   0.0\n",
+    ] {
+        let malformed = antex.replacen("   NOAZI   0.0   0.0\n", replacement, 1);
+        assert!(
+            analyze(
+                Inputs {
+                    sp3: &sp3,
+                    clock: &clk,
+                    bias: &bias,
+                    antenna: &malformed
+                },
+                options.clone(),
+                [Cursor::new(&rinex)],
+                Vec::new()
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}

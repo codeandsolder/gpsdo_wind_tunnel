@@ -80,10 +80,29 @@ impl Pattern {
         Some((upper - lower).mul_add(azimuth_fraction, lower))
     }
 
-    fn correction_m(&self, ray_body: Vec3) -> Option<f64> {
-        let zenith = ray_body[2].clamp(-1.0, 1.0).acos().to_degrees();
-        let azimuth = ray_body[1].atan2(ray_body[0]).to_degrees();
-        Some(-dot(self.offset_m, ray_body) + self.pcv_m(zenith, azimuth)?)
+    fn correction_m(&self, ray: PatternRay) -> Option<f64> {
+        Some(-dot(self.offset_m, ray.direction) + self.pcv_m(ray.zenith_deg, ray.azimuth_deg)?)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PatternRay {
+    direction: Vec3,
+    zenith_deg: f64,
+    azimuth_deg: f64,
+}
+
+impl PatternRay {
+    fn new(direction: Vec3, patterns: [&Pattern; 2]) -> Self {
+        Self {
+            direction,
+            zenith_deg: direction[2].clamp(-1.0, 1.0).acos().to_degrees(),
+            azimuth_deg: if patterns.iter().any(|p| p.dazi > 0.0) {
+                direction[1].atan2(direction[0]).to_degrees()
+            } else {
+                0.0
+            },
+        }
     }
 }
 
@@ -194,12 +213,19 @@ impl PatternReader {
                 if let Some((_, p)) = &mut self.freq {
                     let prefix = line.get(..8).unwrap_or(line).trim();
                     if prefix == "NOAZI" {
+                        if !p.noazi.is_empty() {
+                            return Err("duplicate ANTEX NOAZI row".into());
+                        }
                         p.noazi = numbers(line.get(8..).ok_or("truncated ANTEX NOAZI")?)?
                             .into_iter()
                             .map(|v| v * 1e-3)
                             .collect();
+                        if p.noazi.is_empty() {
+                            return Err("empty ANTEX NOAZI row".into());
+                        }
                     } else if let Ok(az) = prefix.parse::<f64>() {
-                        if p.dazi <= 0.0
+                        if !az.is_finite()
+                            || p.dazi <= 0.0
                             || (count_f64(p.azimuth.len())).mul_add(-p.dazi, az).abs() > 1e-7
                         {
                             return Err("unordered ANTEX azimuth grid".into());
@@ -366,14 +392,23 @@ impl Antennas {
         } = geometry;
         let antenna = self.satellite(sat, time_s)?;
         let receiver = self.receiver(serial, time_s)?;
-        let receiver_ray = local.project(ray);
-        let satellite_ray = body.project(scale(ray, -1.0));
+        let bands = [band(&signals[0])?, band(&signals[1])?];
+        let sat_patterns = [
+            antenna.patterns.get(bands[0])?,
+            antenna.patterns.get(bands[1])?,
+        ];
+        let rx_patterns = [
+            receiver.patterns.get(bands[0])?,
+            receiver.patterns.get(bands[1])?,
+        ];
+        let receiver_ray = PatternRay::new(local.project(ray), rx_patterns);
+        let satellite_ray = PatternRay::new(body.project(scale(ray, -1.0)), sat_patterns);
+        let arp = dot(arp_neu, receiver_ray.direction);
         let mut result = [0.0; 2];
         for i in 0..2 {
-            let f = band(&signals[i])?;
-            result[i] = antenna.patterns.get(f)?.correction_m(satellite_ray)?
-                + receiver.patterns.get(f)?.correction_m(receiver_ray)?
-                - dot(arp_neu, receiver_ray);
+            result[i] = sat_patterns[i].correction_m(satellite_ray)?
+                + rx_patterns[i].correction_m(receiver_ray)?
+                - arp;
         }
         Some(result)
     }

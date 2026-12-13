@@ -1205,3 +1205,42 @@ fn welch_rescaling_preserves_power_and_cross_terms_across_changing_windows() -> 
     assert!((coherence - cross_power.powi(2) / (input_power * output_power)).abs() < 1e-12);
     Ok(())
 }
+
+#[test]
+fn precise_clock_import_preserves_unsorted_records_and_rejects_duplicate_epochs()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
+    let sp3 = include_str!("fixtures/code-g01.sp3");
+    let clock = include_str!("fixtures/code-g01.clk");
+    let read = |clock| {
+        import_products(
+            PreciseInput {
+                sp3,
+                clock: Some(clock),
+            },
+            ModelInput::Truth,
+        )
+    };
+    let reference = read(clock)?;
+    let (header, records) = clock
+        .split_once("END OF HEADER\n")
+        .ok_or("missing CLK fixture header")?;
+    let reverse = records.lines().rev().collect::<Vec<_>>().join("\n");
+    let reversed = format!("{header}END OF HEADER\n{reverse}\n");
+    let reordered = read(&reversed)?;
+    assert_eq!(
+        serde_json::to_value(reference).map_err(|e| e.to_string())?,
+        serde_json::to_value(reordered).map_err(|e| e.to_string())?
+    );
+    let duplicate = format!(
+        "{clock}{}",
+        records
+            .lines()
+            .next()
+            .ok_or("missing CLK fixture records")?
+    );
+    assert!(read(&duplicate).is_err());
+    let invalid = clock.replacen("AS G01", "AS G00", 1);
+    assert!(read(&invalid).is_err());
+    Ok(())
+}
