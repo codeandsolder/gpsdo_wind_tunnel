@@ -9,13 +9,13 @@ base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$(realpath "$3")
 shift 3
-workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid)
+workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid)
 if [[ $# -gt 0 ]]; then
     workloads=("$@")
 fi
 for workload in "${workloads[@]}"; do
     case "$workload" in
-        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid) ;;
+        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid) ;;
         *) echo "unknown workload: $workload" >&2; exit 2 ;;
     esac
 done
@@ -87,6 +87,11 @@ jq '.grid=[{path:"/controller/natural_period_s",values:[900,1800,3600]},
     | .interventions=[{name:"sample edit",changes:[{operation:"set",path:"/rx/source/trace/samples/1/error_s",value:0}]}]'     "$work/multi-study.json" > "$work/replay-grid-study.json"
 jq '.grid=[{path:"/controller/natural_period_s",values:[900,1800]},
            {path:"/sky/ephemeris_sigma_m",values:[0.5,1.0]}]'     "$work/recorded-study.json" > "$work/recorded-grid-study.json"
+# A single-seed grid exposes idle worker capacity in the former scheduler.
+jq '.duration_s=43200 | .warmup_s=3600' "$work/l1.json" > "$work/single-seed-grid.json"
+jq '.seeds=[1] | .taus_s |= map(select(. <= 10000)) |
+    .grid=[{path:"/controller/natural_period_s",values:[900,1200,1800,3600]},
+           {path:"/oscillator/white_fm_1s",values:[1e-11,2e-11]}]'     "$work/study.json" > "$work/single-seed-grid-study.json"
 printf 'BENCH,workload,revision,repeat,elapsed_s,user_s,system_s,peak_rss_kib\n'
 run() {
     local workload=$1 revision=$2 repeat=$3 bin=$4 study=$5
@@ -109,7 +114,7 @@ for repeat in 1 2 3; do
         case "$workload" in
             l1|replay) study=study ;;
             recorded|recorded-model) study=recorded-study ;;
-            replay-grid|recorded-grid) study="$workload-study" ;;
+            replay-grid|recorded-grid|single-seed-grid) study="$workload-study" ;;
             *) study=multi-study ;;
         esac
         if (( repeat % 2 == 1 )); then
