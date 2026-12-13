@@ -2024,3 +2024,61 @@ fn streamed_spectra_match_materialized_trace_with_multirate_latency_and_outages(
     );
     Ok(())
 }
+
+#[test]
+fn orbit_sampler_selects_nearest_nodes_at_irregular_stencil_boundaries() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ClockPoint, OrbitPoint, ProductTrack, interpolate_orbit};
+    // Deliberately non-polynomial orbit data makes a wrong stencil
+    // observable, rather than allowing every stencil to fit a parabola.
+    let times = [
+        0.0, 7.0, 20.0, 28.0, 45.0, 63.0, 70.0, 79.0, 92.0, 108.0, 123.0, 137.0, 146.0, 161.0,
+        177.0, 189.0, 202.0, 220.0, 250.0, 269.0, 280.0, 300.0,
+    ];
+    let track = ProductTrack {
+        orbit: times
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| OrbitPoint {
+                time_s: t,
+                position_m: [
+                    f64::sin(t).mul_add(100.0, 26e6),
+                    t * 1000.0,
+                    f64::cos(t) * 300.0,
+                ],
+                break_before: i == 17,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        clock: times
+            .iter()
+            .map(|&t| ClockPoint {
+                time_s: t,
+                clock_s: 0.0,
+                break_before: false,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        max_orbit_gap_s: 40.0,
+        max_clock_gap_s: 40.0,
+        apply_relativistic_correction: false,
+    };
+    let mut sampler = track.sampler();
+    let mut queries: Vec<_> = (0..=1200).map(|i| f64::from(i) * 0.25).collect();
+    // Exact ties and their adjacent representable points, in both
+    // directions; include gaps, exact product points and reversed jumps.
+    for pair in times.windows(10) {
+        let tie = pair[0].midpoint(pair[9]);
+        queries.extend([tie.next_down(), tie, tie.next_up()]);
+    }
+    queries.extend(times);
+    queries.extend([-1.0, 301.0]);
+    let reversed = queries.iter().rev().copied().collect::<Vec<_>>();
+    queries.extend(reversed);
+    for t in queries {
+        let expected = interpolate_orbit(&track.orbit, t, track.max_orbit_gap_s)?
+            .map(|(p, _)| p.map(f64::to_bits));
+        let actual = sampler.state(t)?.map(|p| p.position_m.map(f64::to_bits));
+        assert_eq!(actual, expected, "time {t}");
+    }
+    Ok(())
+}

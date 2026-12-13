@@ -52,7 +52,7 @@ impl BiasTable {
         let mut bytes = Vec::new();
         while let Some(line) = next_lossy_line(&mut reader, &mut bytes)? {
             let line = line.as_ref();
-            let fields: Vec<_> = line.split_whitespace().collect();
+            let fields: Vec<_> = line.split_ascii_whitespace().collect();
             match fields.as_slice() {
                 ["BIAS_MODE", "ABSOLUTE"] => absolute = true,
                 ["TIME_SYSTEM", "G" | "GPS"] => gps = true,
