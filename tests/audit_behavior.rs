@@ -1191,17 +1191,17 @@ fn welch_rescaling_preserves_power_and_cross_terms_across_changing_windows() -> 
     )?;
     assert_eq!(spectrum.candidate_segments, 5);
     assert_eq!(spectrum.accepted_segments, 4);
-    let expected_x = (1.0 + 64.0 + 256.0) / 8.0;
-    let expected_y = (4.0 + 1.0 + 16.0) / 8.0;
-    let expected_xy = (2.0 + 8.0 - 64.0) / 8.0;
+    let input_power = (1.0 + 64.0 + 256.0) / 8.0;
+    let output_power = (4.0 + 1.0 + 16.0) / 8.0;
+    let cross_power: f64 = (2.0 + 8.0 - 64.0) / 8.0;
     let power = |values: &[f64]| values.iter().sum::<f64>() * spectrum.resolution_hz;
-    assert!((power(&spectrum.auto[0].density) - expected_x).abs() < 1e-12);
-    assert!((power(&spectrum.auto[1].density) - expected_y).abs() < 1e-12);
-    assert!((power(&spectrum.cross[0].real) - expected_xy).abs() < 1e-12);
+    assert!((power(&spectrum.auto[0].density) - input_power).abs() < 1e-12);
+    assert!((power(&spectrum.auto[1].density) - output_power).abs() < 1e-12);
+    assert!((power(&spectrum.cross[0].real) - cross_power).abs() < 1e-12);
     let bin = n / 4;
     let transfer = spectrum.cross[0].transfer_real[bin].ok_or("missing transfer")?;
     let coherence = spectrum.cross[0].coherence[bin].ok_or("missing coherence")?;
-    assert!((transfer - expected_xy / expected_x).abs() < 1e-12);
-    assert!((coherence - expected_xy * expected_xy / (expected_x * expected_y)).abs() < 1e-12);
+    assert!((transfer - cross_power / input_power).abs() < 1e-12);
+    assert!((coherence - cross_power.powi(2) / (input_power * output_power)).abs() < 1e-12);
     Ok(())
 }
