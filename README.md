@@ -15,7 +15,7 @@ cargo run --release --locked -- study examples/baseline.json examples/study.json
 cargo run --release --locked -- study examples/baseline.json examples/controller-grid.json results/grid
 ```
 
-All configuration fields use SI units unless the name indicates otherwise. Partial JSON objects inherit defaults; unknown fields fail rather than silently changing the experiment. Output includes resolved configuration, trace.csv and metrics.json or results.json/ranking.csv. Study changes use typed JSON-pointer operations: `{"operation":"scale","path":"/oscillator/white_fm_1s","factor":0.5}` or `{"operation":"set","path":"/controller/mode","value":"kalman"}`. They can target numeric, categorical or composite configuration values, including a particular RF stage. The sign of an improvement is baseline minus intervention; a negative value means the intervention made things worse. Compare rankings at each tau, not just a scalar aggregate. Set pair_interactions to true to measure synergy or antagonism between changes. The study field `max_parallel_simulations` (default 4) limits total concurrent simulations across seeds and intervention variants, also bounded by available CPUs; variant batches share immutable recorded data and retain declaration order.
+All configuration fields use SI units unless the name indicates otherwise. Partial JSON objects inherit defaults; unknown fields fail rather than silently changing the experiment. Output includes resolved configuration, trace.csv and metrics.json or results.json/ranking.csv. The run command streams trace rows while accumulating metrics; completed output files are staged before publication. The spectrum command accumulates overlapping windows directly, with memory bounded by window dimensions and receiver latency rather than trace length. Study changes use typed JSON-pointer operations: `{"operation":"scale","path":"/oscillator/white_fm_1s","factor":0.5}` or `{"operation":"set","path":"/controller/mode","value":"kalman"}`. They can target numeric, categorical or composite configuration values, including a particular RF stage. The sign of an improvement is baseline minus intervention; a negative value means the intervention made things worse. Compare rankings at each tau, not just a scalar aggregate. Set pair_interactions to true to measure synergy or antagonism between changes. The study field `max_parallel_simulations` (default 4) limits total concurrent simulations across seeds and intervention variants, also bounded by available CPUs; variant batches share immutable recorded data and retain declaration order.
 
 ## Modeling boundary
 
@@ -82,7 +82,7 @@ tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch [WORKLOAD ..
 
 For already-built release binaries, use
 `tools/benchmark-study.sh BASE_BINARY CANDIDATE_BINARY /path/to/benchmark-scratch`.
-The harness runs eleven deterministic workloads three times each, alternating
+The harness runs thirteen deterministic workloads three times each, alternating
 revision order: four-seed 200,000-step L1, two-seed 86,400-step three-band,
 the same three-band workload with joint position estimation, two-seed
 21,600-step sampled ECEF orbit/clock products (with both identical and
@@ -90,8 +90,9 @@ distinct model products), and four-seed 86,400-step
 receiver replay with gaps. Two additional grid studies vary controller and
 measurement parameters while retaining a full-day replay or dense five-second
 clock products. A single-seed eight-variant grid measures study-level
-parallelism. Standalone L1 and replay spectrum runs use 1,024-sample
-Welch windows and compare normalized auto/cross spectral differences.
+parallelism. Standalone L1 and replay runs measure full CSV output, and
+standalone spectrum runs use 1,024-sample Welch windows and compare
+normalized auto/cross spectral differences.
 Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints
 elapsed/user/system seconds, peak RSS in KiB, and representative physical
