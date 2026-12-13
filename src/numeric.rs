@@ -306,6 +306,42 @@ mod tests {
     use super::Bivariate;
 
     #[test]
+    fn scientific_fields_accept_decimal_and_fortran_exponents_and_reject_invalid_values()
+    -> Result<(), String> {
+        use super::fortran_f64;
+        for (text, expected) in [
+            (" +1234.56789 ", 1234.56789_f64),
+            ("-.125D+3", -125.0),
+            ("1.18320145736e-04", 0.000_118_320_145_736),
+            ("1.18320145736E-04", 0.000_118_320_145_736),
+            ("1.18320145736d-04", 0.000_118_320_145_736),
+            ("2.2250738585072014E-308", f64::MIN_POSITIVE),
+            ("4.9406564584124654D-324", f64::from_bits(1)),
+            ("9007199254740993", 9_007_199_254_740_992.0),
+            ("-0D+10", -0.0),
+            ("1e-9999", 0.0),
+        ] {
+            let actual = fortran_f64(text, "scientific field")?;
+            assert_eq!(
+                actual.is_sign_negative(),
+                expected.is_sign_negative(),
+                "{text}"
+            );
+            assert!(
+                actual.to_bits().abs_diff(expected.to_bits()) <= 1,
+                "{text}: {actual}"
+            );
+        }
+        for text in [
+            "", " ", "+", ".", "1.2.3", "1D", "1e+", "1D2E3", "123junk", "1_000", "NaN", "-inf",
+            "1D9999", "1e309",
+        ] {
+            assert!(fortran_f64(text, "scientific field").is_err(), "{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bivariate_regression_and_correlation_survive_incompatible_physical_scales()
     -> Result<(), String> {
         let mut stats = Bivariate::default();
