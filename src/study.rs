@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn shared_propagation_preserves_independent_seed_results_across_blocks() -> Result<(), String> {
-        use super::{Executor, Scenario, ValidatedScenario, simulate_metrics_validated};
+        use super::Scenario;
         use crate::config::Outage;
         let mut cfg = Scenario {
             duration_s: 200.0,
@@ -758,21 +758,26 @@ mod tests {
         modified.oscillator.white_fm_1s *= 0.5;
         let mut different = cfg.clone();
         different.sky.orbit_phase_deg += 1.0;
-        let a = ValidatedScenario::new(&cfg)?;
-        let b = ValidatedScenario::new(&modified)?;
-        let c = ValidatedScenario::new(&different)?;
+        compare_shared_ensemble(&[cfg, modified, different], &[0.2, 1.0, 2.0])
+    }
+
+    fn compare_shared_ensemble(scenarios: &[super::Scenario], taus: &[f64]) -> Result<(), String> {
+        use super::{Executor, ValidatedScenario, simulate_metrics_validated};
+        let scenarios = scenarios
+            .iter()
+            .map(ValidatedScenario::new)
+            .collect::<Result<Vec<_>, _>>()?;
         let seeds = [7, 9];
-        let taus = [0.2, 1.0, 2.0];
         let executor = Executor {
             seeds: &seeds,
-            taus: &taus,
+            taus,
             workers: 4,
         };
-        let scenarios = [a, b, c];
         let actual = executor.run(&scenarios)?;
         for (scenario, ensemble) in scenarios.into_iter().zip(actual) {
             for (seed, result) in seeds.into_iter().zip(ensemble) {
-                let expected = simulate_metrics_validated(scenario.with_seed(seed), &taus, None)?;
+                let expected = simulate_metrics_validated(scenario.with_seed(seed), taus, None)?;
+                assert!(expected.fix_availability > 0.0);
                 assert_eq!(
                     serde_json::to_value(expected).map_err(|e| e.to_string())?,
                     serde_json::to_value(result).map_err(|e| e.to_string())?
@@ -780,6 +785,69 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn shared_recorded_propagation_preserves_gaps_and_distinct_models() -> Result<(), String> {
+        use super::Scenario;
+        use crate::ephemeris::{
+            ClockPoint, ModelTrack, OrbitPoint, ProductTrack, RecordedSky, Track,
+        };
+        let mut cfg = Scenario {
+            duration_s: 200.0,
+            warmup_s: 0.0,
+            ..Scenario::default()
+        };
+        let constellation = crate::orbit::Constellation::new(&cfg.sky)?;
+        let tracks = (0..24)
+            .map(|id| {
+                let orbit = (-2..=42)
+                    .map(|i| {
+                        let time_s = f64::from(i) * 5.0;
+                        Ok(OrbitPoint {
+                            time_s,
+                            position_m: constellation
+                                .position(id, time_s)
+                                .ok_or("missing synthetic orbit")?,
+                            break_before: false,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let clock = (-2..=42)
+                    .filter(|i| *i != 19)
+                    .map(|i| ClockPoint {
+                        time_s: f64::from(i) * 5.0,
+                        clock_s: f64::from(id) * 1e-10,
+                        break_before: i == 20,
+                    })
+                    .collect::<Vec<_>>();
+                let truth = ProductTrack {
+                    orbit: orbit.into(),
+                    clock: clock.into(),
+                    max_orbit_gap_s: 5.0,
+                    max_clock_gap_s: 5.0,
+                    apply_relativistic_correction: true,
+                };
+                let mut model = truth.clone();
+                for point in std::sync::Arc::make_mut(&mut model.clock) {
+                    point.clock_s += 5e-10;
+                }
+                Ok(Track {
+                    name: format!("G{:02}", id + 1),
+                    truth,
+                    model: ModelTrack::Precise { track: model },
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        cfg.sky.recorded = RecordedSky {
+            tracks: tracks.into(),
+            ..RecordedSky::default()
+        };
+        let mut variant = cfg.clone();
+        variant.sky.ephemeris_sigma_m *= 0.5;
+        let mut changed = cfg.clone();
+        changed.sky.recorded.start_offset_s += 1.0;
+        compare_shared_ensemble(&[cfg, variant, changed], &[1.0, 5.0, 20.0])
     }
 
     #[test]
