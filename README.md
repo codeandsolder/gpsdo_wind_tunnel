@@ -106,3 +106,20 @@ removed on completion. No benchmark is part of routine CI.
 ## License and data attribution
 
 Original software and documentation are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party GNSS data excerpts retain their original terms; see [fixture provenance](tests/fixtures/README.md) and the qualification directories. IGS data and products are openly available under the [IGS terms of use](https://connect.igs.org/wp-content/uploads/2020/09/IGS-Data-and-Product-Disclaimer-and-Terms-of-Use-200805.pdf). Credit the original station operators and analysis centers, including CODE (orbit DOI 10.48620/97772; clock DOI 10.48620/97773).
+
+For paired real-station measurements, use already-built release binaries and
+the same local decoded RINEX 3 observations and precise products:
+
+```sh
+tools/benchmark-station.sh BASE_BINARY CANDIDATE_BINARY SCRATCH_DIR \
+  truth.sp3 truth.clk biases.bia antenna.atx station-options.json observations.rnx
+```
+
+Pass additional chronological RINEX files as needed. The options must describe
+the selected signals, sampling period, training boundary and station. The
+script measures full station reconstruction, geometry-only signal profiles,
+and geometry-free multipath calibration with six sample lags. It alternates
+revisions, reports elapsed/CPU time and peak RSS, hashes each result file and
+reports byte equality. Compact Hatanaka decoding is deliberately outside the
+timed interval; do not redistribute external observations or products. All
+generated output is confined to a temporary directory removed on exit.

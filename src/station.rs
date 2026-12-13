@@ -1,8 +1,6 @@
 //! Surveyed static-station timing reconstruction from measured GPS
 //! observations and explicit orbit, clock, bias and antenna products.
-use crate::antenna::{
-    Antennas, Basis, local_basis, satellite_basis, sun_ecef, unit, windup_cycles,
-};
+use crate::antenna::{Antennas, Basis, local_basis, satellite_basis, sun_ecef, windup_cycles};
 use crate::bias::BiasTable;
 use crate::calibration::frequency;
 use crate::ephemeris::{
@@ -10,7 +8,7 @@ use crate::ephemeris::{
     parse_epoch, parse_epoch_fields,
 };
 use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64, lerp};
-use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, site_from_ecef, sub};
+use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, scale, site_from_ecef, sub};
 use crate::rinex::{Event, Metadata, SatelliteObservation, read_observations};
 use crate::signal::ionosphere_scale;
 use serde::{Deserialize, Serialize};
@@ -84,6 +82,14 @@ pub fn if_weights(frequency_hz: [f64; 2]) -> [f64; 2] {
 }
 fn combination(w: [f64; 2], v: [f64; 2]) -> f64 {
     w[1].mul_add(v[1], w[0] * v[0])
+}
+
+fn geometry_pseudorange(weights: [f64; 2], code: [Option<f64>; 2]) -> Option<f64> {
+    match code {
+        [Some(a), Some(b)] => Some(combination(weights, [a, b])),
+        [Some(a), None] | [None, Some(a)] => Some(a),
+        [None, None] => None,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -237,15 +243,20 @@ fn geometry(
     if (tag - state.clock_s - tx).abs() > 1e-9 {
         return Ok(None);
     }
-    let mut delay = norm(sub(state.position_m, receiver)) / C;
+    let mut offset = sub(state.position_m, receiver);
+    let mut range = norm(offset);
     let mut pos = state.position_m;
     for _ in 0..3 {
-        pos = rotate_z(state.position_m, -EARTH_RATE * delay);
-        delay = norm(sub(pos, receiver)) / C;
+        pos = rotate_z(state.position_m, -EARTH_RATE * (range / C));
+        offset = sub(pos, receiver);
+        range = norm(offset);
     }
-    let ray = unit(sub(pos, receiver)).ok_or("invalid station propagation vector")?;
+    if !range.is_finite() || range <= 1e-12 {
+        return Err("invalid station propagation vector".into());
+    }
+    let ray = scale(offset, 1.0 / range);
     Ok(Some(Geometry {
-        range_m: norm(sub(pos, receiver)),
+        range_m: range,
         clock_s: state.clock_s,
         ray,
         position: pos,
@@ -265,17 +276,37 @@ pub fn neutral_delay(
     wet_m: f64,
     sin_el: f64,
 ) -> (f64, f64) {
-    let zhd = 0.002_276_8 * pressure_hpa
-        / (0.00028 * altitude_m).mul_add(
-            -1e-3,
-            0.00266f64.mul_add(-(2.0 * latitude_deg.to_radians()).cos(), 1.0),
-        );
-    let mapping = |a: f64, b: f64, c: f64| {
-        (1.0 + a / (1.0 + b / (1.0 + c))) / (sin_el + a / (sin_el + b / (sin_el + c)))
-    };
-    let hydro = mapping(0.00125, 0.0029, 0.062);
-    let wet = mapping(0.00058, 0.00146, 0.04391);
-    (wet_m.mul_add(wet, zhd * hydro), wet)
+    NeutralDelay::new(latitude_deg, altitude_m, pressure_hpa, wet_m).at(sin_el)
+}
+
+/// Fixed zenith delays for the surveyed site and pressure prior.
+#[derive(Clone, Copy)]
+struct NeutralDelay {
+    hydrostatic_m: f64,
+    wet_m: f64,
+}
+
+impl NeutralDelay {
+    fn new(latitude_deg: f64, altitude_m: f64, pressure_hpa: f64, wet_m: f64) -> Self {
+        let hydrostatic_m = 0.002_276_8 * pressure_hpa
+            / (0.00028 * altitude_m).mul_add(
+                -1e-3,
+                0.00266_f64.mul_add(-(2.0 * latitude_deg.to_radians()).cos(), 1.0),
+            );
+        Self {
+            hydrostatic_m,
+            wet_m,
+        }
+    }
+
+    fn at(self, sin_el: f64) -> (f64, f64) {
+        let mapping = |a: f64, b: f64, c: f64| {
+            (1.0 + a / (1.0 + b / (1.0 + c))) / (sin_el + a / (sin_el + b / (sin_el + c)))
+        };
+        let hydro = mapping(0.00125, 0.0029, 0.062);
+        let wet = mapping(0.00058, 0.00146, 0.04391);
+        (self.wet_m.mul_add(wet, self.hydrostatic_m * hydro), wet)
+    }
 }
 
 fn summary(stats: Moments) -> Summary {
@@ -618,8 +649,7 @@ struct Processor<'a, W> {
     antennas: Antennas,
     biases: BiasTable,
     local: Basis,
-    latitude_deg: f64,
-    altitude_m: f64,
+    neutral: NeutralDelay,
     pressure: f64,
     code_signals: [String; 2],
     frequency: [f64; 2],
@@ -678,10 +708,8 @@ impl<W: Write> Processor<'_, W> {
         sun: Vec3,
     ) -> Result<Option<Obs>, String> {
         let old = self.history[observation.satellite.index()].take();
-        let pseudorange = match observation.code_m {
-            [Some(band_a), Some(band_b)] => combination(self.weights, [band_a, band_b]),
-            [Some(band_a), None] | [None, Some(band_a)] => band_a,
-            [None, None] => return Ok(None),
+        let Some(pseudorange) = geometry_pseudorange(self.weights, observation.code_m) else {
+            return Ok(None);
         };
         let Some((name, track)) = self.tracks.get_mut(&observation.satellite) else {
             self.no_geometry += 1;
@@ -721,13 +749,7 @@ impl<W: Write> Processor<'_, W> {
         else {
             return Ok(None);
         };
-        let (trop, wet_map) = neutral_delay(
-            self.latitude_deg,
-            self.altitude_m,
-            self.pressure,
-            self.opt.zenith_wet_m,
-            sin_el,
-        );
+        let (trop, wet_map) = self.neutral.at(sin_el);
         // Subtract the large modeled geometric range separately per band
         // before combining, retaining precision at centimetre scale.
         let base = C.mul_add(-geometry_state.clock_s, geometry_state.range_m) + trop;
@@ -1099,6 +1121,12 @@ pub fn analyze(
     let signals = options.signals.clone();
     let code_signals = signals.each_ref().map(|s| format!("C{s}"));
     let mut p = Processor {
+        neutral: NeutralDelay::new(
+            site.latitude_deg,
+            site.altitude_m,
+            pressure,
+            options.zenith_wet_m,
+        ),
         opt: options,
         origin,
         label: sky.epoch_label.clone(),
@@ -1107,8 +1135,6 @@ pub fn analyze(
         antennas,
         biases,
         local,
-        latitude_deg: site.latitude_deg,
-        altitude_m: site.altitude_m,
         pressure,
         code_signals,
         frequency,
@@ -1230,10 +1256,8 @@ pub fn analyze_profiles(
                         &mut heldout
                     };
                     for o in observations {
-                        let pseudorange = match o.code_m {
-                            [Some(a), Some(b)] => combination(weights, [a, b]),
-                            [Some(a), None] | [None, Some(a)] => a,
-                            [None, None] => continue,
+                        let Some(pseudorange) = geometry_pseudorange(weights, o.code_m) else {
+                            continue;
                         };
                         let geometry_state = match tracks.get_mut(&o.satellite) {
                             Some(track) => geometry(track, t, pseudorange, clock.position)?,

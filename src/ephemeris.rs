@@ -731,7 +731,7 @@ struct Product {
     origin: Epoch,
     label: String,
     frame: String,
-    series: BTreeMap<String, ProductTrack>,
+    series: BTreeMap<GpsPrn, ProductTrack>,
 }
 fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
     let x = line
@@ -778,10 +778,10 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
     let mut origin = None;
     let mut label = String::new();
     let mut epoch = None;
-    let mut epoch_satellites = HashSet::new();
-    let mut series: BTreeMap<String, ProductTrack> = BTreeMap::new();
-    let mut orbit_break = HashSet::new();
-    let mut clock_break = HashSet::new();
+    let mut epoch_satellites = [false; GpsPrn::SLOTS];
+    let mut series: BTreeMap<GpsPrn, ProductTrack> = BTreeMap::new();
+    let mut orbit_break = [false; GpsPrn::SLOTS];
+    let mut clock_break = [false; GpsPrn::SLOTS];
     for line in lines {
         if line.starts_with("%c") {
             gps |= line.split_whitespace().any(|v| v == "GPS");
@@ -796,14 +796,13 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 return Err("duplicate or unordered SP3 epoch".into());
             }
             epoch = Some(time_s);
-            epoch_satellites.clear();
+            epoch_satellites.fill(false);
         } else if line.starts_with("PG") {
-            let name = line
-                .get(1..4)
-                .ok_or("truncated satellite record")?
-                .to_owned();
-            if !valid_gps_prn(&name) || !epoch_satellites.insert(name.clone()) {
-                return Err("invalid or duplicate GPS SP3 satellite record".into());
+            let prn = GpsPrn::parse(line.get(1..4).ok_or("truncated satellite record")?)
+                .ok_or("invalid GPS SP3 satellite record")?;
+            let slot = prn.index();
+            if std::mem::replace(&mut epoch_satellites[slot], true) {
+                return Err("duplicate GPS SP3 satellite record".into());
             }
             let pos = [
                 sp3_field(line, 4, 18)? * 1000.0,
@@ -813,7 +812,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
             let clock = sp3_field(line, 46, 60)?;
             let flags = line.as_bytes();
             let time_s = epoch.ok_or("SP3 record before epoch")?;
-            let track = series.entry(name.clone()).or_insert_with(|| ProductTrack {
+            let track = series.entry(prn).or_insert_with(|| ProductTrack {
                 orbit: Arc::default(),
                 clock: Arc::default(),
                 max_orbit_gap_s: 1.5 * interval,
@@ -824,19 +823,21 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 Arc::make_mut(&mut track.orbit).push(OrbitPoint {
                     time_s,
                     position_m: pos,
-                    break_before: orbit_break.remove(&name) || flags.get(78) == Some(&b'M'),
+                    break_before: std::mem::take(&mut orbit_break[slot])
+                        || flags.get(78) == Some(&b'M'),
                 });
             } else {
-                orbit_break.insert(name.clone());
+                orbit_break[slot] = true;
             }
             if clock.abs() < 999_999.0 {
                 Arc::make_mut(&mut track.clock).push(ClockPoint {
                     time_s,
                     clock_s: clock * 1e-6,
-                    break_before: clock_break.remove(&name) || flags.get(74) == Some(&b'E'),
+                    break_before: std::mem::take(&mut clock_break[slot])
+                        || flags.get(74) == Some(&b'E'),
                 });
             } else {
-                clock_break.insert(name);
+                clock_break[slot] = true;
             }
         }
     }
@@ -858,7 +859,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
 fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
     let mut gps = false;
     let mut header = false;
-    let mut clock: BTreeMap<String, Vec<ClockPoint>> = BTreeMap::new();
+    let mut clock: BTreeMap<GpsPrn, Vec<ClockPoint>> = BTreeMap::new();
     for line in content.lines() {
         if !header {
             if line.contains("TIME SYSTEM ID") {
@@ -875,24 +876,28 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
         if !line.starts_with("AS G") {
             continue;
         }
-        let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() < 10 {
-            return Err("truncated RINEX clock record".into());
-        }
-        if !valid_gps_prn(fields[1]) || fields[8].parse::<usize>().ok().is_none_or(|n| n == 0) {
-            return Err("invalid RINEX satellite clock record".into());
-        }
-        let epoch = parse_epoch_fields(fields[2..8].iter().copied())?;
+        let mut fields = line.split_whitespace();
+        fields.next();
+        let prn = GpsPrn::parse(fields.next().ok_or("truncated RINEX clock record")?)
+            .ok_or("invalid RINEX satellite clock record")?;
+        let epoch = parse_epoch_fields(fields.by_ref().take(6))?;
         let time_s = epoch.relative(product.origin);
-        let clock_s = fortran_f64(fields[9], "RINEX clock value")?;
-        clock
-            .entry(fields[1].to_owned())
-            .or_default()
-            .push(ClockPoint {
-                time_s,
-                clock_s,
-                break_before: false,
-            });
+        if fields
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_none_or(|n| n == 0)
+        {
+            return Err("invalid RINEX satellite clock value count".into());
+        }
+        let clock_s = fortran_f64(
+            fields.next().ok_or("truncated RINEX clock value")?,
+            "RINEX clock value",
+        )?;
+        clock.entry(prn).or_default().push(ClockPoint {
+            time_s,
+            clock_s,
+            break_before: false,
+        });
     }
     if clock.is_empty() {
         return Err("no GPS satellite clocks in RINEX CLK".into());
@@ -902,7 +907,10 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
             track.clock = Arc::default();
             continue;
         };
-        series.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        // Most products already arrive in chronological satellite order.
+        if !series.is_sorted_by(|a, b| a.time_s <= b.time_s) {
+            series.sort_unstable_by(|a, b| a.time_s.total_cmp(&b.time_s));
+        }
         // Preserve discontinuity events known from the corresponding SP3.
         for event in track.clock.iter().filter(|p| p.break_before) {
             let next = series.partition_point(|p| p.time_s < event.time_s);
@@ -917,8 +925,9 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
         if steps.is_empty() || steps.iter().any(|&v| v <= 0.0) {
             return Err(format!("invalid clock series for {name}"));
         }
-        steps.sort_by(f64::total_cmp);
-        track.max_clock_gap_s = 1.5 * steps[steps.len() / 2];
+        let middle = steps.len() / 2;
+        let (_, median, _) = steps.select_nth_unstable_by(middle, f64::total_cmp);
+        track.max_clock_gap_s = 1.5 * *median;
         track.clock = series.into();
     }
     Ok(())
@@ -969,12 +978,13 @@ pub fn import_products(
         }
     }
     let mut tracks = Vec::new();
-    for (name, points) in truth.series {
+    for (prn, points) in truth.series {
+        let name = prn.to_string();
         if !points.validate() {
             continue;
         }
         let model = if let Some(model) = &mut precise {
-            let Some(mut track) = model.series.remove(&name) else {
+            let Some(mut track) = model.series.remove(&prn) else {
                 continue;
             };
             if !track.validate() {
