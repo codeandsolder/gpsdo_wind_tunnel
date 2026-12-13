@@ -9,13 +9,13 @@ base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$(realpath "$3")
 shift 3
-workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid)
+workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay)
 if [[ $# -gt 0 ]]; then
     workloads=("$@")
 fi
 for workload in "${workloads[@]}"; do
     case "$workload" in
-        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid) ;;
+        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid|run-l1|run-replay) ;;
         *) echo "unknown workload: $workload" >&2; exit 2 ;;
     esac
 done
@@ -96,16 +96,28 @@ printf 'BENCH,workload,revision,repeat,elapsed_s,user_s,system_s,peak_rss_kib\n'
 run() {
     local workload=$1 revision=$2 repeat=$3 bin=$4 study=$5
     local output="$work/output-$revision"
+    local report
+    local -a args
+    if [[ $workload == run-* ]]; then
+        args=(run "$work/${workload#run-}.json" "$output")
+        report=metrics.json
+    else
+        args=(study "$work/$workload.json" "$work/$study.json" "$output")
+        report=results.json
+    fi
     /usr/bin/time -f "BENCH,$workload,$revision,$repeat,%e,%U,%S,%M" -o "$work/timing" \
-        "$bin" study "$work/$workload.json" "$work/$study.json" "$output" >/dev/null
+        "$bin" "${args[@]}" >/dev/null
     cat "$work/timing"
     if [[ $repeat == 1 ]]; then
-        jq -c --arg workload "$workload" --arg revision "$revision" \
-            '{workload:$workload,revision:$revision,baseline:[.baseline[]|{phase_rms_s,frequency_rms,fix_availability,stability:[.stability[]|{tau_s,overlapping_adev}]}]}' "$output/results.json" | sed 's/^/METRICS /'
-        # Hash all results, including trials, interactions and ranking
-        # metrics, not merely the selected baseline metrics.
-        printf 'RESULT_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(jq -cS . "$output/results.json" | sha256sum | cut -d ' ' -f1)"
-        cp "$output/results.json" "$work/$workload-$revision-results.json"
+        if [[ $workload == run-* ]]; then
+            printf 'TRACE_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(sha256sum "$output/trace.csv" | cut -d ' ' -f1)"
+            printf 'TRACE_BYTES,%s,%s,%s\n' "$workload" "$revision" "$(wc -c < "$output/trace.csv")"
+        else
+            jq -c --arg workload "$workload" --arg revision "$revision" \
+                '{workload:$workload,revision:$revision,baseline:[.baseline[]|{phase_rms_s,frequency_rms,fix_availability,stability:[.stability[]|{tau_s,overlapping_adev}]}]}' "$output/$report" | sed 's/^/METRICS /'
+        fi
+        printf 'RESULT_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(jq -cS . "$output/$report" | sha256sum | cut -d ' ' -f1)"
+        cp "$output/$report" "$work/$workload-$revision-results.json"
     fi
     rm -rf -- "$output"
 }
