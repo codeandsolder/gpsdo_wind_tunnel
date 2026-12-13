@@ -1042,6 +1042,54 @@ fn study_precise_product_edits_copy_only_the_changed_series() -> Result<(), Stri
 }
 
 #[test]
+fn study_parallelism_preserves_order_and_all_paired_results() -> Result<(), String> {
+    use gpsdo_wind_tunnel::study::{Change, Intervention, Study, evaluate};
+    let mut cfg = short_scenario();
+    cfg.duration_s = 64.0;
+    let interventions = [
+        ("oscillator", "/oscillator/white_fm_1s"),
+        ("supply", "/oscillator/supply_noise_v"),
+        ("thermal", "/thermal/ambient_noise_k"),
+        ("duplicate axis", "/oscillator/white_fm_1s"),
+    ]
+    .into_iter()
+    .map(|(name, path)| Intervention {
+        name: name.into(),
+        changes: vec![Change::Scale {
+            path: path.into(),
+            factor: 0.5,
+        }],
+    })
+    .collect();
+    let mut study = Study {
+        seeds: vec![47],
+        max_parallel_simulations: 1,
+        taus_s: vec![1.0, 4.0, 16.0],
+        interventions,
+        pair_interactions: true,
+        grid: vec![],
+        pareto_metrics: vec!["phase_rms_s".into()],
+    };
+    for seeds in [vec![47], vec![47, 13, 91], vec![47, 13, 91, 5, 21]] {
+        study.seeds = seeds;
+        study.max_parallel_simulations = 1;
+        let serial = evaluate(&cfg, &study)?;
+        study.max_parallel_simulations = 4;
+        let parallel = evaluate(&cfg, &study)?;
+        assert_eq!(serial.trials.len(), 4);
+        assert_eq!(serial.interactions.len(), 5);
+        assert_eq!(serial.skipped_interactions.len(), 1);
+        assert_eq!(
+            serde_json::to_value(serial).map_err(|e| e.to_string())?,
+            serde_json::to_value(parallel).map_err(|e| e.to_string())?
+        );
+    }
+    study.max_parallel_simulations = 0;
+    assert!(evaluate(&cfg, &study).is_err());
+    Ok(())
+}
+
+#[test]
 fn stability_matches_direct_window_definitions_at_all_valid_lags() -> Result<(), String> {
     // Uneven phase changes, repeated extrema and sign changes exercise
     // both partial rolling windows and expiration of MTIE extrema.

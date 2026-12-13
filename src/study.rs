@@ -42,6 +42,8 @@ pub struct Intervention {
 #[serde(default, deny_unknown_fields)]
 pub struct Study {
     pub seeds: Vec<u64>,
+    /// Maximum number of concurrent simulations (also limited by available CPUs).
+    pub max_parallel_simulations: usize,
     pub taus_s: Vec<f64>,
     pub interventions: Vec<Intervention>,
     pub pair_interactions: bool,
@@ -105,6 +107,7 @@ impl Default for Study {
         ];
         Self {
             seeds: vec![1, 2, 3],
+            max_parallel_simulations: 4,
             taus_s: vec![],
             interventions: groups
                 .iter()
@@ -422,50 +425,110 @@ fn additive_expected(a: f64, b: f64, baseline: f64) -> f64 {
     (a - baseline) + b
 }
 
-fn ensemble(
-    validated: ValidatedScenario<'_>,
-    seeds: &[u64],
-    taus: &[f64],
-) -> Result<Vec<Metrics>, String> {
-    // Immutable scenario data and validation are shared by all seeds;
-    // each worker owns only the mutable simulation state.
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(seeds.len())
-        .min(4);
-    let chunk = seeds.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = seeds
-            .chunks(chunk)
-            .map(|group| {
-                scope.spawn(move || {
-                    group
-                        .iter()
-                        .map(|&seed| simulate_metrics_validated(validated.with_seed(seed), taus))
-                        .collect::<Result<Vec<_>, String>>()
-                })
-            })
-            .collect();
-        let mut out = Vec::with_capacity(seeds.len());
-        for h in handles {
-            out.extend(
-                h.join()
-                    .map_err(|_| "simulation worker panicked".to_string())??,
-            );
-        }
-        Ok(out)
-    })
+/// Execute bounded batches of scenario/seed jobs. In small ensembles,
+/// spare workers process independent variants, rather than sitting idle.
+/// Only one batch's typed scenarios and simulation state are live.
+struct Executor<'a> {
+    seeds: &'a [u64],
+    taus: &'a [f64],
+    workers: usize,
 }
+
+impl<'a> Executor<'a> {
+    fn new(study: &'a Study, taus: &'a [f64]) -> Result<Self, String> {
+        if study.max_parallel_simulations == 0 || study.seeds.is_empty() {
+            return Err("study requires positive parallelism and nonempty seeds".into());
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(study.max_parallel_simulations);
+        Ok(Self {
+            seeds: &study.seeds,
+            taus,
+            workers,
+        })
+    }
+
+    const fn batch_size(&self) -> usize {
+        self.workers.div_ceil(self.seeds.len())
+    }
+
+    fn run(&self, scenarios: &[ValidatedScenario<'_>]) -> Result<Vec<Vec<Metrics>>, String> {
+        let jobs = scenarios
+            .len()
+            .checked_mul(self.seeds.len())
+            .ok_or("study batch too large")?;
+        if jobs == 0 {
+            return Ok(Vec::new());
+        }
+        let workers = self.workers.min(jobs);
+        let run = |start: usize, end: usize| {
+            (start..end)
+                .map(|job| {
+                    let scenario = scenarios[job / self.seeds.len()];
+                    let seed = self.seeds[job % self.seeds.len()];
+                    simulate_metrics_validated(scenario.with_seed(seed), self.taus)
+                })
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let flat = if workers == 1 {
+            run(0, jobs)?
+        } else {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(workers);
+                let mut start = 0;
+                for worker in 0..workers {
+                    let end = start + jobs / workers + usize::from(worker < jobs % workers);
+                    handles.push(
+                        std::thread::Builder::new()
+                            .spawn_scoped(scope, move || run(start, end))
+                            .map_err(|e| format!("cannot start simulation worker: {e}"))?,
+                    );
+                    start = end;
+                }
+                let mut out = Vec::with_capacity(jobs);
+                for handle in handles {
+                    out.extend(
+                        handle
+                            .join()
+                            .map_err(|_| "simulation worker panicked".to_string())??,
+                    );
+                }
+                Ok::<_, String>(out)
+            })?
+        };
+        let mut flat = flat.into_iter();
+        Ok((0..scenarios.len())
+            .map(|_| flat.by_ref().take(self.seeds.len()).collect())
+            .collect())
+    }
+
+    fn variants<'b>(
+        &self,
+        cfg: &Scenario,
+        edits: impl IntoIterator<Item = &'b [Change]>,
+    ) -> Result<Vec<Vec<Metrics>>, String> {
+        let variants = edits
+            .into_iter()
+            .map(|changes| crate::study_patch::apply(cfg, changes))
+            .collect::<Result<Vec<_>, String>>()?;
+        let validated = variants
+            .iter()
+            .map(ValidatedScenario::new)
+            .collect::<Result<Vec<_>, String>>()?;
+        self.run(&validated)
+    }
+}
+
 fn evaluate_pairs(
     cfg: &Scenario,
-    study: &Study,
-    taus: &[f64],
+    executor: &Executor<'_>,
     layout: &MetricLayout,
     trials: &[Trial],
     trial_values: &[Vec<Vec<f64>>],
     baseline_values: &[Vec<f64>],
 ) -> Result<(Vec<Interaction>, Vec<SkippedInteraction>), String> {
-    let mut interactions = Vec::new();
+    let mut pairs = Vec::new();
     let mut skipped_interactions = Vec::new();
     for i in 0..trials.len() {
         for j in i + 1..trials.len() {
@@ -480,12 +543,26 @@ fn evaluate_pairs(
                     second: trials[j].name.clone(),
                     reason: "overlapping configuration changes".into(),
                 });
-                continue;
+            } else {
+                pairs.push((i, j));
             }
-            let mut changes = trials[i].changes.clone();
-            changes.extend(trials[j].changes.clone());
-            let variant = crate::study_patch::apply(cfg, &changes)?;
-            let joint = ensemble(ValidatedScenario::new(&variant)?, &study.seeds, taus)?;
+        }
+    }
+    let mut interactions = Vec::with_capacity(pairs.len());
+    for batch in pairs.chunks(executor.batch_size()) {
+        let changes: Vec<_> = batch
+            .iter()
+            .map(|&(i, j)| {
+                trials[i]
+                    .changes
+                    .iter()
+                    .chain(&trials[j].changes)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let metrics = executor.variants(cfg, changes.iter().map(Vec::as_slice))?;
+        for (&(i, j), joint) in batch.iter().zip(metrics) {
             let expected: Vec<Vec<f64>> = trial_values[i]
                 .iter()
                 .zip(&trial_values[j])
@@ -509,14 +586,30 @@ fn evaluate_pairs(
     Ok((interactions, skipped_interactions))
 }
 
-/// Evaluate paired interventions over the requested seeds and design grid.
-///
-/// # Errors
-/// Invalid scenario, study definition, intervention or simulation failure.
 #[expect(
     clippy::float_cmp,
     reason = "paired studies must preserve the identical simulation time grid, not approximately equal grids"
 )]
+fn preflight(cfg: &Scenario, interventions: &[Intervention]) -> Result<(), String> {
+    // Preflight one variant at a time; a recorded full-day constellation may
+    // be tens of megabytes, so retaining every grid scenario is not viable.
+    for i in interventions {
+        let v = apply(cfg, &i.changes)?;
+        if v.step_s != cfg.step_s
+            || v.duration_s != cfg.duration_s
+            || v.warmup_s != cfg.warmup_s
+            || v.seed != cfg.seed
+        {
+            return Err("interventions must preserve seed, duration, warmup and time grid".into());
+        }
+    }
+    Ok(())
+}
+
+/// Evaluate paired interventions over the requested seeds and design grid.
+///
+/// # Errors
+/// Invalid scenario, study definition, intervention or simulation failure.
 pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     let validated = ValidatedScenario::new(cfg)?;
     if study.seeds.is_empty() || study.seeds.len() > 1024 {
@@ -545,19 +638,12 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
         }
     }
     let interventions = interventions(study)?;
-    // Preflight one variant at a time; a recorded full-day constellation may
-    // be tens of megabytes, so retaining every grid scenario is not viable.
-    for i in &interventions {
-        let v = apply(cfg, &i.changes)?;
-        if v.step_s != cfg.step_s
-            || v.duration_s != cfg.duration_s
-            || v.warmup_s != cfg.warmup_s
-            || v.seed != cfg.seed
-        {
-            return Err("interventions must preserve seed, duration, warmup and time grid".into());
-        }
-    }
-    let baseline = ensemble(validated, &study.seeds, &taus)?;
+    let executor = Executor::new(study, &taus)?;
+    preflight(cfg, &interventions)?;
+    let baseline = executor
+        .run(&[validated])?
+        .pop()
+        .ok_or("missing baseline ensemble")?;
     let layout = MetricLayout::new(&baseline[0])?;
     let baseline_values = layout.matrix(&baseline)?;
     let objective_indices = layout.objectives(&study.pareto_metrics)?;
@@ -572,34 +658,34 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     }
     let mut trials = Vec::with_capacity(interventions.len());
     let mut trial_values = Vec::new();
-    for i in &interventions {
-        let variant = crate::study_patch::apply(cfg, &i.changes)?;
-        let metrics = ensemble(ValidatedScenario::new(&variant)?, &study.seeds, &taus)?;
-        let values = layout.matrix(&metrics)?;
-        if !objective_indices.is_empty() {
-            pareto_points.push(pareto_point(
-                &i.name,
-                &values,
-                &study.pareto_metrics,
-                &objective_indices,
-            )?);
+    for batch in interventions.chunks(executor.batch_size()) {
+        let metrics = executor.variants(cfg, batch.iter().map(|i| i.changes.as_slice()))?;
+        for (i, metrics) in batch.iter().zip(metrics) {
+            let values = layout.matrix(&metrics)?;
+            if !objective_indices.is_empty() {
+                pareto_points.push(pareto_point(
+                    &i.name,
+                    &values,
+                    &study.pareto_metrics,
+                    &objective_indices,
+                )?);
+            }
+            let effects = layout.compare(&baseline_values, &values)?;
+            if study.pair_interactions {
+                trial_values.push(values);
+            }
+            trials.push(Trial {
+                name: i.name.clone(),
+                changes: i.changes.clone(),
+                effects,
+                metrics,
+            });
         }
-        let effects = layout.compare(&baseline_values, &values)?;
-        if study.pair_interactions {
-            trial_values.push(values);
-        }
-        trials.push(Trial {
-            name: i.name.clone(),
-            changes: i.changes.clone(),
-            effects,
-            metrics,
-        });
     }
     let (interactions, skipped_interactions) = if study.pair_interactions {
         evaluate_pairs(
             cfg,
-            study,
-            &taus,
+            &executor,
             &layout,
             &trials,
             &trial_values,

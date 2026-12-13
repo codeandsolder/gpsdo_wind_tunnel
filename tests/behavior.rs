@@ -253,6 +253,7 @@ fn pair_interaction_and_seed_reproducibility() -> Result<(), String> {
     c.controller.mode = ControlMode::FreeRunning;
     c.oscillator.white_fm_1s = 1e-9;
     let study = Study {
+        max_parallel_simulations: 4,
         seeds: vec![8, 9],
         taus_s: vec![1.0, 10.0],
         interventions: vec![
@@ -791,6 +792,7 @@ fn categorical_grid_and_pareto_are_real_simulations() -> Result<(), String> {
     cfg.duration_s = 1200.0;
     cfg.warmup_s = 600.0;
     let study = Study {
+        max_parallel_simulations: 4,
         seeds: vec![1],
         taus_s: vec![10.0],
         interventions: vec![],
@@ -1629,6 +1631,7 @@ fn study_seed_override_matches_independent_configured_runs() -> Result<(), Strin
     };
     cfg.rx.timestamp_jitter_s = 1e-9;
     let study = Study {
+        max_parallel_simulations: 4,
         seeds: vec![13, 27, 44],
         taus_s: vec![1.0, 4.0, 16.0],
         interventions: vec![],
