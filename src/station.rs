@@ -626,9 +626,9 @@ fn solutions(
         nominal.add(o, w);
         learned.add(o.clock, w, relative_sigma(o.clock.bin));
     }
-    let [a, b, c] = nominal.solutions();
-    let [d, e] = learned.solutions(wet_sigma);
-    [a, b, c, d, e]
+    let [raw, bias, corrected] = nominal.solutions();
+    let [weighted, wet] = learned.solutions(wet_sigma);
+    [raw, bias, corrected, weighted, wet]
 }
 
 fn online_solutions(obs: &[Obs], noise: &NoiseModel, wet_sigma: f64) -> [Option<f64>; 5] {
@@ -1073,6 +1073,51 @@ impl<W: Write> Processor<'_, W> {
         self.frozen_weights = Some(weights);
         Ok(())
     }
+    fn estimate_clock(
+        &mut self,
+        obs: &[Obs],
+        training: bool,
+        reference: Option<f64>,
+    ) -> Result<[Option<f64>; 5], String> {
+        let mut fix = [None; 5];
+        if obs.len() >= self.opt.min_satellites {
+            fix = if training {
+                self.noise.train(obs)?;
+                online_solutions(obs, &self.noise, self.opt.zenith_wet_sigma_m)
+            } else {
+                self.heldout_noise.train(obs)?;
+                self.frozen_weights
+                    .as_mut()
+                    .ok_or("missing frozen training weights")?
+                    .solutions(obs, &self.noise, self.opt.zenith_wet_sigma_m)
+            };
+            if fix.iter().all(Option::is_some) {
+                self.fixes += 1;
+            }
+            if let Some(reference) = reference {
+                if training {
+                    for (value, stats) in fix[..3].iter().zip(&mut self.variants[..3]) {
+                        if let Some(value) = value {
+                            stats.train.add(value - reference)?;
+                        }
+                    }
+                    self.training_reference_rows.add(reference, obs);
+                } else {
+                    for (value, stats) in fix.iter().zip(&mut self.variants) {
+                        if let Some(value) = value {
+                            let error = value - reference;
+                            stats.heldout.add(error)?;
+                            if stats.train.n > 0 {
+                                stats.calibrated_heldout.add(error - stats.train.mean())?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(fix)
+    }
+
     fn epoch(
         &mut self,
         t: f64,
@@ -1117,43 +1162,8 @@ impl<W: Write> Processor<'_, W> {
         if !training && self.noise.all.n == 0 {
             return Err("no training observations before held-out interval".into());
         }
-        let mut fix = [None; 5];
         let reference = self.clock.exact(t);
-        if obs.len() >= self.opt.min_satellites {
-            fix = if training {
-                self.noise.train(&obs)?;
-                online_solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m)
-            } else {
-                self.heldout_noise.train(&obs)?;
-                self.frozen_weights
-                    .as_mut()
-                    .ok_or("missing frozen training weights")?
-                    .solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m)
-            };
-            if fix.iter().all(Option::is_some) {
-                self.fixes += 1;
-            }
-            if let Some(reference) = reference {
-                if training {
-                    for (value, stats) in fix[..3].iter().zip(&mut self.variants[..3]) {
-                        if let Some(value) = value {
-                            stats.train.add(value - reference)?;
-                        }
-                    }
-                    self.training_reference_rows.add(reference, &obs);
-                } else {
-                    for (value, stats) in fix.iter().zip(&mut self.variants) {
-                        if let Some(value) = value {
-                            let error = value - reference;
-                            stats.heldout.add(error)?;
-                            if stats.train.n > 0 {
-                                stats.calibrated_heldout.add(error - stats.train.mean())?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let fix = self.estimate_clock(&obs, training, reference)?;
         let (rate, rate_n) = self.estimate_rate(&obs);
         // Integral across complete intervals between exact published station
         // clock epochs. Never interpolate reference values through gaps.
@@ -1537,12 +1547,15 @@ mod tests {
             let sum = w.iter().sum::<f64>();
             let sx = w[0].mul_add(x[0], w[1] * x[1]);
             let sy = w[0].mul_add(y[0], w[1] * y[1]);
-            let xx = w[0].mul_add(x[0].powi(2), w[1] * x[1].powi(2)) + (prior / wet_sigma).powi(2);
+            let map_square = (prior / wet_sigma).mul_add(
+                prior / wet_sigma,
+                w[0].mul_add(x[0].powi(2), w[1] * x[1].powi(2)),
+            );
             let xy = (w[0] * x[0]).mul_add(y[0], w[1] * x[1] * y[1]);
-            let det = sum.mul_add(xx, -sx.powi(2));
+            let det = sum.mul_add(map_square, -sx.powi(2));
             *out = [
                 sy / sum / C - reference,
-                sy.mul_add(xx, -sx * xy) / det / C - reference,
+                sy.mul_add(map_square, -sx * xy) / det / C - reference,
             ];
         }
         let mut weights = FrozenWeights::new(&noise);
@@ -1550,8 +1563,11 @@ mod tests {
         rows.evaluate(&noise, &mut weights, wet_sigma, &mut stats)?;
         for (i, stats) in stats.iter().enumerate() {
             assert_eq!(stats.train.n, 2);
-            assert!((stats.train.mean() - (expected[0][i] + expected[1][i]) * 0.5).abs() < 1e-20);
-            let rms = ((expected[0][i].powi(2) + expected[1][i].powi(2)) * 0.5).sqrt();
+            assert!((stats.train.mean() - expected[0][i].midpoint(expected[1][i])).abs() < 1e-20);
+            let rms = expected[0][i]
+                .powi(2)
+                .midpoint(expected[1][i].powi(2))
+                .sqrt();
             assert!((stats.train.rms().ok_or("missing training RMS")? - rms).abs() < 1e-20);
         }
         // An unseen held-out bin must use the training prior and elevation
