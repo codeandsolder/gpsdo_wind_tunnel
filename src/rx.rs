@@ -1090,33 +1090,33 @@ fn qr_row<const N: usize, const W: usize>(r: &mut [[f64; W]; N], mut row: [f64; 
         if row[k] == 0.0 {
             continue;
         }
-        let a = r[k][k];
-        let b = row[k];
-        if a == 0.0 {
-            // A previously empty pivot requires only a signed row swap.
-            let sign = b.signum();
-            r[k][k] = b.abs();
+        let pivot = r[k][k];
+        let incoming = row[k];
+        if pivot == 0.0 {
+            // A previously empty pivot requires only pivot signed row swap.
+            let sign = incoming.signum();
+            r[k][k] = incoming.abs();
             for j in k + 1..W {
                 let old = r[k][j];
                 r[k][j] = sign * row[j];
                 row[j] = -sign * old;
             }
         } else {
-            // On the ordinary range, avoid libm hypot's scaling and
+            // On the ordinary range, avoid libm hypot'sin scaling and
             // exceptional-case handling. Retain hypot outside it.
-            let square = a.mul_add(a, b * b);
+            let square = pivot.mul_add(pivot, incoming * incoming);
             let norm = if square.is_normal() {
                 square.sqrt()
             } else {
-                a.hypot(b)
+                pivot.hypot(incoming)
             };
-            let c = a / norm;
-            let s = b / norm;
+            let cos = pivot / norm;
+            let sin = incoming / norm;
             r[k][k] = norm;
             for j in k + 1..W {
                 let old = r[k][j];
-                r[k][j] = s.mul_add(row[j], c * old);
-                row[j] = s.mul_add(-old, c * row[j]);
+                r[k][j] = sin.mul_add(row[j], cos * old);
+                row[j] = sin.mul_add(-old, cos * row[j]);
             }
         }
     }
