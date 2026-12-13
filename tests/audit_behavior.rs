@@ -992,8 +992,8 @@ fn study_precise_product_edits_copy_only_the_changed_series() -> Result<(), Stri
     };
     use std::sync::Arc;
     let input = PreciseInput {
-        sp3: include_str!("fixtures/code-g01.sp3").as_bytes(),
-        clock: Some(include_str!("fixtures/code-g01.clk").as_bytes()),
+        sp3: include_bytes!("fixtures/code-g01.sp3").as_slice(),
+        clock: Some(include_bytes!("fixtures/code-g01.clk").as_slice()),
     };
     let mut cfg = short_scenario();
     cfg.sky.recorded = import_products(input, ModelInput::Precise(input))?;

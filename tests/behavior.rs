@@ -550,10 +550,10 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
     };
     let sky = import_products(
         PreciseInput {
-            sp3: include_str!("fixtures/code-g01.sp3").as_bytes(),
-            clock: Some(include_str!("fixtures/code-g01.clk").as_bytes()),
+            sp3: include_bytes!("fixtures/code-g01.sp3").as_slice(),
+            clock: Some(include_bytes!("fixtures/code-g01.clk").as_slice()),
         },
-        ModelInput::Broadcast(include_str!("fixtures/wroc-g01.nav").as_bytes()),
+        ModelInput::Broadcast(include_bytes!("fixtures/wroc-g01.nav").as_slice()),
     )?;
     let track = sky.tracks.first().ok_or("missing G01")?;
     let ModelTrack::Broadcast { messages } = &track.model else {
