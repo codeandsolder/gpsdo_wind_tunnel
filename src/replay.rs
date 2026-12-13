@@ -7,10 +7,10 @@ use crate::config::{Scenario, ValidatedScenario};
 use crate::numeric::count_f64;
 use crate::rx::{EpochSequence, Fix, FixLatency, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
 use num_traits::ToPrimitive;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReferenceSource {
     #[default]
     Model,
@@ -19,12 +19,79 @@ pub enum ReferenceSource {
     },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReplaySample {
     Missing,
     Phase { error_s: f64 },
     PhaseAndRate { error_s: f64, rate_error: f64 },
+}
+
+// Internally tagged derive buffers all fields into Serde's generic
+// Content tree before decoding the variant, including an entire replay
+// payload. The typed field set is independent of the order of its tag.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceKind {
+    Model,
+    Replay,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceFields {
+    kind: SourceKind,
+    #[serde(default, deserialize_with = "crate::serde_fields::present")]
+    trace: Option<ReplayTrace>,
+}
+
+impl<'de> Deserialize<'de> for ReferenceSource {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = SourceFields::deserialize(deserializer)?;
+        match (fields.kind, fields.trace) {
+            (SourceKind::Model, None) => Ok(Self::Model),
+            (SourceKind::Replay, Some(trace)) => Ok(Self::Replay { trace }),
+            (SourceKind::Replay, None) => Err(D::Error::missing_field("trace")),
+            (SourceKind::Model, Some(_)) => Err(D::Error::custom(
+                "model source cannot contain a replay trace",
+            )),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SampleKind {
+    Missing,
+    Phase,
+    PhaseAndRate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SampleFields {
+    kind: SampleKind,
+    #[serde(default, deserialize_with = "crate::serde_fields::present")]
+    error_s: Option<f64>,
+    #[serde(default, deserialize_with = "crate::serde_fields::present")]
+    rate_error: Option<f64>,
+}
+
+impl<'de> Deserialize<'de> for ReplaySample {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = SampleFields::deserialize(deserializer)?;
+        match (fields.kind, fields.error_s, fields.rate_error) {
+            (SampleKind::Missing, None, None) => Ok(Self::Missing),
+            (SampleKind::Phase, Some(error_s), None) => Ok(Self::Phase { error_s }),
+            (SampleKind::PhaseAndRate, Some(error_s), Some(rate_error)) => Ok(Self::PhaseAndRate {
+                error_s,
+                rate_error,
+            }),
+            _ => Err(D::Error::custom(
+                "replay sample fields do not match its kind",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

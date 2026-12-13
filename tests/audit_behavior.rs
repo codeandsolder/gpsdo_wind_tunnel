@@ -785,3 +785,70 @@ fn thermal_noise_matches_tracking_bandwidth_and_integration_equations() {
         }
     }
 }
+
+#[test]
+fn typed_replay_payloads_accept_arbitrary_field_order_and_reject_wrong_fields() -> Result<(), String>
+{
+    use gpsdo_wind_tunnel::replay::{ReferenceSource, ReplaySample};
+    let json = r#"{"trace":{"label":"test","reference":"test","epoch_label":"epoch","provenance":"generated","period_s":1,"start_s":0,"phase_sigma_s":1e-9,"rate_sigma":1e-11,"samples":[{"kind":"missing"},{"error_s":1e-9,"kind":"phase"},{"rate_error":1e-12,"error_s":2e-9,"kind":"phase_and_rate"}]},"kind":"replay"}"#;
+    let source: ReferenceSource = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let ReferenceSource::Replay { trace } = &source else {
+        return Err("wrong source type".into());
+    };
+    trace.validate(1.0)?;
+    assert_eq!(trace.samples.len(), 3);
+    assert!(matches!(trace.samples[0], ReplaySample::Missing));
+    assert!(
+        matches!(trace.samples[1], ReplaySample::Phase { error_s } if (error_s-1e-9).abs()<1e-24)
+    );
+    assert!(
+        matches!(trace.samples[2], ReplaySample::PhaseAndRate { error_s, rate_error } if (error_s-2e-9).abs()<1e-24 && (rate_error-1e-12).abs()<1e-27)
+    );
+    let encoded = serde_json::to_value(source).map_err(|e| e.to_string())?;
+    let expected: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    assert_eq!(encoded, expected);
+    for invalid in [
+        r#"{"kind":"missing","error_s":null}"#,
+        r#"{"kind":"missing","error_s":1}"#,
+        r#"{"kind":"phase"}"#,
+        r#"{"kind":"phase","error_s":1,"rate_error":1}"#,
+        r#"{"kind":"phase_and_rate","error_s":1}"#,
+        r#"{"kind":"phase","error_s":1,"error_s":2}"#,
+        r#"{"kind":"phase","error_s":1,"extra":2}"#,
+    ] {
+        assert!(serde_json::from_str::<ReplaySample>(invalid).is_err());
+    }
+    for invalid in [
+        r#"{"kind":"replay"}"#,
+        r#"{"kind":"model","trace":null}"#,
+        r#"{"kind":"model","extra":1}"#,
+    ] {
+        assert!(serde_json::from_str::<ReferenceSource>(invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_ephemeris_models_require_variant_specific_payloads() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::ModelTrack;
+    let json = r#"{"track":{"orbit":[],"clock":[],"max_orbit_gap_s":300,"max_clock_gap_s":30,"apply_relativistic_correction":true},"kind":"precise"}"#;
+    let model: ModelTrack = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let ModelTrack::Precise { track } = &model else {
+        return Err("wrong model type".into());
+    };
+    assert!(track.apply_relativistic_correction);
+    let encoded = serde_json::to_value(model).map_err(|e| e.to_string())?;
+    let expected: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    assert_eq!(encoded, expected);
+    for invalid in [
+        r#"{"kind":"truth","track":null}"#,
+        r#"{"kind":"truth","messages":[]}"#,
+        r#"{"kind":"precise"}"#,
+        r#"{"kind":"broadcast"}"#,
+        r#"{"kind":"broadcast","messages":[],"track":null}"#,
+        r#"{"kind":"truth","extra":1}"#,
+    ] {
+        assert!(serde_json::from_str::<ModelTrack>(invalid).is_err());
+    }
+    Ok(())
+}

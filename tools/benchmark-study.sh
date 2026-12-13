@@ -42,6 +42,10 @@ jq -n '
                     apply_relativistic_correction:true},
              model:{kind:"truth"}}]
     }}}' > "$work/recorded.json"
+# Distinct precise-model product, including small orbit and clock offsets.
+jq '.sky.recorded.tracks |= map(.model={kind:"precise",track:(.truth
+    | .orbit |= map(.position_m[0] += 0.5)
+    | .clock |= map(.clock_s += 1e-10))})' "$work/recorded.json" > "$work/recorded-model.json"
 # Explicitly synthetic receiver-output replay, including deterministic gaps.
 jq -n '
     def phase($t): 1e-9 * ($t / 60 | sin);
@@ -73,10 +77,10 @@ run() {
 }
 # Alternate ordering to reduce warm-machine and background-load bias.
 for repeat in 1 2 3; do
-    for workload in l1 multiband position recorded replay; do
+    for workload in l1 multiband position recorded recorded-model replay; do
         case "$workload" in
             l1|replay) study=study ;;
-            recorded) study=recorded-study ;;
+            recorded|recorded-model) study=recorded-study ;;
             *) study=multi-study ;;
         esac
         if (( repeat % 2 == 1 )); then
