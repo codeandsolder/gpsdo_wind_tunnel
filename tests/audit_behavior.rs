@@ -1287,3 +1287,52 @@ fn precise_and_navigation_imports_propagate_stream_errors() -> Result<(), String
     assert_eq!(result.tracks[0].truth.clock.len(), 5);
     Ok(())
 }
+
+#[test]
+fn precise_clock_import_preserves_shared_epochs_with_variable_spacing() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
+    use std::fmt::Write as _;
+    let mut orbit = String::new();
+    for line in include_str!("fixtures/code-g01.sp3").lines() {
+        writeln!(orbit, "{line}").map_err(|e| e.to_string())?;
+        if line.starts_with("PG01") {
+            writeln!(orbit, "{}", line.replacen("PG01", "PG02", 1)).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut clock = String::new();
+    for line in include_str!("fixtures/code-g01.clk").lines() {
+        writeln!(clock, "{line}").map_err(|e| e.to_string())?;
+        if line.starts_with("AS G01") {
+            let other = line.replacen("AS G01", "AS G02", 1).replace("  ", " ");
+            writeln!(clock, "{other}").map_err(|e| e.to_string())?;
+        }
+    }
+    let import = |clock: &str| {
+        import_products(
+            PreciseInput {
+                sp3: orbit.as_bytes(),
+                clock: Some(clock.as_bytes()),
+            },
+            ModelInput::Truth,
+        )
+    };
+    let sky = import(&clock)?;
+    assert_eq!(sky.tracks.len(), 2);
+    for track in sky.tracks.iter() {
+        assert_eq!(track.truth.clock.len(), 5);
+        for (i, p) in track.truth.clock.iter().enumerate() {
+            assert_eq!(
+                p.time_s.to_bits(),
+                (5.0 * f64::from(u32::try_from(i).map_err(|e| e.to_string())?)).to_bits()
+            );
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(&sky.tracks[0].truth.clock).map_err(|e| e.to_string())?,
+        serde_json::to_value(&sky.tracks[1].truth.clock).map_err(|e| e.to_string())?
+    );
+    assert!(
+        import(&clock.replace("2026 11 28 00 00 10.000000", "2026 13 28 00 00 10.000000")).is_err()
+    );
+    Ok(())
+}
