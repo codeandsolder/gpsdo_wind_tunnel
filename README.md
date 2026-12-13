@@ -15,7 +15,7 @@ cargo run --release --locked -- study examples/baseline.json examples/study.json
 cargo run --release --locked -- study examples/baseline.json examples/controller-grid.json results/grid
 ```
 
-All configuration fields use SI units unless the name indicates otherwise. Partial JSON objects inherit defaults; unknown fields fail rather than silently changing the experiment. Output includes resolved configuration, trace.csv and metrics.json or results.json/ranking.csv. Study changes use typed JSON-pointer operations: `{"operation":"scale","path":"/oscillator/white_fm_1s","factor":0.5}` or `{"operation":"set","path":"/controller/mode","value":"kalman"}`. They can target numeric, categorical or composite configuration values, including a particular RF stage. The sign of an improvement is baseline minus intervention; a negative value means the intervention made things worse. Compare rankings at each tau, not just a scalar aggregate. Set pair_interactions to true to measure synergy or antagonism between changes.
+All configuration fields use SI units unless the name indicates otherwise. Partial JSON objects inherit defaults; unknown fields fail rather than silently changing the experiment. Output includes resolved configuration, trace.csv and metrics.json or results.json/ranking.csv. The run command streams trace rows while accumulating metrics; completed output files are staged before publication. Study changes use typed JSON-pointer operations: `{"operation":"scale","path":"/oscillator/white_fm_1s","factor":0.5}` or `{"operation":"set","path":"/controller/mode","value":"kalman"}`. They can target numeric, categorical or composite configuration values, including a particular RF stage. The sign of an improvement is baseline minus intervention; a negative value means the intervention made things worse. Compare rankings at each tau, not just a scalar aggregate. Set pair_interactions to true to measure synergy or antagonism between changes.
 
 ## Modeling boundary
 
@@ -82,14 +82,14 @@ tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch [WORKLOAD ..
 
 For already-built release binaries, use
 `tools/benchmark-study.sh BASE_BINARY CANDIDATE_BINARY /path/to/benchmark-scratch`.
-The harness runs eight deterministic workloads three times each, alternating
+The harness runs ten deterministic workloads three times each, alternating
 revision order: four-seed 200,000-step L1, two-seed 86,400-step three-band,
 the same three-band workload with joint position estimation, two-seed
 21,600-step sampled ECEF orbit/clock products (with both identical and
 distinct model products), and four-seed 86,400-step
 receiver replay with gaps. Two additional grid studies vary controller and
 measurement parameters while retaining a full-day replay or dense five-second
-clock products. Recorded and replay fixtures are synthetic and
+clock products. Standalone L1 and replay runs also measure full CSV output. Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints
 elapsed/user/system seconds, peak RSS in KiB, and representative physical
 metrics for each seed, plus a canonical results digest covering all trials.

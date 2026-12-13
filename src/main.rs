@@ -1,7 +1,7 @@
 //! Command-line simulator and experiment runner.
 use gpsdo_wind_tunnel::{
     config::Scenario,
-    metrics::{default_taus, summarize},
+    metrics::{default_taus, simulate_and_visit},
     output::OptionalCell,
     sim::{Sample, run},
     study::{Study, evaluate},
@@ -23,45 +23,78 @@ fn write_json(path: &Path, v: &impl Serialize) -> Result<(), Box<dyn std::error:
     w.flush()?;
     Ok(())
 }
-fn write_csv(path: &Path, rows: &[Sample]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut w = BufWriter::new(std::fs::File::create(path)?);
+fn write_trace_header(w: &mut impl Write) -> std::io::Result<()> {
     writeln!(
         w,
         "time_s,phase_s,fractional_frequency,free_frequency,applied_frequency,command,ambient_c,oven_c,crystal_c,heater_w,fix_phase_s,fix_frequency,fix_sigma_s,fix_age_s,satellites,receiver_epoch,outage,core_phase_s,core_fractional_frequency,output_delay_s,receiver_delay_s,supply_v,actuator_code_activity,actuator_switching_phase_s"
-    )?;
-    for r in rows {
-        writeln!(
-            w,
-            "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e}",
-            r.time_s,
-            r.phase_s,
-            r.fractional_frequency,
-            r.free_frequency,
-            r.applied_frequency,
-            r.command,
-            r.ambient_c,
-            r.oven_c,
-            r.crystal_c,
-            r.heater_w,
-            OptionalCell(r.fix_phase_s),
-            OptionalCell(r.fix_frequency),
-            OptionalCell(r.fix_sigma_s),
-            OptionalCell(r.fix_age_s),
-            r.satellites,
-            r.receiver_epoch,
-            r.outage,
-            r.core_phase_s,
-            r.core_fractional_frequency,
-            r.output_delay_s,
-            r.receiver_delay_s,
-            r.supply_v,
-            r.actuator_code_activity,
-            r.actuator_switching_phase_s
-        )?;
-    }
-    w.flush()?;
-    Ok(())
+    )
 }
+
+fn write_trace_row(w: &mut impl Write, r: &Sample) -> std::io::Result<()> {
+    writeln!(
+        w,
+        "{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{},{},{},{},{},{},{},{},{},{},{},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e},{:.15e}",
+        r.time_s,
+        r.phase_s,
+        r.fractional_frequency,
+        r.free_frequency,
+        r.applied_frequency,
+        r.command,
+        r.ambient_c,
+        r.oven_c,
+        r.crystal_c,
+        r.heater_w,
+        OptionalCell(r.fix_phase_s),
+        OptionalCell(r.fix_frequency),
+        OptionalCell(r.fix_sigma_s),
+        OptionalCell(r.fix_age_s),
+        r.satellites,
+        r.receiver_epoch,
+        r.outage,
+        r.core_phase_s,
+        r.core_fractional_frequency,
+        r.output_delay_s,
+        r.receiver_delay_s,
+        r.supply_v,
+        r.actuator_code_activity,
+        r.actuator_switching_phase_s
+    )
+}
+
+// Stage the complete run before publishing any result file. In particular,
+// a simulation or consumer error cannot overwrite a previously good trace.
+struct RunStage(std::path::PathBuf);
+
+impl RunStage {
+    fn new(out: &Path) -> std::io::Result<Self> {
+        std::fs::create_dir_all(out)?;
+        for index in 0..1024 {
+            let path = out.join(format!(".run-{}-{index}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other(
+            "cannot create a unique run staging directory",
+        ))
+    }
+
+    fn publish(&self, out: &Path) -> std::io::Result<()> {
+        for name in ["scenario.json", "trace.csv", "metrics.json"] {
+            std::fs::rename(self.0.join(name), out.join(name))?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RunStage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 const fn usage() -> &'static str {
     "gpsdo_wind_tunnel default | default-study | import-sp3 TRUTH.sp3 [MODEL.sp3] SCENARIO.json | export-wroc-reference ARCHIVE OUTPUT.json MODE [CALIBRATION_END_S] | import-replay TRACE.json SCENARIO.json | fit-variogram CALIBRATION.json auto|TAUS_S OUTPUT.json | fit-oscillator BASE.json OPTIONS.json PHASE.csv OUTPUT_DIR | fit-thermal BASE.json OPTIONS.json TEMPERATURES.csv OUTPUT_DIR | fit-dac-transient BASE.json OPTIONS.json PHASE.csv OUTPUT_DIR | calibrate-dac BASE.json OPTIONS.json MEASUREMENTS.csv OUTPUT_DIR | actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR | station-replay REPORT.json EPOCHS.csv VARIANT PERIOD_S preserve|remove_offset OUTPUT_DIR | station-signal-profile SP3 CLK OPTIONS.json OUTPUT.json FILE... | apply-station-profile BASE.json MIN_BIN_COUNT OUTPUT_DIR REPORT.json... | station-observations SP3 CLK BIA ANTEX OPTIONS.json OUTPUT_DIR FILE... | calibrate-rinex SIGNAL1 SIGNAL2 PERIOD_S LAGS OUTPUT.json FILE... | import-products TRUTH.sp3 SCENARIO.json [--truth-clock CLK] [--model-orbit SP3 --model-clock CLK | --broadcast NAV] [--site-ecef X Y Z] | budget SCENARIO.json OUTPUT_DIR | spectrum SCENARIO.json SEGMENT_SAMPLES OUTPUT_DIR | response SCENARIO.json OUTPUT_DIR | run SCENARIO.json OUTPUT_DIR | study SCENARIO.json STUDY.json OUTPUT_DIR"
 }
@@ -446,20 +479,20 @@ fn calibrate_rinex(
 
 fn run_command(path: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
     let cfg: Scenario = read(path)?;
-    let rows = run(&cfg)?;
-    let metrics = summarize(
-        &rows,
-        cfg.step_s,
-        cfg.warmup_s,
-        &default_taus(cfg.step_s),
-        gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator)?,
-        cfg.thermal.setpoint_c,
-    )?;
     let out = Path::new(out);
-    std::fs::create_dir_all(out)?;
-    write_json(&out.join("scenario.json"), &cfg)?;
-    write_csv(&out.join("trace.csv"), &rows)?;
-    write_json(&out.join("metrics.json"), &metrics)?;
+    let stage = RunStage::new(out)?;
+    let metrics = {
+        let mut writer = BufWriter::new(std::fs::File::create(stage.0.join("trace.csv"))?);
+        write_trace_header(&mut writer)?;
+        let metrics = simulate_and_visit(&cfg, &default_taus(cfg.step_s), |row| {
+            write_trace_row(&mut writer, &row).map_err(|e| format!("cannot write trace: {e}"))
+        })?;
+        writer.flush()?;
+        metrics
+    };
+    write_json(&stage.0.join("scenario.json"), &cfg)?;
+    write_json(&stage.0.join("metrics.json"), &metrics)?;
+    stage.publish(out)?;
     println!("{}", serde_json::to_string_pretty(&metrics)?);
     Ok(())
 }
@@ -677,4 +710,99 @@ fn write_recorded(
     cfg.sky.satellite_clock_sigma_s = 0.0;
     cfg.validate()?;
     write_json(Path::new(out), &cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunStage, run_command};
+    use gpsdo_wind_tunnel::{
+        config::Scenario,
+        metrics::{default_taus, summarize},
+        sim::run,
+    };
+    use std::fs;
+
+    #[test]
+    fn run_publishes_complete_trace_and_preserves_previous_result_on_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = RunStage::new(&std::env::temp_dir())?;
+        let input = scratch.0.join("input.json");
+        let out = scratch.0.join("results");
+        let cfg = Scenario {
+            duration_s: 128.0,
+            warmup_s: 8.0,
+            ..Scenario::default()
+        };
+        fs::write(&input, serde_json::to_vec(&cfg)?)?;
+        let input = input.to_str().ok_or("non-UTF8 input path")?;
+        let output = out.to_str().ok_or("non-UTF8 output path")?;
+        run_command(input, output)?;
+        let resolved: Scenario = super::read(input)?;
+        let rows = run(&resolved)?;
+        let expected = summarize(
+            &rows,
+            cfg.step_s,
+            cfg.warmup_s,
+            &default_taus(cfg.step_s),
+            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&cfg.oscillator)?,
+            cfg.thermal.setpoint_c,
+        )?;
+        let actual: serde_json::Value =
+            serde_json::from_slice(&fs::read(out.join("metrics.json"))?)?;
+        assert_eq!(
+            fs::read_to_string(out.join("metrics.json"))?,
+            format!("{}\n", serde_json::to_string_pretty(&expected)?)
+        );
+        let trace = fs::read_to_string(out.join("trace.csv"))?;
+        let mut lines = trace.lines();
+        assert_eq!(lines.next().ok_or("missing header")?.split(',').count(), 24);
+        for (line, row) in lines.zip(&rows) {
+            let mut cells = line.split(',');
+            let time = cells.next().ok_or("missing time")?.parse::<f64>()?;
+            let phase = cells.next().ok_or("missing phase")?.parse::<f64>()?;
+            assert_eq!(time.to_bits(), row.time_s.to_bits());
+            assert!((phase - row.phase_s).abs() <= row.phase_s.abs() * 1e-14);
+        }
+        assert_eq!(trace.lines().count(), rows.len() + 1);
+        // A valid scenario that overflows a coupled output only after
+        // emitting the first half of the trace.
+        use gpsdo_wind_tunnel::coupling::{Coupling, Target, TracePoint, Transfer};
+        let mut invalid = cfg;
+        invalid.couplings.push(Coupling {
+            trace: vec![
+                TracePoint {
+                    time_s: 0.0,
+                    value: 0.0,
+                },
+                TracePoint {
+                    time_s: 63.0,
+                    value: 0.0,
+                },
+                TracePoint {
+                    time_s: 64.0,
+                    value: 2.0,
+                },
+            ]
+            .into(),
+            outputs: vec![Transfer {
+                target: Target::OutputDelayS,
+                direct_gain: 1e308,
+                poles: vec![],
+            }],
+            ..Coupling::default()
+        });
+        invalid.validate()?;
+        fs::write(input, serde_json::to_vec(&invalid)?)?;
+        let Err(error) = run_command(input, output) else {
+            return Err("unrepresentable coupling should abort the run".into());
+        };
+        assert!(error.to_string().contains("at 64 s"));
+        assert_eq!(fs::read_to_string(out.join("trace.csv"))?, trace);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(out.join("metrics.json"))?)?,
+            actual
+        );
+        assert_eq!(fs::read_dir(&out)?.count(), 3);
+        Ok(())
+    }
 }

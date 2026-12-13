@@ -447,6 +447,28 @@ pub(crate) fn simulate_metrics_validated(
     validated: crate::config::ValidatedScenario<'_>,
     taus: &[f64],
 ) -> Result<Metrics, String> {
+    simulate_and_visit_validated(validated, taus, |_| Ok(()))
+}
+
+/// Simulate once, deliver every row in chronological order, and summarize
+/// the post-warmup trace without retaining the full sample records.
+///
+/// # Errors
+/// Invalid scenario, simulation failure, invalid averaging intervals, or
+/// a consumer error. Delivery stops on the first error.
+pub fn simulate_and_visit(
+    cfg: &crate::config::Scenario,
+    taus: &[f64],
+    emit: impl FnMut(Sample) -> Result<(), String>,
+) -> Result<Metrics, String> {
+    simulate_and_visit_validated(crate::config::ValidatedScenario::new(cfg)?, taus, emit)
+}
+
+fn simulate_and_visit_validated(
+    validated: crate::config::ValidatedScenario<'_>,
+    taus: &[f64],
+    mut emit: impl FnMut(Sample) -> Result<(), String>,
+) -> Result<Metrics, String> {
     let cfg = validated.get();
     let mut accumulator = Accumulator::new(
         cfg.step_s,
@@ -454,7 +476,10 @@ pub(crate) fn simulate_metrics_validated(
         crate::actuator::Actuator::command_bounds(&cfg.oscillator)?,
         cfg.thermal.setpoint_c,
     )?;
-    crate::sim::run_validated(validated, &mut |row| accumulator.add(&row))?;
+    crate::sim::run_validated(validated, &mut |row| {
+        accumulator.add(&row)?;
+        emit(row)
+    })?;
     accumulator.finish(taus)
 }
 

@@ -1564,7 +1564,10 @@ fn variogram_rejects_non_psd_covariance_at_small_absolute_scales() {
 
 #[test]
 fn visited_simulation_matches_trace_and_streamed_metrics() -> Result<(), String> {
-    use gpsdo_wind_tunnel::{metrics::simulate_metrics, sim::visit};
+    use gpsdo_wind_tunnel::{
+        metrics::{simulate_and_visit, simulate_metrics},
+        sim::visit,
+    };
     let mut cfg = no_noise();
     cfg.duration_s = 256.0;
     cfg.warmup_s = 17.5;
@@ -1597,6 +1600,20 @@ fn visited_simulation_matches_trace_and_streamed_metrics() -> Result<(), String>
         serde_json::to_value(actual).map_err(|e| e.to_string())?,
         serde_json::to_value(expected).map_err(|e| e.to_string())?
     );
+    let mut delivered = 0;
+    let combined = simulate_and_visit(&cfg, &taus, |row| {
+        assert_eq!(
+            serde_json::to_value(row).map_err(|e| e.to_string())?,
+            serde_json::to_value(&rows[delivered]).map_err(|e| e.to_string())?
+        );
+        delivered += 1;
+        Ok(())
+    })?;
+    assert_eq!(delivered, rows.len());
+    assert_eq!(
+        serde_json::to_value(combined).map_err(|e| e.to_string())?,
+        serde_json::to_value(expected).map_err(|e| e.to_string())?
+    );
     Ok(())
 }
 
@@ -1616,6 +1633,17 @@ fn simulation_visitor_stops_at_first_consumer_error() {
         }
     });
     assert_eq!(result, Err("consumer stopped".into()));
+    assert_eq!(count, 3);
+    let mut count = 0;
+    let result = gpsdo_wind_tunnel::metrics::simulate_and_visit(&cfg, &[1.0], |_| {
+        count += 1;
+        if count == 3 {
+            Err("consumer stopped".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(result, Err(error) if error == "consumer stopped"));
     assert_eq!(count, 3);
 }
 
