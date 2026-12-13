@@ -119,8 +119,10 @@ distinct model products), and four-seed 86,400-step
 receiver replay with gaps. Two additional grid studies vary controller and
 measurement parameters while retaining a full-day replay or dense five-second
 clock products. A single-seed eight-variant grid measures study-level
-parallelism. Standalone L1 and replay runs measure full CSV output, and
-conventional Kalman runs exercise both L1 and replay (without colored priors so older revisions are comparable), and standalone spectrum runs use 1,024-sample Welch windows and compare
+parallelism. Standalone L1 and replay runs measure full CSV output.
+Conventional Kalman runs exercise both L1 and replay (without colored priors
+so older revisions are comparable). Standalone spectrum runs use
+1,024-sample Welch windows and compare
 normalized auto/cross spectral differences.
 Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints

@@ -56,6 +56,7 @@ impl Innovation {
 }
 
 struct Transition {
+    prepared_interval: Option<u64>,
     phase: Vec<f64>,
     rate: Vec<f64>,
     decay: Vec<f64>,
@@ -69,6 +70,7 @@ struct Transition {
 impl Transition {
     fn new(n: usize) -> Self {
         Self {
+            prepared_interval: None,
             phase: vec![0.0; n],
             rate: vec![0.0; n],
             decay: vec![1.0; n],
@@ -81,6 +83,13 @@ impl Transition {
     }
 
     fn prepare(&mut self, cfg: &Controller, dt: f64) {
+        // A filter's priors never change. Reuse the exact transition
+        // whenever the measurement interval is unchanged; gaps and
+        // fractional-grid rounding use their actual elapsed time.
+        if self.prepared_interval == Some(dt.to_bits()) {
+            return;
+        }
+        self.prepared_interval = Some(dt.to_bits());
         self.phase[0] = 1.0;
         self.phase[1] = dt;
         self.rate[1] = 1.0;
@@ -397,17 +406,13 @@ mod tests {
 
     #[test]
     fn joint_phase_and_interval_rate_predict_analytic_future_average() -> Result<(), String> {
-        let modes = [
-            OuPrior {
-                correlation_s: 2.0,
-                sigma: 0.3,
-            },
-            OuPrior {
-                correlation_s: 11.0,
-                sigma: 0.7,
-            },
-        ];
-        for count in 0..=modes.len() {
+        let modes = (0..32)
+            .map(|i| OuPrior {
+                correlation_s: f64::from(i).mul_add(0.5, 2.0),
+                sigma: f64::from(i).mul_add(0.02, 0.3),
+            })
+            .collect::<Vec<_>>();
+        for count in [0, 1, 2, modes.len()] {
             for use_rate in [false, true] {
                 let cfg = Controller {
                     kalman_frequency_rw: 0.15,

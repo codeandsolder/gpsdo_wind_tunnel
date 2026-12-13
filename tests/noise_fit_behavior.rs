@@ -219,3 +219,19 @@ fn fitted_noise_amplitudes_are_invariant_under_rescaling_phase_units() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn fit_options_example_requires_explicit_application_destination() -> Result<(), String> {
+    let example = include_str!("../examples/oscillator-fit.json");
+    let parsed: Options = serde_json::from_str(example).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        parsed.application,
+        Application::PlantAndControllerPrior
+    ));
+    let mut json = serde_json::to_value(parsed).map_err(|e| e.to_string())?;
+    json.as_object_mut()
+        .ok_or("expected options object")?
+        .remove("application");
+    assert!(serde_json::from_value::<Options>(json).is_err());
+    Ok(())
+}
