@@ -2,14 +2,16 @@
 # Build the baseline revision and current checkout through the configured
 # compiler cache, then measure both on the same host.
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=benchmark-common.sh
+source "$script_dir/benchmark-common.sh"
 if [[ $# -lt 2 ]]; then
     echo "usage: $0 BASE_REVISION WORK_DIRECTORY [WORKLOAD ...]" >&2
     exit 2
 fi
-repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
-root=$(realpath "$2")
-mkdir -p "$root"
-work=$(mktemp -d "$root/paired-release.XXXXXXXX")
+repo=$(cd -- "$script_dir/.." && pwd)
+work=$(benchmark_scratch "$2" paired-release)
 cleanup() {
     if [[ -d "$work/base/.git" || -f "$work/base/.git" ]]; then
         git -C "$repo" worktree remove --force "$work/base"
