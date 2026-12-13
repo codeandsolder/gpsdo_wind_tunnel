@@ -10,7 +10,7 @@ pub struct Records<R> {
 }
 
 impl<R: BufRead> Records<R> {
-    pub fn new(reader: R) -> Self {
+    pub const fn new(reader: R) -> Self {
         Self {
             reader,
             pending: 0,
@@ -130,12 +130,11 @@ mod tests {
             }
         }
 
-        let source = Source {
-            remaining: b"first\npartial",
-            interrupted: false,
-        };
         for capacity in [1, 3, 64] {
-            let source = Source { ..source };
+            let source = Source {
+                remaining: b"first\npartial",
+                interrupted: false,
+            };
             let mut reader = Records::new(BufReader::with_capacity(capacity, source));
             assert_eq!(reader.next_text()?, Some("first"));
             assert_eq!(reader.next_text(), Err("source failed".into()));

@@ -932,7 +932,7 @@ struct ClockEpoch {
 }
 
 impl ClockEpoch {
-    fn parse<'a>(&mut self, tail: &mut &'a str, origin: Epoch) -> Result<f64, String> {
+    fn parse(&mut self, tail: &mut &str, origin: Epoch) -> Result<f64, String> {
         let input = tail.trim_ascii_start();
         if let Some(time) = self.time_s
             && let Some(rest) = input.strip_prefix(&self.prefix)

@@ -1335,12 +1335,7 @@ fn precise_clock_import_preserves_shared_epochs_with_variable_spacing() -> Resul
         import(&clock.replace("2026 11 28 00 00 10.000000", "2026 13 28 00 00 10.000000")).is_err()
     );
     // A longer seconds token is a different epoch, not a prefix hit.
-    let changed = clock.replace(
-        "AS G02       2026 11 28 00 00 05.000000",
-        "AS G02       2026 11 28 00 00 05.0000001",
-    );
-    // Match the deliberately variable spacing used in the second record.
-    let changed = changed
+    let changed = clock
         .lines()
         .map(|line| {
             if line.starts_with("AS G02") {
