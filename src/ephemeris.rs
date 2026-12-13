@@ -2,7 +2,7 @@
 //! All internal times are relative GPS seconds; UTC is not silently accepted.
 use crate::numeric::{count_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
-use crate::text_input::next_line;
+use crate::text_input::Records;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeMap, HashSet};
 use std::io::BufRead;
@@ -797,11 +797,8 @@ fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
     Ok(x)
 }
 
-fn sp3_header(reader: &mut impl BufRead, line: &mut String) -> Result<(String, f64), String> {
-    if !next_line(reader, line)? {
-        return Err("empty SP3 file".into());
-    }
-    let first = line.as_str();
+fn sp3_header(reader: &mut Records<impl BufRead>) -> Result<(String, f64), String> {
+    let first = reader.next_text()?.ok_or("empty SP3 file")?;
     if !first.starts_with("#c") && !first.starts_with("#d") {
         return Err("only SP3-c/d is supported".into());
     }
@@ -813,10 +810,9 @@ fn sp3_header(reader: &mut impl BufRead, line: &mut String) -> Result<(String, f
     if frame.is_empty() {
         return Err("empty SP3 frame".into());
     }
-    if !next_line(reader, line)? {
-        return Err("SP3 interval missing".into());
-    }
-    let interval = line
+    let interval = reader
+        .next_text()?
+        .ok_or("SP3 interval missing")?
         .split_ascii_whitespace()
         .nth(3)
         .ok_or("SP3 interval missing")?
@@ -828,9 +824,9 @@ fn sp3_header(reader: &mut impl BufRead, line: &mut String) -> Result<(String, f
     Ok((frame, interval))
 }
 
-fn parse_sp3(mut reader: impl BufRead) -> Result<Product, String> {
-    let mut line = String::new();
-    let (frame, interval) = sp3_header(&mut reader, &mut line)?;
+fn parse_sp3(reader: impl BufRead) -> Result<Product, String> {
+    let mut reader = Records::new(reader);
+    let (frame, interval) = sp3_header(&mut reader)?;
     let mut gps = false;
     let mut origin = None;
     let mut label = String::new();
@@ -839,8 +835,7 @@ fn parse_sp3(mut reader: impl BufRead) -> Result<Product, String> {
     let mut series: BTreeMap<GpsPrn, ProductTrack> = BTreeMap::new();
     let mut orbit_break = [false; GpsPrn::SLOTS];
     let mut clock_break = [false; GpsPrn::SLOTS];
-    while next_line(&mut reader, &mut line)? {
-        let line = line.as_str();
+    while let Some(line) = reader.next_text()? {
         if line.starts_with("%c") {
             gps |= line.split_ascii_whitespace().any(|v| v == "GPS");
         } else if let Some(fields) = line.strip_prefix('*') {
@@ -914,31 +909,48 @@ fn parse_sp3(mut reader: impl BufRead) -> Result<Product, String> {
     })
 }
 
+// Split one ASCII field without examining subsequent fields.
+fn take_field<'a>(tail: &mut &'a str) -> Option<&'a str> {
+    let input = tail.trim_ascii_start();
+    if input.is_empty() {
+        return None;
+    }
+    let end = input
+        .as_bytes()
+        .iter()
+        .position(u8::is_ascii_whitespace)
+        .unwrap_or(input.len());
+    let (field, rest) = input.split_at(end);
+    *tail = rest;
+    Some(field)
+}
+
 #[derive(Default)]
 struct ClockEpoch {
-    tokens: [String; 6],
+    prefix: String,
     time_s: Option<f64>,
 }
 
 impl ClockEpoch {
-    fn parse<'a>(
-        &mut self,
-        fields: &mut impl Iterator<Item = &'a str>,
-        origin: Epoch,
-    ) -> Result<f64, String> {
-        let mut tokens = [""; 6];
-        for token in &mut tokens {
-            *token = fields.next().ok_or("truncated GPS epoch")?;
-        }
+    fn parse(&mut self, tail: &mut &str, origin: Epoch) -> Result<f64, String> {
+        let input = tail.trim_ascii_start();
         if let Some(time) = self.time_s
-            && tokens.iter().zip(&self.tokens).all(|(a, b)| *a == b)
+            && let Some(rest) = input.strip_prefix(&self.prefix)
+            && rest.as_bytes().first().is_some_and(u8::is_ascii_whitespace)
         {
+            *tail = rest;
             return Ok(time);
         }
-        let time = parse_epoch_fields(tokens.into_iter())?.relative(origin);
-        for (src, dst) in tokens.into_iter().zip(&mut self.tokens) {
-            src.clone_into(dst);
+        *tail = input;
+        let mut tokens = [""; 6];
+        for token in &mut tokens {
+            *token = take_field(tail).ok_or("truncated GPS epoch")?;
         }
+        let time = parse_epoch_fields(tokens.into_iter())?.relative(origin);
+        // Keep the entire validated timestamp, including its separators.
+        // A hit requires a field boundary; changed widths take the same
+        // general parser path as any other timestamp.
+        input[..input.len() - tail.len()].clone_into(&mut self.prefix);
         self.time_s = Some(time);
         Ok(time)
     }
@@ -946,16 +958,15 @@ impl ClockEpoch {
 
 fn override_clocks(
     product: &mut Product,
-    mut reader: impl BufRead,
+    reader: impl BufRead,
     mut observe: impl FnMut(Epoch, &str, bool) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut gps = false;
     let mut header = false;
     let mut clock: BTreeMap<GpsPrn, Vec<ClockPoint>> = BTreeMap::new();
     let mut epoch = ClockEpoch::default();
-    let mut line = String::new();
-    while next_line(&mut reader, &mut line)? {
-        let line = line.as_str();
+    let mut reader = Records::new(reader);
+    while let Some(line) = reader.next_text()? {
         if !header {
             observe(product.origin, line, true)?;
             if line.contains("TIME SYSTEM ID") {
@@ -975,11 +986,11 @@ fn override_clocks(
             }
             continue;
         }
-        let mut fields = line.split_ascii_whitespace();
-        fields.next();
-        let prn = GpsPrn::parse(fields.next().ok_or("truncated RINEX clock record")?)
+        let mut tail = &line[3..];
+        let prn = GpsPrn::parse(take_field(&mut tail).ok_or("truncated RINEX clock record")?)
             .ok_or("invalid RINEX satellite clock record")?;
-        let time_s = epoch.parse(&mut fields, product.origin)?;
+        let time_s = epoch.parse(&mut tail, product.origin)?;
+        let mut fields = tail.split_ascii_whitespace();
         if fields
             .next()
             .and_then(|v| v.parse::<usize>().ok())

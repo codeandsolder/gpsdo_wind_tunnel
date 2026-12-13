@@ -1334,5 +1334,26 @@ fn precise_clock_import_preserves_shared_epochs_with_variable_spacing() -> Resul
     assert!(
         import(&clock.replace("2026 11 28 00 00 10.000000", "2026 13 28 00 00 10.000000")).is_err()
     );
+    // A longer seconds token is a different epoch, not a prefix hit.
+    let changed = clock
+        .lines()
+        .map(|line| {
+            if line.starts_with("AS G02") {
+                line.replace("05.000000 ", "05.0000001 ")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let shifted = import(&changed)?;
+    assert_eq!(
+        shifted.tracks[0].truth.clock[1].time_s.to_bits(),
+        5.0_f64.to_bits()
+    );
+    assert_eq!(
+        shifted.tracks[1].truth.clock[1].time_s.to_bits(),
+        5.000_000_1_f64.to_bits()
+    );
     Ok(())
 }

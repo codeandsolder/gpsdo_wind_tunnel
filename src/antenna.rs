@@ -3,7 +3,7 @@
 use crate::ephemeris::{Epoch, parse_epoch};
 use crate::numeric::count_f64;
 use crate::orbit::{Vec3, add, dot, norm, rotate_z, scale, sub};
-use crate::text_input::{lossy_text, next_bytes_line};
+use crate::text_input::{Records, lossy_text};
 use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -269,7 +269,7 @@ fn antenna_boundary(label: &str) -> bool {
 
 impl Antennas {
     pub(crate) fn parse(
-        mut reader: impl BufRead,
+        reader: impl BufRead,
         origin: Epoch,
         receiver_type: &str,
         model: &str,
@@ -283,13 +283,13 @@ impl Antennas {
             satellites: BTreeMap::new(),
             receivers: Vec::new(),
         };
-        let mut bytes = Vec::new();
-        while next_bytes_line(&mut reader, &mut bytes)? {
-            let label = record_label(&bytes);
+        let mut reader = Records::new(reader);
+        while let Some(bytes) = reader.next_bytes()? {
+            let label = record_label(bytes);
             if !in_header && !wanted && !antenna_boundary(label) {
                 continue;
             }
-            let line = lossy_text(&bytes);
+            let line = lossy_text(bytes);
             let line = line.as_ref();
             let data = line.get(..60).unwrap_or(line);
             if in_header {

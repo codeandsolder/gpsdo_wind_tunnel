@@ -3,7 +3,7 @@
 use crate::ephemeris::{Epoch, SatelliteState, parse_epoch, valid_gps_prn};
 use crate::numeric::fortran_f64;
 use crate::orbit::EARTH_RATE;
-use crate::text_input::next_line;
+use crate::text_input::Records;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -162,11 +162,8 @@ fn field(line: &str, start: usize, index: usize) -> Result<f64, String> {
     fortran_f64(text, "LNAV numeric field")
 }
 
-fn read_header(reader: &mut impl BufRead, line: &mut String) -> Result<(), String> {
-    if !next_line(reader, line)? {
-        return Err("empty RINEX navigation file".into());
-    }
-    let first = line.as_str();
+fn read_header(reader: &mut Records<impl BufRead>) -> Result<(), String> {
+    let first = reader.next_text()?.ok_or("empty RINEX navigation file")?;
     let version = first
         .get(..9)
         .ok_or("missing RINEX version")?
@@ -177,9 +174,7 @@ fn read_header(reader: &mut impl BufRead, line: &mut String) -> Result<(), Strin
         return Err("only RINEX 3 navigation is supported".into());
     }
     loop {
-        if !next_line(reader, line)? {
-            return Err("missing navigation header end".into());
-        }
+        let line = reader.next_text()?.ok_or("missing navigation header end")?;
         if line.contains("END OF HEADER") {
             break;
         }
@@ -188,15 +183,14 @@ fn read_header(reader: &mut impl BufRead, line: &mut String) -> Result<(), Strin
 }
 
 pub(crate) fn parse(
-    mut reader: impl BufRead,
+    reader: impl BufRead,
     origin: Epoch,
 ) -> Result<BTreeMap<String, Vec<Ephemeris>>, String> {
-    let mut line = String::new();
-    read_header(&mut reader, &mut line)?;
+    let mut reader = Records::new(reader);
+    read_header(&mut reader)?;
     let mut messages: BTreeMap<String, Vec<Ephemeris>> = BTreeMap::new();
     let mut rows: [String; 7] = std::array::from_fn(|_| String::new());
-    while next_line(&mut reader, &mut line)? {
-        let line = line.as_str();
+    while let Some(line) = reader.next_text()? {
         if !line.starts_with('G') {
             continue;
         }
@@ -209,9 +203,10 @@ pub(crate) fn parse(
         let af1 = field(line, 23, 1)?;
         let af2 = field(line, 23, 2)?;
         for row in &mut rows {
-            if !next_line(&mut reader, row)? {
-                return Err("truncated LNAV record".into());
-            }
+            reader
+                .next_text()?
+                .ok_or("truncated LNAV record")?
+                .clone_into(row);
             if !row.starts_with("    ") {
                 return Err("invalid LNAV continuation".into());
             }
