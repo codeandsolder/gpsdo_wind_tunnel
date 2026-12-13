@@ -1962,7 +1962,7 @@ fn prepared_clock_brackets_handle_exact_boundaries_gaps_and_reversed_queries() -
         let state = sampler.state(time)?;
         assert_eq!(state.is_some(), valid, "coverage at {time}");
         if let Some(state) = state {
-            assert!((state.clock_s - time * 1e-10).abs() < 1e-22);
+            assert!(time.mul_add(-1e-10, state.clock_s).abs() < 1e-22);
         }
     }
     Ok(())
