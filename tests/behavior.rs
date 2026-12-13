@@ -1255,12 +1255,12 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     assert!((v.carrier_difference_m2 - expected).abs() < 1e-12);
     assert!(resolved.code_variogram(0, 1, 1.0, 1.0)?[2] < 0.0);
     assert!(resolved.code_variogram(0, 1, 1000.0, 1.0)?[2] > 0.0);
-    let mut state = resolved.sampling(1.0)?.state();
+    let mut state = resolved.sampling(1.0)?.state(1);
     let mut sum = 0.0;
     let mut rate = 0.0;
     let mut previous = None;
     for i in 0..100_000 {
-        let m = state.advance(71, 1, i);
+        let m = state.advance(gpsdo_wind_tunnel::noise::RandomEpoch::new(71, i));
         sum += 2.0f64.mul_add(m.code_m[0], -m.code_m[1]).powi(2);
         let y = 2.0f64.mul_add(m.carrier_m[0], -m.carrier_m[1]);
         if let Some(last) = previous {
@@ -1274,11 +1274,11 @@ fn signed_multipath_modes_reproduce_cross_band_and_carrier_covariance() -> Resul
     let mut reversed = signals.clone();
     reversed.reverse();
     let reverse = model.resolve(&reversed)?;
-    let mut state_a = resolved.sampling(1.0)?.state();
-    let mut state_b = reverse.sampling(1.0)?.state();
+    let mut state_a = resolved.sampling(1.0)?.state(1);
+    let mut state_b = reverse.sampling(1.0)?.state(1);
     for i in 0..10 {
-        let a = state_a.advance(71, 1, i);
-        let b = state_b.advance(71, 1, i);
+        let a = state_a.advance(gpsdo_wind_tunnel::noise::RandomEpoch::new(71, i));
+        let b = state_b.advance(gpsdo_wind_tunnel::noise::RandomEpoch::new(71, i));
         assert_eq!(a.code_m[0], b.code_m[1]);
         assert_eq!(a.carrier_m[1], b.carrier_m[0]);
     }
@@ -1356,11 +1356,11 @@ fn residual_model_supports_frequency_subsets_and_zero_covariance_fit() -> Result
     };
     let single = model.resolve(std::slice::from_ref(&l1))?;
     let dual = model.resolve(&[l1, l5])?;
-    let mut single_state = single.sampling(1.0)?.state();
-    let mut dual_state = dual.sampling(1.0)?.state();
+    let mut single_state = single.sampling(1.0)?.state(1);
+    let mut dual_state = dual.sampling(1.0)?.state(1);
     for i in 0..50 {
-        let a = single_state.advance(1, 1, i);
-        let b = dual_state.advance(1, 1, i);
+        let a = single_state.advance(gpsdo_wind_tunnel::noise::RandomEpoch::new(1, i));
+        let b = dual_state.advance(gpsdo_wind_tunnel::noise::RandomEpoch::new(1, i));
         assert_eq!(a.code_m[0], b.code_m[0]);
     }
     let fit = gpsdo_wind_tunnel::variogram::fit(
@@ -1716,6 +1716,53 @@ fn synthetic_receive_position_satisfies_kepler_and_light_time() -> Result<(), St
         }
     }
     Ok(())
+}
+
+#[test]
+fn prepared_random_stream_preserves_frozen_seed_channel_source_samples() {
+    use gpsdo_wind_tunnel::noise::{ChannelKey, RandomEpoch, uniform};
+    // Values captured from the pre-preparation stateless stream mapping.
+    // Uniform values are exact; Gaussian transcendental rounding may vary.
+    let cases = [
+        (
+            0_u64,
+            0,
+            0,
+            0,
+            0x3fed_191f_18a9_b79b,
+            -0.372_462_638_049_697,
+        ),
+        (
+            71_u64,
+            14,
+            1,
+            100,
+            0x3fee_df71_ad01_17e3,
+            -0.266_588_421_266_908_1,
+        ),
+        (
+            99_u64,
+            15,
+            (1_u64 << 32) + 7,
+            u64::MAX,
+            0x3fe8_b932_15c8_db93,
+            0.610_587_611_729_886,
+        ),
+        (
+            u64::MAX,
+            17,
+            0xfedc_ba98_7654_3210,
+            1_234_567,
+            0x3fe2_326f_f227_0395,
+            1.044_412_992_104_024,
+        ),
+    ];
+    for (seed, source, channel, sample, bits, gaussian) in cases {
+        let stream = RandomEpoch::new(seed, sample).stream(ChannelKey::new(channel));
+        assert_eq!(stream.uniform(source).to_bits(), bits);
+        assert_eq!(uniform(seed, source, channel, sample).to_bits(), bits);
+        assert!((stream.normal(source) - gaussian).abs() < 1e-14);
+    }
 }
 
 #[test]

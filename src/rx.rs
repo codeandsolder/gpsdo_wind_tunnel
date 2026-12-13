@@ -1,7 +1,7 @@
 //! Observation-domain GNSS receiver: dynamic geometry, error processes, RF cascade,
 //! tracking-state surrogates and surveyed-position or joint position/clock WLS.
 use crate::config::{ObservationMode, Receiver, Scenario, Signal, ValidatedScenario};
-use crate::noise::{Ou, OuStep, normal, quantize, uniform};
+use crate::noise::{ChannelKey, Ou, OuStep, RandomEpoch, RandomStream, normal, quantize};
 use crate::orbit::{self, C, Vec3, add, dot, norm, scale, sub};
 use crate::signal::{self, MAX_SIGNALS};
 use std::collections::VecDeque;
@@ -73,22 +73,38 @@ impl Band {
 
 #[derive(Debug)]
 struct Channel {
+    id: u32,
+    random_key: ChannelKey,
     orbit: [Ou; 3],
     clock: Ou,
     multipath: crate::multipath::State,
-    bands: Vec<Band>,
+    bands: Vec<TrackedBand>,
     mask: u16,
     hatch: Option<f64>,
     hatch_age: f64,
 }
 
 impl Channel {
-    fn new(n: usize, multipath: &crate::multipath::Sampling) -> Self {
+    fn new(
+        id: u32,
+        recorded: bool,
+        signals: &[Signal],
+        multipath: &crate::multipath::Sampling,
+    ) -> Self {
+        let key = u64::from(id) | if recorded { 1 << 32 } else { 0 };
         Self {
+            id,
+            random_key: ChannelKey::new(key),
             orbit: Default::default(),
             clock: Ou::default(),
-            multipath: multipath.state(),
-            bands: (0..n).map(|_| Band::default()).collect(),
+            multipath: multipath.state(key),
+            bands: signals
+                .iter()
+                .map(|signal| TrackedBand {
+                    key: ChannelKey::new(key ^ signal.carrier_hz.to_bits().rotate_left(17)),
+                    state: Band::default(),
+                })
+                .collect(),
             mask: 0,
             hatch: None,
             hatch_age: 0.0,
@@ -103,22 +119,20 @@ impl Channel {
         &mut self,
         s: &crate::config::Sky,
         dynamics: &ReceiverDynamics,
-        seed: u64,
-        key: u64,
-        sample: u64,
+        epoch: RandomEpoch,
     ) -> Result<SatelliteErrors, String> {
-        let z = |source, channel| normal(seed, source, channel, sample);
+        let stream = epoch.stream(self.random_key);
         let error = std::array::from_fn(|axis| {
             self.orbit[axis].advance(s.ephemeris_sigma_m, dynamics.ephemeris, || {
-                z(10 + axis as u64, key)
+                stream.normal(10 + axis as u64)
             })
         });
         let clock = self
             .clock
             .advance(s.satellite_clock_sigma_s, dynamics.satellite_clock, || {
-                z(13, key)
+                stream.normal(13)
             });
-        let mp = self.multipath.advance(seed, key, sample);
+        let mp = self.multipath.advance(epoch);
         if !error
             .into_iter()
             .chain([clock])
@@ -137,7 +151,7 @@ impl Channel {
 
     fn lose_lock(&mut self) {
         for band in &mut self.bands {
-            band.lose_lock();
+            band.state.lose_lock();
         }
         self.reset_arc();
     }
@@ -147,6 +161,12 @@ struct SatelliteErrors {
     orbit: Vec3,
     clock: f64,
     multipath: crate::multipath::Measurement,
+}
+
+#[derive(Debug)]
+struct TrackedBand {
+    key: ChannelKey,
+    state: Band,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,8 +181,7 @@ struct BandMeasurement {
 
 #[derive(Clone, Copy)]
 struct BandInput {
-    seed: u64,
-    key: u64,
+    random: RandomStream,
     cn0_dbhz: f64,
     code: f64,
     carrier: f64,
@@ -240,8 +259,7 @@ fn track_band(
     dynamics: TrackingDynamics,
 ) -> Result<Option<BandMeasurement>, String> {
     let BandInput {
-        seed,
-        key,
+        random,
         cn0_dbhz,
         code,
         carrier,
@@ -256,7 +274,7 @@ fn track_band(
     }
     if band.locked
         && dynamics.slip_probability > 0.0
-        && uniform(seed, 15, key, epoch.sample) < dynamics.slip_probability
+        && random.uniform(15) < dynamics.slip_probability
     {
         band.lose_lock();
     }
@@ -297,15 +315,11 @@ fn track_band(
     let raw_code = code_track
         + band
             .dll_noise
-            .advance(noise.code_sigma_m, dynamics.dll, || {
-                normal(seed, 16, key, epoch.sample)
-            });
+            .advance(noise.code_sigma_m, dynamics.dll, || random.normal(16));
     let raw_carrier = carrier_track
         + band
             .pll_noise
-            .advance(noise.carrier_sigma_m, dynamics.pll, || {
-                normal(seed, 17, key, epoch.sample)
-            });
+            .advance(noise.carrier_sigma_m, dynamics.pll, || random.normal(17));
     let delta = band.prev_carrier.map(|previous| raw_carrier - previous);
     band.prev_carrier = Some(raw_carrier);
     if ![
@@ -558,7 +572,8 @@ pub struct GnssReceiver<'a> {
     site: Vec3,
     assumed_site: Vec3,
     up: Vec3,
-    budget: RfBudget,
+    zenith_cn0_dbhz: f64,
+    survey_offset: bool,
     iono: Ou,
     tropo: Ou,
     common_clock: Ou,
@@ -570,12 +585,13 @@ pub struct GnssReceiver<'a> {
 
 struct ChannelContext<'a> {
     cfg: &'a Scenario,
-    seed: u64,
+    random: RandomEpoch,
     constellation: &'a orbit::Constellation,
     site: Vec3,
     assumed_site: Vec3,
     up: Vec3,
-    budget: RfBudget,
+    zenith_cn0_dbhz: f64,
+    survey_offset: bool,
     combinations: &'a [Option<Combination>],
     dynamics: &'a ReceiverDynamics,
     epoch: ReceiverEpoch,
@@ -644,7 +660,6 @@ fn combine_bands(
 
 struct ChannelGeometry {
     id: u32,
-    key: u64,
     mp: crate::multipath::Measurement,
     los: Vec3,
     sin_el: f64,
@@ -680,12 +695,12 @@ impl ChannelContext<'_> {
                 .constellation
                 .received_position(id, time_s, self.site)
                 .ok_or("invalid synthetic satellite position")?;
-            let predicted = if self.cfg.site.survey_error_m.iter().all(|&x| x == 0.0) {
-                nominal
-            } else {
+            let predicted = if self.survey_offset {
                 self.constellation
                     .received_position(id, time_s, self.assumed_site)
                     .ok_or("invalid synthetic satellite model position")?
+            } else {
+                nominal
             };
             Ok(Some((predicted, nominal, 0.0)))
         }
@@ -693,32 +708,21 @@ impl ChannelContext<'_> {
 
     fn geometry(&self, ch: &mut Channel, i: usize) -> Result<Option<ChannelGeometry>, String> {
         let ReceiverEpoch {
-            phase_s,
-            sample,
-            outage,
-            ..
+            phase_s, outage, ..
         } = self.epoch;
         let s = &self.cfg.sky;
-        let r = &self.cfg.rx;
-        let seed = self.seed;
         let Self {
             tropo,
             common,
             delay,
             ..
         } = *self;
-        let recorded = s.recorded.tracks.get(i);
-        let id = if let Some(track) = recorded {
-            track.gps_prn().ok_or("invalid recorded satellite PRN")?
-        } else {
-            u32::try_from(i).map_err(|_| "invalid synthetic satellite index")?
-        };
-        let key = u64::from(id) | if recorded.is_some() { 1 << 32 } else { 0 };
+        let id = ch.id;
         let SatelliteErrors {
             orbit: error,
             clock,
             multipath: mp,
-        } = ch.advance_errors(s, self.dynamics, seed, key, sample)?;
+        } = ch.advance_errors(s, self.dynamics, self.random)?;
         let Some((predicted, truth, clock_residual)) = self.satellite_positions(i, id)? else {
             ch.lose_lock();
             return Ok(None);
@@ -734,10 +738,7 @@ impl ChannelContext<'_> {
             ch.lose_lock();
             return Ok(None);
         }
-        let cn0_dbhz = s.zenith_cn0_dbhz
-            - self.budget.noise_figure_db
-            - self.budget.implementation_loss_db
-            - r.interference_loss_db;
+        let cn0_dbhz = self.zenith_cn0_dbhz;
         let estimated_vector = sub(predicted, self.assumed_site);
         let estimated_distance = norm(estimated_vector);
         if !estimated_distance.is_finite() || estimated_distance <= 0.0 {
@@ -764,7 +765,6 @@ impl ChannelContext<'_> {
         }
         Ok(Some(ChannelGeometry {
             id,
-            key,
             mp,
             los,
             sin_el,
@@ -781,7 +781,6 @@ impl ChannelContext<'_> {
         geometry: &ChannelGeometry,
     ) -> Result<([Option<BandMeasurement>; MAX_SIGNALS], u16), String> {
         let ChannelGeometry {
-            key,
             mp,
             sin_el,
             iono_mapping,
@@ -790,7 +789,6 @@ impl ChannelContext<'_> {
             ..
         } = *geometry;
         let epoch = self.epoch;
-        let seed = self.seed;
         let r = &self.cfg.rx;
         let iono = self.iono;
         let mut bands: [Option<BandMeasurement>; MAX_SIGNALS] = [None; MAX_SIGNALS];
@@ -799,13 +797,12 @@ impl ChannelContext<'_> {
             let dynamics = self.dynamics.tracking[b];
             let dispersive = iono * iono_mapping * dynamics.ionosphere_scale;
             bands[b] = track_band(
-                state,
+                &mut state.state,
                 signal,
                 r,
                 epoch,
                 BandInput {
-                    seed,
-                    key: key ^ signal.carrier_hz.to_bits().rotate_left(17),
+                    random: self.random.stream(state.key),
                     cn0_dbhz: cn0_dbhz
                         + signal.cn0_offset_db
                         + signal.elevation_gain.relative_db(sin_el),
@@ -939,12 +936,24 @@ impl<'a> GnssReceiver<'a> {
         let multipath = cfg.sky.multipath.resolve(&cfg.rx.signals)?;
         let dynamics = ReceiverDynamics::new(cfg);
         let sampling = multipath.sampling(dynamics.period_s)?;
+        let recorded = !cfg.sky.recorded.tracks.is_empty();
+        let channels = (0..count)
+            .map(|i| {
+                let id = if recorded {
+                    cfg.sky.recorded.tracks[i]
+                        .gps_prn()
+                        .ok_or("invalid recorded satellite PRN")?
+                } else {
+                    u32::try_from(i).map_err(|_| "invalid synthetic satellite index")?
+                };
+                Ok(Channel::new(id, recorded, &cfg.rx.signals, &sampling))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let budget = rf_budget(&cfg.rx);
         Ok(Self {
             cfg,
             seed: validated.seed(),
-            channels: (0..count)
-                .map(|_| Channel::new(cfg.rx.signals.len(), &sampling))
-                .collect(),
+            channels,
             constellation: orbit::Constellation::from_validated(validated),
             combinations: (0..=signal::full_mask(cfg.rx.signals.len()))
                 .map(|mask| {
@@ -962,7 +971,11 @@ impl<'a> GnssReceiver<'a> {
             site,
             assumed_site: add(site, cfg.site.survey_error_m),
             up,
-            budget: rf_budget(&cfg.rx),
+            zenith_cn0_dbhz: cfg.sky.zenith_cn0_dbhz
+                - budget.noise_figure_db
+                - budget.implementation_loss_db
+                - cfg.rx.interference_loss_db,
+            survey_offset: cfg.site.survey_error_m.iter().any(|&v| v != 0.0),
             iono: Ou::default(),
             tropo: Ou::default(),
             common_clock: Ou::default(),
@@ -984,19 +997,18 @@ impl<'a> GnssReceiver<'a> {
         } = epoch;
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
-        let seed = self.seed;
-        let z = |source, channel| normal(seed, source, channel, sample);
+        let random = RandomEpoch::new(self.seed, sample);
+        let common_stream = random.stream(ChannelKey::new(0));
+        let z = |source| common_stream.normal(source);
         let iono = self
             .iono
-            .advance(s.ionosphere_sigma_m, self.dynamics.atmosphere, || z(1, 0));
+            .advance(s.ionosphere_sigma_m, self.dynamics.atmosphere, || z(1));
         let tropo = self
             .tropo
-            .advance(s.troposphere_sigma_m, self.dynamics.atmosphere, || z(2, 0));
+            .advance(s.troposphere_sigma_m, self.dynamics.atmosphere, || z(2));
         let common =
             self.common_clock
-                .advance(s.common_clock_sigma_s, self.dynamics.common_clock, || {
-                    z(3, 0)
-                });
+                .advance(s.common_clock_sigma_s, self.dynamics.common_clock, || z(3));
         let delay = self.front_end.delay(self.cfg, epoch);
         if ![iono, tropo, common, delay].into_iter().all(f64::is_finite) {
             return Err("nonfinite common receiver error process".into());
@@ -1004,12 +1016,13 @@ impl<'a> GnssReceiver<'a> {
         self.observations.clear();
         let context = ChannelContext {
             cfg: self.cfg,
-            seed: self.seed,
+            random,
             constellation: &self.constellation,
             site: self.site,
             assumed_site: self.assumed_site,
             up: self.up,
-            budget: self.budget,
+            zenith_cn0_dbhz: self.zenith_cn0_dbhz,
+            survey_offset: self.survey_offset,
             combinations: &self.combinations,
             dynamics: &self.dynamics,
             epoch,

@@ -8,9 +8,50 @@ const fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-const fn stream_key(seed: u64, channel: u64, sample: u64) -> u64 {
-    seed ^ mix(channel.wrapping_add(0x243f_6a88_85a3_08d3))
-        ^ mix(sample.wrapping_add(0x1319_8a2e_0370_7344))
+/// A stable channel identity whose hash is independent of seed and epoch.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelKey(u64);
+
+impl ChannelKey {
+    #[must_use = "the prepared key identifies an independent random channel"]
+    pub const fn new(channel: u64) -> Self {
+        Self(mix(channel.wrapping_add(0x243f_6a88_85a3_08d3)))
+    }
+}
+
+/// Seed and sample contribution shared by every draw at a given epoch.
+#[derive(Debug, Clone, Copy)]
+pub struct RandomEpoch(u64);
+
+impl RandomEpoch {
+    #[must_use = "the prepared epoch identifies deterministic random draws"]
+    pub const fn new(seed: u64, sample: u64) -> Self {
+        Self(seed ^ mix(sample.wrapping_add(0x1319_8a2e_0370_7344)))
+    }
+
+    #[must_use = "the stream identifies a particular random channel at this epoch"]
+    pub const fn stream(self, channel: ChannelKey) -> RandomStream {
+        RandomStream(self.0 ^ channel.0)
+    }
+}
+
+/// Prepared stream, retaining the exact source/channel/sample identity of
+/// the public stateless random functions.
+#[derive(Debug, Clone, Copy)]
+pub struct RandomStream(u64);
+
+impl RandomStream {
+    #[must_use = "the returned sample is the deterministic random draw"]
+    pub fn uniform(self, source: u64) -> f64 {
+        stream_uniform(self.0, source)
+    }
+
+    #[must_use = "the returned sample is the deterministic Gaussian draw"]
+    pub fn normal(self, source: u64) -> f64 {
+        let a = self.uniform(source);
+        let b = self.uniform(source ^ 0x8000_0000_0000_0000);
+        (-2.0 * a.ln()).sqrt() * (TAU * b).cos()
+    }
 }
 
 #[expect(
@@ -24,15 +65,16 @@ fn stream_uniform(key: u64, source: u64) -> f64 {
 
 #[must_use = "the returned sample is the deterministic random draw"]
 pub fn uniform(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
-    stream_uniform(stream_key(seed, channel, sample), source)
+    RandomEpoch::new(seed, sample)
+        .stream(ChannelKey::new(channel))
+        .uniform(source)
 }
 
 #[must_use = "the returned sample is the deterministic Gaussian draw"]
 pub fn normal(seed: u64, source: u64, channel: u64, sample: u64) -> f64 {
-    let key = stream_key(seed, channel, sample);
-    let a = stream_uniform(key, source);
-    let b = stream_uniform(key, source ^ 0x8000_0000_0000_0000);
-    (-2.0 * a.ln()).sqrt() * (TAU * b).cos()
+    RandomEpoch::new(seed, sample)
+        .stream(ChannelKey::new(channel))
+        .normal(source)
 }
 
 /// Immutable exact transition for a sampled stationary OU process.
