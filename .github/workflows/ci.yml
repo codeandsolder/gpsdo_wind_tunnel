@@ -16,7 +16,7 @@ jobs:
     with:
       rust-components: "clippy rustfmt"
       command: |
-        git fetch --depth 1 origin 87c915e3801de1390ceca948dbacd81938e32255
+        git fetch --depth 1 origin 3865cc301c6f2a25668e902d026e5366d6c036bf
         tools/benchmark-revisions.sh FETCH_HEAD "$RUNNER_TEMP"
       strict-suites: |
         [{"name":"all-features","cargo":["--locked","--workspace","--all-targets","--all-features"],"allow-test-panics":true}]

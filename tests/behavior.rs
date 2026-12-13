@@ -334,7 +334,7 @@ fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
         })
         .collect();
     let t = 143.5;
-    let (position, velocity) = interpolate_orbit(&points, t, 60.0).ok_or("missing")?;
+    let (position, velocity) = interpolate_orbit(&points, t, 60.0)?.ok_or("missing")?;
     let clocks: Vec<_> = (0..60)
         .map(|i| {
             let time_s = f64::from(i) * 5.0;
@@ -345,15 +345,15 @@ fn recorded_ephemeris_interpolates_and_refuses_gaps() -> Result<(), String> {
             }
         })
         .collect();
-    let clock = interpolate_clock(&clocks, t, 7.5).ok_or("missing clock")?;
+    let clock = interpolate_clock(&clocks, t, 7.5)?.ok_or("missing clock")?;
     assert!(0.04f64.mul_add(-t, velocity[0]).abs() < 1e-8);
     assert!((position[0] - f64::mul_add(t * t, 0.02, 26e6)).abs() < 1e-7);
     assert!(1000.0f64.mul_add(-t, position[1]).abs() < 1e-7);
     assert!((clock - f64::mul_add(t, 1e-10, 1e-6)).abs() < 1e-18);
     points[5].break_before = true;
-    assert!(interpolate_orbit(&points, t, 60.0).is_none());
-    assert!(interpolate_orbit(&points, -1.0, 60.0).is_none());
-    assert!(interpolate_orbit(&points, 400.0, 60.0).is_none());
+    assert!(interpolate_orbit(&points, t, 60.0)?.is_none());
+    assert!(interpolate_orbit(&points, -1.0, 60.0)?.is_none());
+    assert!(interpolate_orbit(&points, 400.0, 60.0)?.is_none());
     Ok(())
 }
 
@@ -561,21 +561,21 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
     let eph = &messages[0];
     assert!(eph.toe_s.abs() < 1e-10);
     assert!((eph.transmitted_s + 7200.0).abs() < 1e-10);
-    assert!(track.model_state(0.0, -7201.0).is_none());
-    assert!(track.model_state(7201.0, 7201.0).is_none());
+    assert!(track.model_state(0.0, -7201.0)?.is_none());
+    assert!(track.model_state(7201.0, 7201.0)?.is_none());
     assert_eq!(track.truth.clock.len(), 5);
     assert!((track.truth.max_clock_gap_s - 7.5).abs() < 1e-10);
     assert!((track.truth.clock[1].clock_s - 0.118_320_110_131e-3).abs() < 1e-18);
     for t in [0.0, 5.0, 17.5, 20.0] {
-        let truth = track.truth.state(t).ok_or("missing precise state")?;
+        let truth = track.truth.state(t)?.ok_or("missing precise state")?;
         let brdc = track
-            .model_state(t, t - 30.0)
+            .model_state(t, t - 30.0)?
             .ok_or("missing broadcast state")?;
         let error = norm(sub(truth.position_m, brdc.position_m));
         assert!(error < 10.0, "orbit disagreement at {t}: {error} m");
         assert!((truth.clock_s - brdc.clock_s).abs() < 20e-9);
     }
-    assert!(track.truth.state(21.0).is_none(), "no clock extrapolation");
+    assert!(track.truth.state(21.0)?.is_none(), "no clock extrapolation");
     let xyz = [3_835_750.923, 1_177_250.306, 4_941_605.437];
     let site = site_from_ecef(xyz).ok_or("invalid station")?;
     let (recovered, _) = site_ecef(&site);
@@ -1825,5 +1825,87 @@ fn receiver_qr_active_dimensions_match_analytic_clock_covariance() -> Result<(),
         );
         assert!((var - variance).abs() < 1e-10);
     }
+    Ok(())
+}
+
+#[test]
+fn prepared_precise_sampler_interpolates_irregular_arcs_and_preserves_gaps() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ClockPoint, OrbitPoint, ProductTrack};
+    let position = |t: f64| {
+        [
+            0.02_f64.mul_add(t * t, 26e6),
+            1000.0 * t,
+            0.0001_f64.mul_add(t.powi(3), 3.0 * t),
+        ]
+    };
+    let velocity = |t: f64| [0.04 * t, 1000.0, 0.0003_f64.mul_add(t * t, 3.0)];
+    let times = [
+        0.0, 30.0, 71.0, 100.0, 132.0, 165.0, 203.0, 235.0, 269.0, 300.0, 330.0, 363.0, 396.0,
+        432.0, 465.0, 500.0,
+    ];
+    let track = ProductTrack {
+        orbit: times
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| OrbitPoint {
+                time_s: t,
+                position_m: position(t),
+                break_before: i == 8,
+            })
+            .collect(),
+        clock: times
+            .iter()
+            .map(|&t| ClockPoint {
+                time_s: t,
+                clock_s: 1e-10_f64.mul_add(t, 1e-6),
+                break_before: false,
+            })
+            .collect(),
+        max_orbit_gap_s: 60.0,
+        max_clock_gap_s: 60.0,
+        apply_relativistic_correction: true,
+    };
+    let mut sampler = track.sampler();
+    for t in [
+        0.0, 20.0, 20.01, 20.02, 33.0, 99.0, 231.0, 235.0, 269.0, 300.5, 499.0, 500.0, 35.0,
+    ] {
+        let state = sampler.state(t)?.ok_or("missing continuous state")?;
+        assert!(norm(sub(state.position_m, position(t))) < 1e-6);
+        let expected_clock = 1e-10_f64.mul_add(t, 1e-6)
+            - 2.0 * gpsdo_wind_tunnel::orbit::dot(position(t), velocity(t))
+                / gpsdo_wind_tunnel::orbit::C.powi(2);
+        assert!((state.clock_s - expected_clock).abs() < 1e-15);
+    }
+    for t in [-1.0, 250.0, 268.99, 501.0] {
+        assert!(sampler.state(t)?.is_none());
+    }
+    assert!(sampler.state(f64::NAN).is_err());
+    Ok(())
+}
+
+#[test]
+fn recorded_clock_interpolation_distinguishes_invalid_values_from_missing_data()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ClockPoint, interpolate_clock};
+    let mut clocks = [
+        ClockPoint {
+            time_s: 0.0,
+            clock_s: -1e308,
+            break_before: false,
+        },
+        ClockPoint {
+            time_s: 10.0,
+            clock_s: 1e308,
+            break_before: false,
+        },
+    ];
+    let center = interpolate_clock(&clocks, 5.0, 10.0)?.ok_or("missing clock")?;
+    assert!(center.abs() < 1e293);
+    clocks[1].break_before = true;
+    assert!(interpolate_clock(&clocks, 5.0, 10.0)?.is_none());
+    clocks[1].break_before = false;
+    clocks[1].clock_s = f64::INFINITY;
+    assert!(interpolate_clock(&clocks, 5.0, 10.0).is_err());
+    assert!(interpolate_clock(&clocks, f64::NAN, 10.0).is_err());
     Ok(())
 }
