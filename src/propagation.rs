@@ -449,4 +449,39 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn propagation_failure_after_first_block_cancels_waiting_simulations() -> Result<(), String> {
+        let peers = group(2)?;
+        let results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for peer in peers {
+                handles.push(scope.spawn(move || {
+                    let mut peer = peer.ok_or("missing participant")?;
+                    peer.acquire(0, false, || {
+                        Ok(Block {
+                            first: 0,
+                            count: 1,
+                            frames: vec![None],
+                        })
+                    })?;
+                    // The second owner fails during computation. The
+                    // other member must be released even if already waiting.
+                    peer.acquire(1, true, || Err("invalid orbit product".into()))?;
+                    Ok::<_, String>(())
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().map_err(|_| "worker panic".to_owned()))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        assert_eq!(
+            results,
+            [
+                Err("shared propagation cancelled".into()),
+                Err("invalid orbit product".into())
+            ]
+        );
+        Ok(())
+    }
 }
