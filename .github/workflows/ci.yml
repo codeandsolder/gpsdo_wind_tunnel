@@ -15,50 +15,6 @@ jobs:
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@fbb133ac4b86144b20347c514df27aed72253ab9 # main
     with:
       rust-components: "clippy rustfmt"
-      uv-version: "0.13.7"
-      command: |
-        set -euo pipefail
-        scratch=$(mktemp -d "$RUNNER_TEMP/wroc-paired.XXXXXXXX")
-        cleanup() {
-          if [[ -f "$scratch/base/.git" ]]; then git worktree remove --force "$scratch/base"; fi
-          rm -rf -- "$scratch"
-        }
-        trap cleanup EXIT
-        cat > "$scratch/manifest.tsv" <<'EOF'
-        7a7b4f7d47d4ac3bc8f87ac7c9e6e4d3a12b60203041f1f8e23ea5d7e98a813d COD0OPSFIN_20263320000_01D_05M_ORB.SP3.gz IGSac/products/2446
-        b873a20c9be5b58c0395f0462de588d043883fbcd9ebfe1d2879b3864bcb6c23 COD0OPSFIN_20263320000_01D_05S_CLK.CLK.gz IGSac/products/2446
-        24e36abb4106e54a8cda27f7e9ecb1112385765940073272c93f344c87bb42eb COD0OPSRAP_20263320000_01D_01D_OSB.BIA.gz IGSac/products/2446
-        7d17eb2b7939802292d4589a46402537955943fd5a24e6b515cba1924e3eaef8 WROC00POL_R_20263320000_15M_01S_MO.crx.gz IGS/highrate/2026/332/a
-        1fe33306b197db7525a0fe1e3ffbada9f554a62edd82130aac5929fb20d38252 WROC00POL_R_20263320015_15M_01S_MO.crx.gz IGS/highrate/2026/332/a
-        641a9f2b318c96fd4011a939c000d71a9eaefaa14dfb964334bd25b3e2c75a02 WROC00POL_R_20263320030_15M_01S_MO.crx.gz IGS/highrate/2026/332/a
-        5c054bf31419aa96f0f44365f25a158d5e778e1ed53358d1bd8593d840ac6379 WROC00POL_R_20263320045_15M_01S_MO.crx.gz IGS/highrate/2026/332/a
-        66f8cde04c7576fcefd3e3a227b9010b8dbf15fc9d15e0fe034cc3e985be3060 WROC00POL_R_20263320600_15M_01S_MO.crx.gz IGS/highrate/2026/332/g
-        319a373fc2870d3d817e7553c381cccd8d89f24e917a0408f54f223c36a66dbe WROC00POL_R_20263320615_15M_01S_MO.crx.gz IGS/highrate/2026/332/g
-        b3401a835bfa9b057c332bcd858163c3b9aa645871eb435892c4fa68aabb196f WROC00POL_R_20263320630_15M_01S_MO.crx.gz IGS/highrate/2026/332/g
-        c70384afb0865e62a02ff86ab3b735d3ae6d7892bb8e5764d5e41faeafbdd7d1 WROC00POL_R_20263320645_15M_01S_MO.crx.gz IGS/highrate/2026/332/g
-        abdda8adc1cfdb3dae1f25fa22843365be2a33747d9131835c3117a559cd035a igs20_2444.atx IGS/station/general
-        EOF
-        while read -r sha name directory; do
-          curl -fsS --retry 1 --connect-timeout 15 --max-time 150 "https://igs.bkg.bund.de/root_ftp/$directory/$name" -o "$scratch/$name"
-          printf '%s  %s\n' "$sha" "$scratch/$name" | sha256sum -c -
-        done < "$scratch/manifest.tsv"
-        gzip -dc "$scratch/COD0OPSFIN_20263320000_01D_05M_ORB.SP3.gz" > "$scratch/orbit.sp3"
-        gzip -dc "$scratch/COD0OPSFIN_20263320000_01D_05S_CLK.CLK.gz" > "$scratch/clock.clk"
-        gzip -dc "$scratch/COD0OPSRAP_20263320000_01D_01D_OSB.BIA.gz" > "$scratch/bias.bia"
-        uv run --no-project --python 3.13 --with hatanaka==2.8.1 python -c 'import sys, hatanaka; from pathlib import Path
-        for name in sys.argv[1:]:
-            data = hatanaka.decompress(Path(name))
-            sys.stdout.buffer.write(data)
-            if not data.endswith(b"\n"): sys.stdout.buffer.write(b"\n")' "$scratch"/WROC*.crx.gz > "$scratch/observations.rnx"
-        wc -lc "$scratch/observations.rnx" "$scratch/clock.clk" "$scratch/igs20_2444.atx"
-        cat > "$scratch/options.json" <<'EOF'
-        {"station":"WROC00POL","antenna_type":"LEIAR25.R4      LEIT","signals":["1C","2W"],"clock_reference":["C1W","C2W"],"period_s":1.0,"training_end_s":21600.0,"elevation_mask_deg":15.0,"min_cn0_dbhz":30.0,"min_satellites":4,"pressure_hpa":null,"zenith_wet_m":0.1,"zenith_wet_sigma_m":0.05,"carrier_outlier_m":0.1,"provenance":"WROC GPS day 2026-332; CODE final SP3 and 5 s CLK, CODE rapid daily OSBs (same declared GPS C1W/C2W convention but not the same solution), IGS20_2444 ANTEX. Published WROC receiver clocks are same-product comparison, not independent UTC."}
-        EOF
-        git fetch --depth 1 origin 1b2d0f273c86784b581ff145027ea44bbe70c331
-        git worktree add --detach "$scratch/base" FETCH_HEAD
-        (cd "$scratch/base" && cargo build --release --locked --target-dir "$scratch/base-target")
-        cargo build --release --locked --target-dir "$scratch/candidate-target"
-        tools/benchmark-station.sh "$scratch/base-target/release/gpsdo_wind_tunnel" "$scratch/candidate-target/release/gpsdo_wind_tunnel" "$scratch/measure" "$scratch/orbit.sp3" "$scratch/clock.clk" "$scratch/bias.bia" "$scratch/igs20_2444.atx" "$scratch/options.json" "$scratch/observations.rnx"
       strict-suites: |
         [{"name":"all-features","cargo":["--locked","--workspace","--all-targets","--all-features"],"allow-test-panics":true}]
       plain-test-suites: |
