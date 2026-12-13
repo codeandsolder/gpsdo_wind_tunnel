@@ -15,9 +15,6 @@ jobs:
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@fbb133ac4b86144b20347c514df27aed72253ab9 # main
     with:
       rust-components: "clippy rustfmt"
-      command: |
-        git fetch --depth 1 origin e4b50451addbdc2da3b3dc24ac912132a80df1a6
-        tools/benchmark-revisions.sh FETCH_HEAD "$RUNNER_TEMP"
       strict-suites: |
         [{"name":"all-features","cargo":["--locked","--workspace","--all-targets","--all-features"],"allow-test-panics":true}]
       plain-test-suites: |
