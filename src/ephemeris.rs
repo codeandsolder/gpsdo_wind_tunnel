@@ -151,22 +151,42 @@ impl ProductTrack {
     }
 }
 
+/// A validated GPS satellite identifier in the RINEX G01..G99 domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GpsPrn(u8);
+
+impl GpsPrn {
+    pub(crate) const SLOTS: usize = 100;
+
+    #[must_use = "invalid identifiers have no PRN"]
+    pub fn parse(name: &str) -> Option<Self> {
+        let [b'G', tens @ b'0'..=b'9', ones @ b'0'..=b'9'] = *name.as_bytes() else {
+            return None;
+        };
+        let number = (tens - b'0') * 10 + (ones - b'0');
+        (number != 0).then_some(Self(number))
+    }
+
+    #[must_use = "the PRN identifies a bounded satellite slot"]
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+impl std::fmt::Display for GpsPrn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "G{:02}", self.0)
+    }
+}
+
 pub(crate) fn valid_gps_prn(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() == 3
-        && bytes[0] == b'G'
-        && bytes[1..].iter().all(u8::is_ascii_digit)
-        && &bytes[1..] != b"00"
+    GpsPrn::parse(name).is_some()
 }
 
 impl Track {
     #[must_use = "the parsed PRN identifies the GPS satellite"]
     pub fn gps_prn(&self) -> Option<u32> {
-        let name = self.name.as_bytes();
-        if !valid_gps_prn(&self.name) {
-            return None;
-        }
-        Some(u32::from(name[1] - b'0') * 10 + u32::from(name[2] - b'0'))
+        GpsPrn::parse(&self.name).map(|p| u32::from(p.0))
     }
     /// Interpolate one model state, subject to the navigation reception cutoff.
     ///
