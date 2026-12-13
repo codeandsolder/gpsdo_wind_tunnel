@@ -695,12 +695,12 @@ impl ChannelContext<'_> {
                 .constellation
                 .received_position(id, time_s, self.site)
                 .ok_or("invalid synthetic satellite position")?;
-            let predicted = if !self.survey_offset {
-                nominal
-            } else {
+            let predicted = if self.survey_offset {
                 self.constellation
                     .received_position(id, time_s, self.assumed_site)
                     .ok_or("invalid synthetic satellite model position")?
+            } else {
+                nominal
             };
             Ok(Some((predicted, nominal, 0.0)))
         }
