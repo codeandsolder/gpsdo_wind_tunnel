@@ -2,8 +2,10 @@
 //! All internal times are relative GPS seconds; UTC is not silently accepted.
 use crate::numeric::{count_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
+use crate::text_input::next_line;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeMap, HashSet};
+use std::io::BufRead;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -746,8 +748,11 @@ fn sp3_field(line: &str, start: usize, end: usize) -> Result<f64, String> {
     Ok(x)
 }
 
-fn sp3_header(lines: &mut std::str::Lines<'_>) -> Result<(String, f64), String> {
-    let first = lines.next().ok_or("empty SP3 file")?;
+fn sp3_header(reader: &mut impl BufRead, line: &mut String) -> Result<(String, f64), String> {
+    if !next_line(reader, line)? {
+        return Err("empty SP3 file".into());
+    }
+    let first = line.as_str();
     if !first.starts_with("#c") && !first.starts_with("#d") {
         return Err("only SP3-c/d is supported".into());
     }
@@ -759,9 +764,12 @@ fn sp3_header(lines: &mut std::str::Lines<'_>) -> Result<(String, f64), String> 
     if frame.is_empty() {
         return Err("empty SP3 frame".into());
     }
-    let interval = lines
-        .next()
-        .and_then(|line| line.split_whitespace().nth(3))
+    if !next_line(reader, line)? {
+        return Err("SP3 interval missing".into());
+    }
+    let interval = line
+        .split_whitespace()
+        .nth(3)
         .ok_or("SP3 interval missing")?
         .parse::<f64>()
         .map_err(|_| "invalid SP3 interval")?;
@@ -771,9 +779,9 @@ fn sp3_header(lines: &mut std::str::Lines<'_>) -> Result<(String, f64), String> 
     Ok((frame, interval))
 }
 
-fn parse_sp3(content: &str) -> Result<Product, String> {
-    let mut lines = content.lines();
-    let (frame, interval) = sp3_header(&mut lines)?;
+fn parse_sp3(mut reader: impl BufRead) -> Result<Product, String> {
+    let mut line = String::new();
+    let (frame, interval) = sp3_header(&mut reader, &mut line)?;
     let mut gps = false;
     let mut origin = None;
     let mut label = String::new();
@@ -782,7 +790,8 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
     let mut series: BTreeMap<GpsPrn, ProductTrack> = BTreeMap::new();
     let mut orbit_break = [false; GpsPrn::SLOTS];
     let mut clock_break = [false; GpsPrn::SLOTS];
-    for line in lines {
+    while next_line(&mut reader, &mut line)? {
+        let line = line.as_str();
         if line.starts_with("%c") {
             gps |= line.split_whitespace().any(|v| v == "GPS");
         } else if let Some(fields) = line.strip_prefix('*') {
@@ -856,12 +865,19 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
     })
 }
 
-fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
+fn override_clocks(
+    product: &mut Product,
+    mut reader: impl BufRead,
+    mut observe: impl FnMut(Epoch, &str, bool) -> Result<(), String>,
+) -> Result<(), String> {
     let mut gps = false;
     let mut header = false;
     let mut clock: BTreeMap<GpsPrn, Vec<ClockPoint>> = BTreeMap::new();
-    for line in content.lines() {
+    let mut line = String::new();
+    while next_line(&mut reader, &mut line)? {
+        let line = line.as_str();
         if !header {
+            observe(product.origin, line, true)?;
             if line.contains("TIME SYSTEM ID") {
                 gps = line.split_whitespace().next() == Some("GPS");
             }
@@ -874,6 +890,9 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
             continue;
         }
         if !line.starts_with("AS G") {
+            if line.starts_with("AR ") {
+                observe(product.origin, line, false)?;
+            }
             continue;
         }
         let mut fields = line.split_whitespace();
@@ -899,7 +918,7 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
             break_before: false,
         });
     }
-    if clock.is_empty() {
+    if !header || clock.is_empty() {
         return Err("no GPS satellite clocks in RINEX CLK".into());
     }
     for (name, track) in &mut product.series {
@@ -934,21 +953,21 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
 }
 
 #[derive(Clone, Copy)]
-pub struct PreciseInput<'a> {
-    pub sp3: &'a str,
-    pub clock: Option<&'a str>,
+pub struct PreciseInput<R> {
+    pub sp3: R,
+    pub clock: Option<R>,
 }
 #[derive(Clone, Copy)]
-pub enum ModelInput<'a> {
+pub enum ModelInput<R> {
     Truth,
-    Precise(PreciseInput<'a>),
-    Broadcast(&'a str),
+    Precise(PreciseInput<R>),
+    Broadcast(R),
 }
 
-fn load(input: PreciseInput<'_>) -> Result<Product, String> {
+fn load(input: PreciseInput<impl BufRead>) -> Result<Product, String> {
     let mut p = parse_sp3(input.sp3)?;
     if let Some(clock) = input.clock {
-        override_clocks(&mut p, clock)?;
+        override_clocks(&mut p, clock, |_, _, _| Ok(()))?;
     }
     Ok(p)
 }
@@ -957,11 +976,28 @@ fn load(input: PreciseInput<'_>) -> Result<Product, String> {
 ///
 /// # Errors
 /// Invalid input, mismatched precise ECEF frames, or no usable common tracks.
-pub fn import_products(
-    truth: PreciseInput<'_>,
-    model: ModelInput<'_>,
+pub fn import_products<R: BufRead>(
+    truth: PreciseInput<R>,
+    model: ModelInput<R>,
 ) -> Result<RecordedSky, String> {
-    let truth = load(truth)?;
+    assemble(load(truth)?, model)
+}
+
+/// Parse satellite and selected station clock records in the same CLK
+/// traversal. The observer sees header and receiver-clock records only.
+pub(crate) fn import_station_products(
+    sp3: impl BufRead,
+    clk: impl BufRead,
+    observe: impl FnMut(Epoch, &str, bool) -> Result<(), String>,
+) -> Result<(RecordedSky, Epoch), String> {
+    let mut truth = parse_sp3(sp3)?;
+    override_clocks(&mut truth, clk, observe)?;
+    let origin = truth.origin;
+    // The model is truth; no additional input stream is required.
+    Ok((assemble(truth, ModelInput::<&[u8]>::Truth)?, origin))
+}
+
+fn assemble(truth: Product, model: ModelInput<impl BufRead>) -> Result<RecordedSky, String> {
     let mut precise = None;
     let mut broadcast = None;
     match model {

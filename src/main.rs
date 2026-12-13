@@ -11,6 +11,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
+fn open_product(path: &str) -> std::io::Result<BufReader<std::fs::File>> {
+    std::fs::File::open(path).map(BufReader::new)
+}
+
 fn read<T: DeserializeOwned>(path: &str) -> Result<T, Box<dyn std::error::Error>> {
     Ok(serde_json::from_reader(std::io::BufReader::new(
         std::fs::File::open(path)?,
@@ -386,10 +390,10 @@ fn station_signal_profile(
     files: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let options: gpsdo_wind_tunnel::station::Options = read(options)?;
-    let sp3 = std::fs::read_to_string(sp3)?;
-    let clock = std::fs::read_to_string(clock)?;
+    let sp3 = open_product(sp3)?;
+    let clock = open_product(clock)?;
     let readers = observation_readers(files)?;
-    let report = gpsdo_wind_tunnel::station::analyze_profiles(&sp3, &clock, options, readers)?;
+    let report = gpsdo_wind_tunnel::station::analyze_profiles(sp3, clock, options, readers)?;
     write_json(Path::new(out), &report)?;
     Ok(())
 }
@@ -422,22 +426,20 @@ fn station_observations(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gpsdo_wind_tunnel::station::{Inputs, Options, analyze};
     let options: Options = read(options)?;
-    let sp3 = std::fs::read_to_string(sp3)?;
-    let clock = std::fs::read_to_string(clock)?;
-    // Comments in historical products can contain non-UTF-8
-    // characters; numeric records and identifiers remain ASCII.
-    let bias = String::from_utf8_lossy(&std::fs::read(bias)?).into_owned();
-    let antenna = String::from_utf8_lossy(&std::fs::read(antenna)?).into_owned();
+    let sp3 = open_product(sp3)?;
+    let clock = open_product(clock)?;
+    let bias = open_product(bias)?;
+    let antenna = open_product(antenna)?;
     let readers = observation_readers(files)?;
     let out = Path::new(out);
     std::fs::create_dir_all(out)?;
     let writer = BufWriter::new(std::fs::File::create(out.join("epochs.csv"))?);
     let report = analyze(
         Inputs {
-            sp3: &sp3,
-            clock: &clock,
-            bias: &bias,
-            antenna: &antenna,
+            sp3,
+            clock,
+            bias,
+            antenna,
         },
         options,
         readers,
@@ -605,14 +607,14 @@ fn import(
     out: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
-    let truth = std::fs::read_to_string(truth)?;
-    let model = model.map(std::fs::read_to_string).transpose()?;
+    let truth = open_product(truth)?;
+    let model = model.map(|path| open_product(path)).transpose()?;
     let recorded = import_products(
         PreciseInput {
-            sp3: &truth,
+            sp3: truth,
             clock: None,
         },
-        model.as_deref().map_or(ModelInput::Truth, |sp3| {
+        model.map_or(ModelInput::Truth, |sp3| {
             ModelInput::Precise(PreciseInput { sp3, clock: None })
         }),
     )?;
@@ -630,24 +632,16 @@ fn import_files(truth: &str, out: &str, args: &[String]) -> Result<(), Box<dyn s
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--truth-clock" => {
-                truth_clock = Some(std::fs::read_to_string(
-                    args.next().ok_or("missing truth clock")?,
-                )?);
+                truth_clock = Some(args.next().ok_or("missing truth clock")?.as_str());
             }
             "--model-orbit" => {
-                model_orbit = Some(std::fs::read_to_string(
-                    args.next().ok_or("missing model orbit")?,
-                )?);
+                model_orbit = Some(args.next().ok_or("missing model orbit")?.as_str());
             }
             "--model-clock" => {
-                model_clock = Some(std::fs::read_to_string(
-                    args.next().ok_or("missing model clock")?,
-                )?);
+                model_clock = Some(args.next().ok_or("missing model clock")?.as_str());
             }
             "--broadcast" => {
-                nav = Some(std::fs::read_to_string(
-                    args.next().ok_or("missing broadcast nav")?,
-                )?);
+                nav = Some(args.next().ok_or("missing broadcast nav")?.as_str());
             }
             "--site-ecef" => {
                 let mut xyz = [0.0; 3];
@@ -662,14 +656,13 @@ fn import_files(truth: &str, out: &str, args: &[String]) -> Result<(), Box<dyn s
             _ => return Err(format!("unknown import option {flag}").into()),
         }
     }
-    let truth = std::fs::read_to_string(truth)?;
-    let model = match (
-        nav.as_deref(),
-        model_orbit.as_deref(),
-        model_clock.as_deref(),
-    ) {
-        (Some(nav), None, None) => ModelInput::Broadcast(nav),
-        (None, Some(sp3), clock) => ModelInput::Precise(PreciseInput { sp3, clock }),
+    let truth = open_product(truth)?;
+    let model = match (nav, model_orbit, model_clock) {
+        (Some(nav), None, None) => ModelInput::Broadcast(open_product(nav)?),
+        (None, Some(sp3), clock) => ModelInput::Precise(PreciseInput {
+            sp3: open_product(sp3)?,
+            clock: clock.map(open_product).transpose()?,
+        }),
         (None, None, None) => ModelInput::Truth,
         _ => {
             return Err(
@@ -679,8 +672,8 @@ fn import_files(truth: &str, out: &str, args: &[String]) -> Result<(), Box<dyn s
     };
     let recorded = import_products(
         PreciseInput {
-            sp3: &truth,
-            clock: truth_clock.as_deref(),
+            sp3: truth,
+            clock: truth_clock.map(open_product).transpose()?,
         },
         model,
     )?;
