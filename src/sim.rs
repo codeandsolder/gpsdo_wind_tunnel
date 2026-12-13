@@ -138,7 +138,7 @@ impl Sample {
 /// Invalid scenario or receiver configuration.
 pub fn run(cfg: &Scenario) -> Result<Vec<Sample>, String> {
     let validated = ValidatedScenario::new(cfg)?;
-    collect_trace(validated, |emit| run_validated(validated, emit))
+    collect_trace(validated, |emit| run_validated(validated, None, emit))
 }
 
 /// Execute the configured simulation, delivering each validated sample once
@@ -150,11 +150,12 @@ pub fn visit(
     cfg: &Scenario,
     mut emit: impl FnMut(Sample) -> Result<(), String>,
 ) -> Result<(), String> {
-    run_validated(ValidatedScenario::new(cfg)?, &mut emit)
+    run_validated(ValidatedScenario::new(cfg)?, None, &mut emit)
 }
 
 pub(crate) fn run_validated(
     validated: ValidatedScenario<'_>,
+    shared: Option<crate::propagation::Shared>,
     emit: &mut (impl FnMut(Sample) -> Result<(), String> + ?Sized),
 ) -> Result<(), String> {
     let cfg = validated.get();
@@ -164,7 +165,7 @@ pub(crate) fn run_validated(
         crate::replay::ReferenceSource::Model => simulate_validated(
             validated,
             &mut plant,
-            &mut GnssReceiver::from_validated(validated)?,
+            &mut GnssReceiver::from_validated(validated, shared)?,
             &mut discipline,
             emit,
         ),
@@ -212,7 +213,7 @@ fn collect_trace(
     Ok(rows)
 }
 
-fn step_count(validated: ValidatedScenario<'_>) -> Result<u64, String> {
+pub(crate) fn step_count(validated: ValidatedScenario<'_>) -> Result<u64, String> {
     let cfg = validated.get();
     (cfg.duration_s / cfg.step_s)
         .round()

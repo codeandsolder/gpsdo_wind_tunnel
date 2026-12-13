@@ -461,46 +461,75 @@ impl<'a> Executor<'a> {
         if jobs == 0 {
             return Ok(Vec::new());
         }
-        let workers = self.workers.min(jobs);
-        let run = |start: usize, end: usize| {
-            (start..end)
+        let mut flat = Vec::with_capacity(jobs);
+        // All members of a sharing group execute simultaneously. Bound
+        // live simulation state by the configured worker limit.
+        for start in (0..jobs).step_by(self.workers) {
+            let end = start.saturating_add(self.workers).min(jobs);
+            let wave = (start..end)
                 .map(|job| {
-                    let scenario = scenarios[job / self.seeds.len()];
-                    let seed = self.seeds[job % self.seeds.len()];
-                    simulate_metrics_validated(scenario.with_seed(seed), self.taus)
+                    scenarios[job / self.seeds.len()].with_seed(self.seeds[job % self.seeds.len()])
                 })
-                .collect::<Result<Vec<_>, String>>()
-        };
-        let flat = if workers == 1 {
-            run(0, jobs)?
-        } else {
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                let mut start = 0;
-                for worker in 0..workers {
-                    let end = start + jobs / workers + usize::from(worker < jobs % workers);
-                    handles.push(
-                        std::thread::Builder::new()
-                            .spawn_scoped(scope, move || run(start, end))
-                            .map_err(|e| format!("cannot start simulation worker: {e}"))?,
-                    );
-                    start = end;
-                }
-                let mut out = Vec::with_capacity(jobs);
-                for handle in handles {
-                    out.extend(
-                        handle
-                            .join()
-                            .map_err(|_| "simulation worker panicked".to_string())??,
-                    );
-                }
-                Ok::<_, String>(out)
-            })?
-        };
+                .collect::<Vec<_>>();
+            flat.extend(self.wave(&wave)?);
+        }
         let mut flat = flat.into_iter();
         Ok((0..scenarios.len())
             .map(|_| flat.by_ref().take(self.seeds.len()).collect())
             .collect())
+    }
+
+    fn wave(&self, wave: &[ValidatedScenario<'_>]) -> Result<Vec<Metrics>, String> {
+        if let [scenario] = wave {
+            return Ok(vec![simulate_metrics_validated(
+                *scenario, self.taus, None,
+            )?]);
+        }
+        let mut shares = (0..wave.len()).map(|_| None).collect::<Vec<_>>();
+        let mut grouped = vec![false; wave.len()];
+        for (i, scenario) in wave.iter().enumerate() {
+            if grouped[i] {
+                continue;
+            }
+            grouped[i] = true;
+            let mut members = vec![i];
+            for j in i + 1..wave.len() {
+                if !grouped[j] && crate::propagation::compatible(scenario.get(), wave[j].get()) {
+                    members.push(j);
+                    grouped[j] = true;
+                }
+            }
+            let channels = crate::propagation::group(members.len())?;
+            for (j, shared) in members.into_iter().zip(channels) {
+                shares[j] = shared;
+            }
+        }
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(wave.len());
+            for (&scenario, shared) in wave.iter().zip(shares) {
+                handles.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            simulate_metrics_validated(scenario, self.taus, shared)
+                        })
+                        .map_err(|e| format!("cannot start simulation worker: {e}"))?,
+                );
+            }
+            let mut metrics = Vec::with_capacity(wave.len());
+            let mut errors = Vec::new();
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(value)) => metrics.push(value),
+                    Ok(Err(error)) => errors.push(error),
+                    Err(_) => errors.push("simulation worker panicked".into()),
+                }
+            }
+            if errors.is_empty() {
+                Ok(metrics)
+            } else {
+                Err(errors.join("; "))
+            }
+        })
     }
 
     fn variants<'b>(
@@ -708,6 +737,118 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
 #[cfg(test)]
 mod tests {
     use super::{MetricField, MetricLayout};
+
+    #[test]
+    fn shared_propagation_preserves_independent_seed_results_across_blocks() -> Result<(), String> {
+        use super::Scenario;
+        use crate::config::Outage;
+        let mut cfg = Scenario {
+            duration_s: 200.0,
+            step_s: 0.2,
+            warmup_s: 0.0,
+            receiver_period_steps: 3,
+            outages: vec![Outage {
+                start_s: 37.0,
+                end_s: 50.0,
+            }],
+            ..Scenario::default()
+        };
+        cfg.site.survey_error_m = [15.0, -20.0, 10.0];
+        let mut modified = cfg.clone();
+        modified.oscillator.white_fm_1s *= 0.5;
+        let mut different = cfg.clone();
+        different.sky.orbit_phase_deg += 1.0;
+        compare_shared_ensemble(&[cfg, modified, different], &[0.2, 1.0, 2.0])
+    }
+
+    fn compare_shared_ensemble(scenarios: &[super::Scenario], taus: &[f64]) -> Result<(), String> {
+        use super::{Executor, ValidatedScenario, simulate_metrics_validated};
+        let scenarios = scenarios
+            .iter()
+            .map(ValidatedScenario::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let seeds = [7, 9];
+        let executor = Executor {
+            seeds: &seeds,
+            taus,
+            workers: 4,
+        };
+        let actual = executor.run(&scenarios)?;
+        for (scenario, ensemble) in scenarios.into_iter().zip(actual) {
+            for (seed, result) in seeds.into_iter().zip(ensemble) {
+                let expected = simulate_metrics_validated(scenario.with_seed(seed), taus, None)?;
+                assert!(expected.fix_availability > 0.0);
+                assert_eq!(
+                    serde_json::to_value(expected).map_err(|e| e.to_string())?,
+                    serde_json::to_value(result).map_err(|e| e.to_string())?
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_recorded_propagation_preserves_gaps_and_distinct_models() -> Result<(), String> {
+        use super::Scenario;
+        use crate::ephemeris::{
+            ClockPoint, ModelTrack, OrbitPoint, ProductTrack, RecordedSky, Track,
+        };
+        let mut cfg = Scenario {
+            duration_s: 200.0,
+            warmup_s: 0.0,
+            ..Scenario::default()
+        };
+        let constellation = crate::orbit::Constellation::new(&cfg.sky)?;
+        let tracks = (0..24)
+            .map(|id| {
+                let orbit = (-2..=42)
+                    .map(|i| {
+                        let time_s = f64::from(i) * 5.0;
+                        Ok(OrbitPoint {
+                            time_s,
+                            position_m: constellation
+                                .position(id, time_s)
+                                .ok_or("missing synthetic orbit")?,
+                            break_before: false,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let clock = (-2..=42)
+                    .filter(|i| *i != 19)
+                    .map(|i| ClockPoint {
+                        time_s: f64::from(i) * 5.0,
+                        clock_s: f64::from(id) * 1e-10,
+                        break_before: i == 20,
+                    })
+                    .collect::<Vec<_>>();
+                let truth = ProductTrack {
+                    orbit: orbit.into(),
+                    clock: clock.into(),
+                    max_orbit_gap_s: 5.0,
+                    max_clock_gap_s: 5.0,
+                    apply_relativistic_correction: true,
+                };
+                let mut model = truth.clone();
+                for point in std::sync::Arc::make_mut(&mut model.clock) {
+                    point.clock_s += 5e-10;
+                }
+                Ok(Track {
+                    name: format!("G{:02}", id + 1),
+                    truth,
+                    model: ModelTrack::Precise { track: model },
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        cfg.sky.recorded = RecordedSky {
+            tracks: tracks.into(),
+            ..RecordedSky::default()
+        };
+        let mut variant = cfg.clone();
+        variant.sky.ephemeris_sigma_m *= 0.5;
+        let mut changed = cfg.clone();
+        changed.sky.recorded.start_offset_s += 1.0;
+        compare_shared_ensemble(&[cfg, variant, changed], &[1.0, 5.0, 20.0])
+    }
 
     #[test]
     fn paired_standard_error_and_means_survive_large_metric_scale() -> Result<(), String> {

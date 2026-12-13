@@ -693,6 +693,6 @@ pub fn simulate_spectra(
 ) -> Result<TraceSpectra, String> {
     let validated = crate::config::ValidatedScenario::new(cfg)?;
     let mut analyzer = TraceAnalyzer::new(cfg, segment_samples)?;
-    crate::sim::run_validated(validated, &mut |row| analyzer.push(&row))?;
+    crate::sim::run_validated(validated, None, &mut |row| analyzer.push(&row))?;
     analyzer.finish()
 }
