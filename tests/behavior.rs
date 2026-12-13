@@ -1717,3 +1717,61 @@ fn synthetic_receive_position_satisfies_kepler_and_light_time() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn receiver_qr_active_dimensions_match_analytic_clock_covariance() -> Result<(), String> {
+    let o = Observation {
+        sat_id: 0,
+        elevation_deg: 90.0,
+        cn0_dbhz: 45.0,
+        line_of_sight: [0.0, 0.0, 1.0],
+        code_residual_m: 7.0,
+        carrier_residual_m: 0.0,
+        range_rate_residual_mps: Some(-2.0),
+        code_sigma_m: 2.0,
+        rate_sigma_mps: 0.5,
+        ionosphere_mapping: 2.0,
+        troposphere_mapping: 3.0,
+        signal_mask: 1,
+    };
+    for prior in [[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [1.0, 2.0]] {
+        let observations = [o; 4];
+        for rate in [false, true] {
+            let (x, var) = solve(&observations, false, rate, prior)?.ok_or("missing clock")?;
+            let (expected, independent) = if rate { (-2.0, 0.0625) } else { (7.0, 1.0) };
+            let variance =
+                (2.0_f64 * prior[0]).powi(2) + (3.0_f64 * prior[1]).powi(2) + independent;
+            assert!((x[0] - expected).abs() < 1e-12);
+            assert!((var - variance).abs() < 1e-11);
+            assert!(x[1..].iter().all(|v| v.abs() < f64::MIN_POSITIVE));
+        }
+    }
+    // Symmetric direction pairs decouple clock and position, with identical
+    // nuisance mappings on all rows. Their prior uncertainties add to
+    // the clock variance without changing the solved physical position.
+    let observations: Vec<_> = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ]
+    .into_iter()
+    .map(|los| Observation {
+        line_of_sight: los,
+        code_residual_m: 7.0 - gpsdo_wind_tunnel::orbit::dot(los, [2.0, -3.0, 4.0]),
+        ..o
+    })
+    .collect();
+    for prior in [[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [1.0, 2.0]] {
+        let (x, var) =
+            solve(&observations, true, false, prior)?.ok_or("missing position solution")?;
+        for (actual, expected) in x.into_iter().zip([7.0, 2.0, -3.0, 4.0]) {
+            assert!((actual - expected).abs() < 1e-11);
+        }
+        let variance = 4.0 / 6.0 + (2.0_f64 * prior[0]).powi(2) + (3.0_f64 * prior[1]).powi(2);
+        assert!((var - variance).abs() < 1e-10);
+    }
+    Ok(())
+}
