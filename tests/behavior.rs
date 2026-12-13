@@ -1830,7 +1830,10 @@ fn receiver_qr_active_dimensions_match_analytic_clock_covariance() -> Result<(),
 
 #[test]
 fn prepared_precise_sampler_interpolates_irregular_arcs_and_preserves_gaps() -> Result<(), String> {
-    use gpsdo_wind_tunnel::ephemeris::{ClockPoint, OrbitPoint, ProductTrack};
+    use gpsdo_wind_tunnel::{
+        ephemeris::{ClockPoint, OrbitPoint, ProductTrack},
+        orbit::{C, dot, sub},
+    };
     let position = |t: f64| {
         [
             0.02_f64.mul_add(t * t, 26e6),
@@ -1871,9 +1874,8 @@ fn prepared_precise_sampler_interpolates_irregular_arcs_and_preserves_gaps() -> 
     ] {
         let state = sampler.state(t)?.ok_or("missing continuous state")?;
         assert!(norm(sub(state.position_m, position(t))) < 1e-6);
-        let expected_clock = 1e-10_f64.mul_add(t, 1e-6)
-            - 2.0 * gpsdo_wind_tunnel::orbit::dot(position(t), velocity(t))
-                / gpsdo_wind_tunnel::orbit::C.powi(2);
+        let expected_clock =
+            1e-10_f64.mul_add(t, 1e-6) - 2.0 * dot(position(t), velocity(t)) / C.powi(2);
         assert!((state.clock_s - expected_clock).abs() < 1e-15);
     }
     for t in [-1.0, 250.0, 268.99, 501.0] {
