@@ -15,6 +15,9 @@ jobs:
     uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@fbb133ac4b86144b20347c514df27aed72253ab9 # main
     with:
       rust-components: "clippy rustfmt"
+      command: |
+        git fetch --depth 1 origin 378f9e6720a08dfb377e053aee0696153f4d879c
+        tools/benchmark-revisions.sh FETCH_HEAD "$RUNNER_TEMP" kalman-l1 kalman-replay l1 replay recorded-grid
       strict-suites: |
         [{"name":"all-features","cargo":["--locked","--workspace","--all-targets","--all-features"],"allow-test-panics":true}]
       plain-test-suites: |

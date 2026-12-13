@@ -13,7 +13,7 @@ base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$3
 shift 3
-supported=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay spectrum-l1 spectrum-replay)
+supported=(l1 kalman-l1 kalman-replay multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay spectrum-l1 spectrum-replay)
 workloads=("${supported[@]}")
 if [[ $# -gt 0 ]]; then
     workloads=("$@")
@@ -81,6 +81,10 @@ jq -n '
             else {kind:"phase_and_rate",error_s:phase($t),
                   rate_error:(phase($t)-phase($t-1))} end]
     }}}}' > "$work/replay.json"
+# Empty OU priors exercise the conventional controller on both revisions.
+# Replay isolates estimator cost; synthetic L1 includes nominal propagation.
+jq '.duration_s=43200 | .warmup_s=3600 | .controller.mode="kalman"' "$work/l1.json" > "$work/kalman-l1.json"
+jq '.controller.mode="kalman"' "$work/replay.json" > "$work/kalman-replay.json"
 jq -n '{seeds:[1,2,3,4],taus_s:[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000],interventions:[],pair_interactions:false,grid:[],pareto_metrics:[]}' > "$work/study.json"
 jq '.seeds=[1,2]' "$work/study.json" > "$work/multi-study.json"
 jq '.taus_s |= map(select(. <= 5000))' "$work/multi-study.json" > "$work/recorded-study.json"

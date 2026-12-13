@@ -111,7 +111,7 @@ tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch [WORKLOAD ..
 
 For already-built release binaries, use
 `tools/benchmark-study.sh BASE_BINARY CANDIDATE_BINARY /path/to/benchmark-scratch`.
-The harness runs thirteen deterministic workloads three times each, alternating
+The harness runs fifteen deterministic workloads three times each, alternating
 revision order: four-seed 200,000-step L1, two-seed 86,400-step three-band,
 the same three-band workload with joint position estimation, two-seed
 21,600-step sampled ECEF orbit/clock products (with both identical and
@@ -120,7 +120,7 @@ receiver replay with gaps. Two additional grid studies vary controller and
 measurement parameters while retaining a full-day replay or dense five-second
 clock products. A single-seed eight-variant grid measures study-level
 parallelism. Standalone L1 and replay runs measure full CSV output, and
-standalone spectrum runs use 1,024-sample Welch windows and compare
+conventional Kalman runs exercise both L1 and replay (without colored priors so older revisions are comparable), and standalone spectrum runs use 1,024-sample Welch windows and compare
 normalized auto/cross spectral differences.
 Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints
