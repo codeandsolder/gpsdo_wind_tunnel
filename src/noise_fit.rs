@@ -2,7 +2,7 @@
 //!
 //! Uniformly sampled phase observations determine the noise parameters. Exact continuous-time Allan variance kernels correspond to
 //! the interval-integrated processes used by the simulator.
-use crate::config::Scenario;
+use crate::config::{Controller, MAX_CONTROLLER_OU_MODES, Oscillator, OuPrior, Scenario};
 use crate::numeric::{Bivariate, Moments as ScalarMoments, SquareSum, count_f64, positive_product};
 use crate::numeric_csv::{NumericCsv, number, optional_number};
 use num_traits::ToPrimitive;
@@ -20,10 +20,21 @@ pub enum PhaseNoise {
     Fit,
 }
 
+/// Destination of the identified FM process amplitudes. Reference
+/// phase noise and removed drift are reported, never applied implicitly.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Application {
+    PlantOnly,
+    ControllerPriorOnly,
+    PlantAndControllerPrior,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Options {
     pub provenance: String,
+    pub application: Application,
     pub phase_column: String,
     pub sample_period_s: f64,
     pub training_duration_s: f64,
@@ -135,7 +146,7 @@ impl Options {
                 .taus_s
                 .iter()
                 .any(|&v| grid_index(v, self.sample_period_s).is_none_or(|m| m == 0))
-            || self.ou_tau_s.len() > 32
+            || self.ou_tau_s.len() > MAX_CONTROLLER_OU_MODES
             || self.ou_tau_s.windows(2).any(|p| p[0] >= p[1])
             || self.ou_tau_s.iter().any(|&v| !v.is_finite() || v <= 0.0)
             || self.min_disjoint_intervals == 0
@@ -502,36 +513,101 @@ pub fn identify(samples: &[Option<f64>], opt: Options) -> Result<Report, String>
         ]})
 }
 
-/// Populate only the oscillator's stochastic FM terms. Preserve the plant,
-/// controller, deterministic aging and observation noise configuration.
-///
-/// # Errors
-/// Unconverged fit or invalid resulting scenario.
-pub fn apply(mut cfg: Scenario, report: &Report) -> Result<Scenario, String> {
-    if !report.converged {
-        return Err("oscillator fit has not converged".into());
-    }
-    let o = &mut cfg.oscillator;
-    o.flicker_tau_s.clear();
-    o.flicker_relative_amplitudes.clear();
-    let mut amps = Vec::new();
-    for c in &report.components {
-        match c.component {
-            Component::WhitePhase => {}
-            Component::WhiteFm => o.white_fm_1s = c.amplitude,
-            Component::RandomWalkFm => o.rw_fm = c.amplitude,
-            Component::OuFm { correlation_s } => {
-                o.flicker_tau_s.push(correlation_s);
-                amps.push(c.amplitude);
+/// Common identified process model. Both destinations consume the same
+/// amplitudes; the plant retains its relative-weight representation.
+struct FittedFm {
+    white: f64,
+    random_walk: f64,
+    modes: Vec<OuPrior>,
+}
+
+impl FittedFm {
+    fn from_report(report: &Report) -> Result<Self, String> {
+        report.options.validate()?;
+        if !report.converged {
+            return Err("oscillator fit has not converged".into());
+        }
+        let mut white = None;
+        let mut random_walk = None;
+        let mut modes = Vec::new();
+        for c in &report.components {
+            if !c.amplitude.is_finite() || c.amplitude < 0.0 {
+                return Err("invalid fitted oscillator amplitude".into());
+            }
+            match c.component {
+                Component::WhitePhase => {}
+                Component::WhiteFm => {
+                    if white.replace(c.amplitude).is_some() {
+                        return Err("duplicate fitted white FM".into());
+                    }
+                }
+                Component::RandomWalkFm => {
+                    if random_walk.replace(c.amplitude).is_some() {
+                        return Err("duplicate fitted random-walk FM".into());
+                    }
+                }
+                Component::OuFm { correlation_s } => {
+                    modes.push(OuPrior {
+                        correlation_s,
+                        sigma: c.amplitude,
+                    });
+                }
             }
         }
+        if modes.len() != report.options.ou_tau_s.len()
+            || modes
+                .iter()
+                .zip(&report.options.ou_tau_s)
+                .any(|(mode, tau)| mode.correlation_s.to_bits() != tau.to_bits())
+        {
+            return Err("fitted OU modes do not match the identification grid".into());
+        }
+        Ok(Self {
+            white: white.ok_or("missing fitted white FM")?,
+            random_walk: random_walk.ok_or("missing fitted random-walk FM")?,
+            modes,
+        })
     }
-    let scale = amps.iter().copied().fold(0.0_f64, f64::max);
-    o.flicker_fm_per_pole = scale;
-    o.flicker_relative_amplitudes = amps
-        .into_iter()
-        .map(|a| if scale > 0.0 { a / scale } else { 0.0 })
-        .collect();
+
+    fn apply_plant(&self, oscillator: &mut Oscillator) {
+        oscillator.white_fm_1s = self.white;
+        oscillator.rw_fm = self.random_walk;
+        oscillator.flicker_tau_s = self.modes.iter().map(|p| p.correlation_s).collect();
+        let scale = self.modes.iter().map(|p| p.sigma).fold(0.0_f64, f64::max);
+        oscillator.flicker_fm_per_pole = scale;
+        oscillator.flicker_relative_amplitudes = self
+            .modes
+            .iter()
+            .map(|p| if scale > 0.0 { p.sigma / scale } else { 0.0 })
+            .collect();
+    }
+
+    fn apply_controller(&self, controller: &mut Controller) {
+        controller.kalman_phase_white_fm = self.white;
+        controller.kalman_frequency_rw = self.random_walk;
+        controller.kalman_ou_modes = self
+            .modes
+            .iter()
+            .copied()
+            .filter(|p| p.sigma > 0.0)
+            .collect();
+    }
+}
+
+/// Apply identified FM to the explicitly selected destination. Preserve
+/// deterministic aging, measurement noise and all other configuration.
+/// # Errors
+/// Unconverged or invalid fit, or invalid resulting scenario.
+pub fn apply(mut cfg: Scenario, report: &Report) -> Result<Scenario, String> {
+    let model = FittedFm::from_report(report)?;
+    match report.options.application {
+        Application::PlantOnly => model.apply_plant(&mut cfg.oscillator),
+        Application::ControllerPriorOnly => model.apply_controller(&mut cfg.controller),
+        Application::PlantAndControllerPrior => {
+            model.apply_plant(&mut cfg.oscillator);
+            model.apply_controller(&mut cfg.controller);
+        }
+    }
     cfg.validate()?;
     Ok(cfg)
 }

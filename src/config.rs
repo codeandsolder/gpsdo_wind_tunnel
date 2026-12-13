@@ -462,6 +462,16 @@ pub enum ControlMode {
     Kalman,
 }
 
+/// Independent stationary frequency component in the controller prior.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OuPrior {
+    pub correlation_s: f64,
+    pub sigma: f64,
+}
+
+pub(crate) const MAX_CONTROLLER_OU_MODES: usize = 32;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Controller {
@@ -469,11 +479,31 @@ pub struct Controller {
     pub natural_period_s: f64,
     pub damping: f64,
     pub kalman_frequency_rw: f64,
+    pub kalman_ou_modes: Vec<OuPrior>,
     pub kalman_phase_white_fm: f64,
     pub kalman_measurement_floor_s: f64,
     pub kalman_initial_frequency_sigma: f64,
     pub kalman_initial_phase_sigma_s: f64,
 }
+impl Controller {
+    fn validate_prior(&self) -> Result<(), String> {
+        if self.kalman_ou_modes.len() > MAX_CONTROLLER_OU_MODES
+            || self.kalman_ou_modes.iter().any(|p| {
+                !p.correlation_s.is_finite()
+                    || p.correlation_s <= 0.0
+                    || !p.sigma.is_finite()
+                    || p.sigma <= 0.0
+                    || !p.sigma.powi(2).is_finite()
+            })
+            || !self.kalman_initial_phase_sigma_s.powi(2).is_finite()
+            || !self.kalman_initial_frequency_sigma.powi(2).is_finite()
+        {
+            return Err("invalid Kalman prior or unrepresentable initial covariance".into());
+        }
+        Ok(())
+    }
+}
+
 impl Default for Controller {
     fn default() -> Self {
         Self {
@@ -481,6 +511,7 @@ impl Default for Controller {
             natural_period_s: 1800.0,
             damping: 0.8,
             kalman_frequency_rw: 2e-13,
+            kalman_ou_modes: Vec::new(),
             kalman_phase_white_fm: 2e-11,
             kalman_measurement_floor_s: 1e-9,
             kalman_initial_frequency_sigma: 1e-7,
@@ -588,6 +619,7 @@ impl Scenario {
         {
             return Err("configuration outside supported numerical domain".into());
         }
+        self.controller.validate_prior()?;
         crate::orbit::validate(sky)?;
         crate::actuator::Actuator::validate(oscillator, self.duration_s)?;
         receiver.validate(self.step_s * f64::from(self.receiver_period_steps))?;
@@ -625,8 +657,6 @@ impl Scenario {
             controller.natural_period_s,
             controller.damping,
             controller.kalman_measurement_floor_s,
-            controller.kalman_initial_frequency_sigma,
-            controller.kalman_initial_phase_sigma_s,
         ];
         let nonnegative = [
             self.warmup_s,
@@ -656,6 +686,8 @@ impl Scenario {
             thermal.ki_w_per_k_s,
             controller.kalman_frequency_rw,
             controller.kalman_phase_white_fm,
+            controller.kalman_initial_frequency_sigma,
+            controller.kalman_initial_phase_sigma_s,
         ];
         let signed = [
             self.site.latitude_deg,

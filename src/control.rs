@@ -1,5 +1,6 @@
 //! Disciplined oscillator controller implementations. Only receiver observations
 //! and the controller's own command enter the estimator; simulated truth is private.
+use crate::clock_filter::Filter;
 use crate::config::{ControlMode, Controller, ValidatedScenario};
 use crate::rx::Fix;
 use std::collections::VecDeque;
@@ -19,15 +20,13 @@ pub struct Loop<'a> {
     command: f64,
     integral: f64,
     last_fix: Option<f64>,
-    x: [f64; 2],
-    p: [[f64; 2]; 2],
+    filter: Filter<'a>,
     /// Nominal actuator model; uses the commanded value, never truth.
     receiver_period_s: f64,
     actuator: crate::actuator::Actuator<'a>,
     actuator_phase: f64,
     actuator_history: VecDeque<(f64, f64)>,
     history_limit: usize,
-    filter_time_s: f64,
 }
 impl<'a> Loop<'a> {
     #[must_use = "the returned controller owns its discipline state"]
@@ -44,43 +43,14 @@ impl<'a> Loop<'a> {
             command: 0.0,
             integral: 0.0,
             last_fix: None,
-            x: [0.0; 2],
-            p: [
-                [cfg.kalman_initial_phase_sigma_s.powi(2), 0.0],
-                [0.0, cfg.kalman_initial_frequency_sigma.powi(2)],
-            ],
+            filter: Filter::new(cfg),
             receiver_period_s,
             actuator,
             actuator_phase: 0.0,
             actuator_history: VecDeque::from([(0.0, 0.0)]),
             history_limit: latency_epochs as usize + 2,
-            filter_time_s: 0.0,
         }
     }
-    fn propagate(&mut self, time_s: f64) -> Result<(), String> {
-        let dt = time_s - self.filter_time_s;
-        let q = self.cfg.kalman_frequency_rw.powi(2);
-        let w = self.cfg.kalman_phase_white_fm.powi(2);
-        self.x[0] = dt.mul_add(self.x[1], self.x[0]);
-        let p = self.p;
-        self.p = [
-            [
-                w.mul_add(
-                    dt,
-                    (dt * dt).mul_add(p[1][1], dt.mul_add(p[0][1] + p[1][0], p[0][0]))
-                        + q * dt.powi(3) / 3.0,
-                ),
-                dt.mul_add(p[1][1], p[0][1]) + q * dt.powi(2) / 2.0,
-            ],
-            [
-                dt.mul_add(p[1][1], p[1][0]) + q * dt.powi(2) / 2.0,
-                q.mul_add(dt, p[1][1]),
-            ],
-        ];
-        self.filter_time_s = time_s;
-        validate_posterior(&self.x, &self.p)
-    }
-
     fn actuator_phase_at(&self, time_s: f64) -> Option<f64> {
         let tolerance = 1e-7 * self.receiver_period_s;
         self.actuator_history
@@ -93,7 +63,7 @@ impl<'a> Loop<'a> {
     fn measure(&mut self, fix: Fix, now: f64, omega: f64) -> Result<(), String> {
         // Anchor the posterior at the measurement epoch, not its arrival.
         // Fixed receiver latency preserves the order of observation epochs.
-        if fix.time_s < self.filter_time_s || fix.time_s > now {
+        if fix.time_s < self.filter.time_s() || fix.time_s > now {
             return Err("measurement epoch precedes estimator state or follows arrival".into());
         }
         let applied_phase = self
@@ -113,93 +83,17 @@ impl<'a> Loop<'a> {
                 self.actuator_phase_at(start)
                     .map(|p| (f - (applied_phase - p) / period, sigma.max(1e-15).powi(2)))
             });
-        if let Some((rate, rate_variance)) =
-            rate.filter(|_| start >= 1e-7f64.mul_add(-period, self.filter_time_s))
-        {
-            self.propagate(start.max(self.filter_time_s))?;
-            let dt = fix.time_s - self.filter_time_s;
-            let q = self.cfg.kalman_frequency_rw.powi(2);
-            let w = self.cfg.kalman_phase_white_fm.powi(2);
-            let p = self.p;
-            let x = self.x;
-            self.propagate(fix.time_s)?;
-            // Joint prior of end phase, end frequency and interval-average
-            // frequency. Integrated random-walk and white FM enter both
-            // observations, so their process-noise covariance is retained.
-            let phase_rate = dt.mul_add(p[1][1], p[0][1]) + q * dt.powi(2) / 3.0 + w;
-            let freq_rate = p[1][1] + q * dt / 2.0;
-            let mut joint = [
-                [self.p[0][0], self.p[0][1], phase_rate],
-                [self.p[1][0], self.p[1][1], freq_rate],
-                [phase_rate, freq_rate, p[1][1] + q * dt / 3.0 + w / dt],
-            ];
-            let mut mean = [self.x[0], self.x[1], x[1]];
-            update(&mut mean, &mut joint, 0, phase, phase_variance)?;
-            update(&mut mean, &mut joint, 2, rate, rate_variance)?;
-            self.x = [mean[0], mean[1]];
-            self.p = [[joint[0][0], joint[0][1]], [joint[1][0], joint[1][1]]];
-        } else {
-            self.propagate(fix.time_s)?;
-            update(&mut self.x, &mut self.p, 0, phase, phase_variance)?;
-        }
-        let predicted_phase =
-            (now - self.filter_time_s).mul_add(self.x[1], self.x[0]) + self.actuator_phase;
-        let command = omega.mul_add(-predicted_phase, -self.x[1]);
+        self.filter
+            .condition(fix.time_s, start, phase, phase_variance, rate)?;
+        let (phase, frequency) = self.filter.predict_command(now, period)?;
+        let predicted_phase = phase + self.actuator_phase;
+        let command = omega.mul_add(-predicted_phase, -frequency);
         if !command.is_finite() {
             return Err("nonfinite Kalman command".into());
         }
         self.command = command.clamp(self.bounds[0], self.bounds[1]);
         Ok(())
     }
-}
-
-fn validate_posterior<const N: usize>(x: &[f64; N], p: &[[f64; N]; N]) -> Result<(), String> {
-    if x.iter().chain(p.iter().flatten()).any(|v| !v.is_finite())
-        || p.iter().enumerate().any(|(i, row)| row[i] < 0.0)
-    {
-        Err("invalid Kalman state or covariance".into())
-    } else {
-        Ok(())
-    }
-}
-
-fn update<const N: usize>(
-    x: &mut [f64; N],
-    p: &mut [[f64; N]; N],
-    idx: usize,
-    value: f64,
-    variance: f64,
-) -> Result<(), String> {
-    let innovation = value - x[idx];
-    let denom = p[idx][idx] + variance;
-    if denom <= 0.0
-        || !denom.is_finite()
-        || !variance.is_finite()
-        || variance < 0.0
-        || !innovation.is_finite()
-    {
-        return Err("invalid Kalman measurement innovation or covariance".into());
-    }
-    let k: [f64; N] = std::array::from_fn(|i| p[i][idx] / denom);
-    for (state, gain) in x.iter_mut().zip(k) {
-        *state = f64::mul_add(gain, innovation, *state);
-    }
-    // Joseph form preserves positive semidefiniteness under roundoff.
-    let old = *p;
-    let m: [[f64; N]; N] = std::array::from_fn(|i| {
-        std::array::from_fn(|j| f64::from(u8::from(i == j)) - if j == idx { k[i] } else { 0.0 })
-    });
-    *p = std::array::from_fn(|i| {
-        std::array::from_fn(|j| {
-            (k[i] * variance).mul_add(
-                k[j],
-                (0..N)
-                    .map(|a| (0..N).map(|b| m[i][a] * old[a][b] * m[j][b]).sum::<f64>())
-                    .sum::<f64>(),
-            )
-        })
-    });
-    validate_posterior(x, p)
 }
 
 impl Discipline for Loop<'_> {
