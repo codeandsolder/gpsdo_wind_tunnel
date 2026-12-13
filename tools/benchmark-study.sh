@@ -9,13 +9,13 @@ base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$(realpath "$3")
 shift 3
-workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid)
+workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid spectrum-l1 spectrum-replay)
 if [[ $# -gt 0 ]]; then
     workloads=("$@")
 fi
 for workload in "${workloads[@]}"; do
     case "$workload" in
-        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid) ;;
+        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid|spectrum-l1|spectrum-replay) ;;
         *) echo "unknown workload: $workload" >&2; exit 2 ;;
     esac
 done
@@ -96,16 +96,25 @@ printf 'BENCH,workload,revision,repeat,elapsed_s,user_s,system_s,peak_rss_kib\n'
 run() {
     local workload=$1 revision=$2 repeat=$3 bin=$4 study=$5
     local output="$work/output-$revision"
+    local report
+    local -a args
+    if [[ $workload == spectrum-* ]]; then
+        args=(spectrum "$work/${workload#spectrum-}.json" 1024 "$output")
+        report=spectrum.json
+    else
+        args=(study "$work/$workload.json" "$work/$study.json" "$output")
+        report=results.json
+    fi
     /usr/bin/time -f "BENCH,$workload,$revision,$repeat,%e,%U,%S,%M" -o "$work/timing" \
-        "$bin" study "$work/$workload.json" "$work/$study.json" "$output" >/dev/null
+        "$bin" "${args[@]}" >/dev/null
     cat "$work/timing"
     if [[ $repeat == 1 ]]; then
-        jq -c --arg workload "$workload" --arg revision "$revision" \
-            '{workload:$workload,revision:$revision,baseline:[.baseline[]|{phase_rms_s,frequency_rms,fix_availability,stability:[.stability[]|{tau_s,overlapping_adev}]}]}' "$output/results.json" | sed 's/^/METRICS /'
-        # Hash all results, including trials, interactions and ranking
-        # metrics, not merely the selected baseline metrics.
-        printf 'RESULT_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(jq -cS . "$output/results.json" | sha256sum | cut -d ' ' -f1)"
-        cp "$output/results.json" "$work/$workload-$revision-results.json"
+        if [[ $workload != spectrum-* ]]; then
+            jq -c --arg workload "$workload" --arg revision "$revision" \
+                '{workload:$workload,revision:$revision,baseline:[.baseline[]|{phase_rms_s,frequency_rms,fix_availability,stability:[.stability[]|{tau_s,overlapping_adev}]}]}' "$output/$report" | sed 's/^/METRICS /'
+        fi
+        printf 'RESULT_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(jq -cS . "$output/$report" | sha256sum | cut -d ' ' -f1)"
+        cp "$output/$report" "$work/$workload-$revision-results.json"
     fi
     rm -rf -- "$output"
 }
@@ -129,6 +138,29 @@ for repeat in 1 2 3; do
             # A numerical algorithm change may legitimately alter rounding.
             # Report shape equality and the largest relative metric differences
             # separately from exact canonical digests.
+            if [[ $workload == spectrum-* ]]; then
+                jq -cs --arg workload "$workload" '
+                    def scaled_error($x;$y):
+                        ([$x[], $y[]]|map(fabs)|max) as $scale |
+                        if $scale==0 then 0 else
+                            ([range(0; $x|length) as $i |
+                                (($x[$i]-$y[$i])|fabs)/$scale]|max)
+                        end;
+                    def compare($a;$b):
+                        {candidate_segments:[$a.candidate_segments,$b.candidate_segments],
+                         accepted_segments:[$a.accepted_segments,$b.accepted_segments],
+                         max_auto_error:([range(0;$a.auto|length) as $i |
+                            scaled_error($a.auto[$i].density;$b.auto[$i].density)]|max),
+                         max_cross_error:([range(0;$a.cross|length) as $i |
+                            scaled_error(($a.cross[$i].real+$a.cross[$i].imaginary);
+                                         ($b.cross[$i].real+$b.cross[$i].imaginary))]|max)};
+                    {workload:$workload,plant:compare(.[0].plant;.[1].plant),
+                     receiver:(if .[0].receiver==null and .[1].receiver==null then null
+                               elif .[0].receiver==null or .[1].receiver==null then "coverage differs"
+                               else compare(.[0].receiver;.[1].receiver) end)}' \
+                    "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
+                    sed 's/^/SPECTRUM_DIFF /'
+            else
             jq -cs --arg workload "$workload" '
                 .[0] as $a | .[1] as $b |
                 {workload:$workload,
@@ -141,6 +173,7 @@ for repeat in 1 2 3; do
                       relative:((($x-$y)|fabs)/([($x|fabs),($y|fabs)]|max))}
                  ]|sort_by(.relative)|reverse|.[:5])}'                 "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
                 sed 's/^/RESULT_DIFF /'
+            fi
             rm -f "$work/$workload-base-results.json" "$work/$workload-candidate-results.json"
         fi
     done

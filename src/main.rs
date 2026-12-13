@@ -493,8 +493,7 @@ fn budget(path: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 fn spectrum(path: &str, segment: &str, out: &str) -> Result<(), Box<dyn std::error::Error>> {
     let cfg: Scenario = read(path)?;
-    let rows = run(&cfg)?;
-    let spectra = gpsdo_wind_tunnel::spectrum::analyze_trace(&rows, &cfg, segment.parse()?)?;
+    let spectra = gpsdo_wind_tunnel::spectrum::simulate_spectra(&cfg, segment.parse()?)?;
     let out = Path::new(out);
     std::fs::create_dir_all(out)?;
     write_json(&out.join("spectrum.json"), &spectra)?;

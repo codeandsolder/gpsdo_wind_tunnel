@@ -1970,3 +1970,29 @@ fn prepared_clock_brackets_handle_exact_boundaries_gaps_and_reversed_queries() -
     }
     Ok(())
 }
+
+#[test]
+fn streamed_spectra_match_materialized_trace_with_multirate_latency_and_outages()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::{analyze_trace, simulate_spectra};
+    let mut cfg = no_noise();
+    cfg.duration_s = 256.0;
+    cfg.warmup_s = 19.5;
+    cfg.receiver_period_steps = 4;
+    cfg.rx.latency_epochs = 3;
+    cfg.oscillator.white_fm_1s = 1e-10;
+    cfg.outages = vec![gpsdo_wind_tunnel::config::Outage {
+        start_s: 100.0,
+        end_s: 120.0,
+    }];
+    let rows = run(&cfg)?;
+    let expected = analyze_trace(&rows, &cfg, 32)?;
+    let actual = simulate_spectra(&cfg, 32)?;
+    assert_eq!(actual.plant.candidate_segments, 13);
+    assert_eq!(actual.plant.accepted_segments, 13);
+    assert_eq!(
+        serde_json::to_value(expected).map_err(|e| e.to_string())?,
+        serde_json::to_value(actual).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
