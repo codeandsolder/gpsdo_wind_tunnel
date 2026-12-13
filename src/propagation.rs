@@ -160,7 +160,7 @@ pub fn compatible(a: &Scenario, b: &Scenario) -> bool {
     }
 }
 
-fn site_key(cfg: &Scenario) -> [f64; 6] {
+const fn site_key(cfg: &Scenario) -> [f64; 6] {
     let site = &cfg.site;
     [
         site.latitude_deg,
@@ -286,6 +286,7 @@ impl Drop for Shared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.cancelled = true;
+            drop(state);
             self.exchange.ready.notify_all();
         }
     }
@@ -338,13 +339,13 @@ impl<'a> Frames<'a> {
         let cfg = validated.get();
         let count = satellite_count(cfg);
         let period_steps = u64::from(cfg.receiver_period_steps);
-        let mode = match shared {
-            None => Mode::Local(Vec::with_capacity(count)),
-            Some(member) => Mode::Shared {
+        let mode = shared.map_or_else(
+            || Mode::Local(Vec::with_capacity(count)),
+            |member| Mode::Shared {
                 member,
                 block: None,
             },
-        };
+        );
         Ok(Self {
             mode,
             propagator: Propagator::new(validated),
@@ -411,28 +412,26 @@ mod tests {
     -> Result<(), String> {
         let peers = group(3)?;
         let counts = std::thread::scope(|scope| {
-            let handles = peers
-                .into_iter()
-                .map(|peer| {
-                    scope.spawn(move || {
-                        let mut peer = peer.ok_or("missing shared participant")?;
-                        let mut built = 0;
-                        for generation in 0..10 {
-                            let block = peer.acquire(generation, generation == 9, || {
-                                built += 1;
-                                Ok(Block {
-                                    first: generation,
-                                    count: 1,
-                                    frames: vec![None],
-                                })
-                            })?;
-                            assert_eq!(block.first, generation);
-                            assert_eq!(block.at(generation).map(<[_]>::len), Some(1));
-                        }
-                        Ok::<_, String>(built)
-                    })
-                })
-                .collect::<Vec<_>>();
+            let mut handles = Vec::with_capacity(peers.len());
+            for peer in peers {
+                handles.push(scope.spawn(move || {
+                    let mut peer = peer.ok_or("missing shared participant")?;
+                    let mut built = 0;
+                    for generation in 0..10 {
+                        let block = peer.acquire(generation, generation == 9, || {
+                            built += 1;
+                            Ok(Block {
+                                first: generation,
+                                count: 1,
+                                frames: vec![None],
+                            })
+                        })?;
+                        assert_eq!(block.first, generation);
+                        assert_eq!(block.at(generation).map(<[_]>::len), Some(1));
+                    }
+                    Ok::<_, String>(built)
+                }));
+            }
             handles
                 .into_iter()
                 .map(|handle| handle.join().map_err(|_| "worker panic".to_owned())?)
