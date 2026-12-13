@@ -112,12 +112,12 @@ impl StationClockBuilder {
     fn header(&mut self, line: &str, name: &str) -> Result<(), String> {
         if line.contains("LEAP SECONDS") && self.leap.is_none() {
             self.leap = line
-                .split_whitespace()
+                .split_ascii_whitespace()
                 .next()
                 .and_then(|v| v.parse::<f64>().ok());
         }
         if let Some((data, _)) = line.split_once("SYS / PCVS APPLIED") {
-            let mut fields = data.split_whitespace();
+            let mut fields = data.split_ascii_whitespace();
             if fields.next() == Some("G") {
                 fields
                     .last()
@@ -126,7 +126,7 @@ impl StationClockBuilder {
             }
         }
         if let Some((data, _)) = line.split_once("SOLN STA NAME / NUM") {
-            let mut fields = data.split_whitespace();
+            let mut fields = data.split_ascii_whitespace();
             if fields.next() == Some(name) {
                 if self.position.is_some() {
                     return Err("duplicate surveyed station record".into());
@@ -161,7 +161,7 @@ impl StationClockBuilder {
         if header {
             return self.header(line, name);
         }
-        let mut fields = line.split_whitespace();
+        let mut fields = line.split_ascii_whitespace();
         fields.next();
         if fields.next() != Some(name) {
             return Ok(());

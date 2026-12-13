@@ -17,15 +17,12 @@ pub fn next_line(reader: &mut impl BufRead, line: &mut String) -> Result<bool, S
     Ok(true)
 }
 
-// Historical calibration comments can contain non-UTF8 bytes. Preserve
-// the previous lossy decoding convention without retaining the whole file.
-pub fn next_lossy_line<'a>(
-    reader: &mut impl BufRead,
-    bytes: &'a mut Vec<u8>,
-) -> Result<Option<Cow<'a, str>>, String> {
+// Read physical byte columns before decoding historical comments, which
+// may contain invalid UTF8. Reuse the line storage for every record.
+pub fn next_bytes_line(reader: &mut impl BufRead, bytes: &mut Vec<u8>) -> Result<bool, String> {
     bytes.clear();
     if reader.read_until(b'\n', bytes).map_err(|e| e.to_string())? == 0 {
-        return Ok(None);
+        return Ok(false);
     }
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
@@ -33,5 +30,21 @@ pub fn next_lossy_line<'a>(
             bytes.pop();
         }
     }
-    Ok(Some(String::from_utf8_lossy(bytes)))
+    Ok(true)
+}
+
+pub fn lossy_text(bytes: &[u8]) -> Cow<'_, str> {
+    // The UTF8 validator has a word-at-a-time ASCII fast path; only
+    // invoke the replacement decoder for genuinely invalid text.
+    std::str::from_utf8(bytes).map_or_else(|_| String::from_utf8_lossy(bytes), Cow::Borrowed)
+}
+
+pub fn next_lossy_line<'a>(
+    reader: &mut impl BufRead,
+    bytes: &'a mut Vec<u8>,
+) -> Result<Option<Cow<'a, str>>, String> {
+    if !next_bytes_line(reader, bytes)? {
+        return Ok(None);
+    }
+    Ok(Some(lossy_text(bytes)))
 }

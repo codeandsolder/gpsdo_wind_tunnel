@@ -29,8 +29,8 @@ pub fn floor_bin(value: f64, width: i32) -> Option<i32> {
 /// Parse a finite scientific numeric field, including Fortran D exponents.
 /// Ordinary E/decimal fields borrow the input without a replacement allocation.
 pub fn fortran_f64(value: &str, field: &str) -> Result<f64, String> {
-    let value = value.trim();
-    let parsed = if value.contains(['D', 'd']) {
+    let value = value.trim_ascii();
+    let parsed = if value.as_bytes().iter().any(|b| matches!(b, b'D' | b'd')) {
         value.replace(['D', 'd'], "E").parse::<f64>()
     } else {
         value.parse::<f64>()

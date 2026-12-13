@@ -32,7 +32,7 @@ pub enum Event<'a> {
     },
 }
 fn parse_triple(data: &str) -> Result<[f64; 3], String> {
-    let mut fields = data.split_whitespace();
+    let mut fields = data.split_ascii_whitespace();
     let mut next = || {
         fortran_f64(
             fields.next().ok_or("truncated RINEX coordinate")?,
@@ -153,7 +153,7 @@ fn header(
                     types.extend(
                         line.get(7..60)
                             .ok_or("truncated observation type header")?
-                            .split_whitespace()
+                            .split_ascii_whitespace()
                             .map(str::to_owned),
                     );
                 }
@@ -184,12 +184,16 @@ fn header(
                 }
                 metadata.clock_offsets_applied = Some(flag);
             }
-            "TIME OF FIRST OBS" => gps = data.split_whitespace().last() == Some("GPS"),
+            "TIME OF FIRST OBS" => gps = data.split_ascii_whitespace().last() == Some("GPS"),
             "SIGNAL STRENGTH UNIT" => dbhz = data.trim() == "DBHZ",
             "SYS / SCALE FACTOR" if data.starts_with('G') => {
                 // Non-unit stored observation scaling must be applied before
                 // using raw metre/cycle fields; reject rather than miscalibrate.
-                if data.split_whitespace().nth(1).is_some_and(|v| v != "1") {
+                if data
+                    .split_ascii_whitespace()
+                    .nth(1)
+                    .is_some_and(|v| v != "1")
+                {
                     return Err("non-unit GPS observation scale factor is unsupported".into());
                 }
             }
@@ -257,7 +261,7 @@ pub fn read_observations(
         let epoch = line
             .strip_prefix('>')
             .ok_or("expected RINEX epoch record")?;
-        let fields = epoch.split_whitespace();
+        let fields = epoch.split_ascii_whitespace();
         let mut tail = fields.clone().skip(6);
         let flag = tail
             .next()

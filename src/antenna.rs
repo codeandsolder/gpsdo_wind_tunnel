@@ -3,14 +3,14 @@
 use crate::ephemeris::{Epoch, parse_epoch};
 use crate::numeric::count_f64;
 use crate::orbit::{Vec3, add, dot, norm, rotate_z, scale, sub};
-use crate::text_input::next_lossy_line;
+use crate::text_input::{lossy_text, next_bytes_line};
 use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
 use std::io::BufRead;
 
 fn numbers(s: &str) -> Result<Vec<f64>, String> {
     let out = s
-        .split_whitespace()
+        .split_ascii_whitespace()
         .map(str::parse::<f64>)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "invalid ANTEX numeric value")?;
@@ -263,17 +263,34 @@ impl Antennas {
             receivers: Vec::new(),
         };
         let mut bytes = Vec::new();
-        while let Some(line) = next_lossy_line(&mut reader, &mut bytes)? {
+        while next_bytes_line(&mut reader, &mut bytes)? {
+            // Fixed-column labels are ASCII even when a historical
+            // comment contains non-UTF8 bytes. Most receiver grid rows
+            // are irrelevant to the requested antenna; skip decoding.
+            let label = std::str::from_utf8(
+                bytes
+                    .get(60..80)
+                    .or_else(|| bytes.get(60..))
+                    .unwrap_or_default(),
+            )
+            .unwrap_or_default()
+            .trim_ascii();
+            if !in_header
+                && !wanted
+                && !matches!(
+                    label,
+                    "START OF ANTENNA" | "TYPE / SERIAL NO" | "END OF ANTENNA"
+                )
+            {
+                continue;
+            }
+            let line = lossy_text(&bytes);
             let line = line.as_ref();
-            let label = line
-                .get(60..)
-                .map_or("", |s| s.get(..20).unwrap_or(s))
-                .trim();
             let data = line.get(..60).unwrap_or(line);
             if in_header {
                 match label {
                     "ANTEX VERSION / SYST" => {
-                        if data.split_whitespace().next() != Some("1.4") {
+                        if data.split_ascii_whitespace().next() != Some("1.4") {
                             return Err("expected ANTEX 1.4".into());
                         }
                     }
@@ -308,6 +325,9 @@ impl Antennas {
                         && a.serial.starts_with('G')
                         && a.svn.starts_with('G'))
                         || a.kind.trim_end() == receiver_type.trim_end();
+                }
+                "END OF ANTENNA" if !wanted => {
+                    current = None;
                 }
                 _ if !wanted => {}
                 "VALID FROM" | "VALID UNTIL" => {
