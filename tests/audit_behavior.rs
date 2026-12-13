@@ -756,3 +756,32 @@ fn welch_treats_nonfinite_samples_as_errors_not_missing_windows() {
         .is_err()
     );
 }
+
+#[test]
+fn thermal_noise_matches_tracking_bandwidth_and_integration_equations() {
+    use gpsdo_wind_tunnel::{config::Signal, orbit::C, signal::thermal_noise};
+    use std::f64::consts::TAU;
+    for (carrier, bandwidth, dll, pll, integration) in [
+        (1_575_420_000.0, 1e6, 0.1, 5.0, 0.02),
+        (1_176_450_000.0, 3e6, 1.5, 0.3, 0.001),
+        (1_227_600_000.0, 2e6, 10.0, 20.0, 0.1),
+    ] {
+        let signal = Signal {
+            carrier_hz: carrier,
+            code_rms_bandwidth_hz: bandwidth,
+            dll_bandwidth_hz: dll,
+            pll_bandwidth_hz: pll,
+            coherent_integration_s: integration,
+            ..Signal::default()
+        };
+        for dbhz in [-100.0, 0.0, 20.0, 35.0, 50.0, 100.0, 1000.0] {
+            let cn0 = 10_f64.powf(dbhz / 10.0);
+            let expected_code = C / (TAU * bandwidth) * (dll / cn0).sqrt();
+            let expected_carrier =
+                C / carrier / TAU * ((pll / cn0) * (1.0 + 1.0 / (2.0 * integration * cn0))).sqrt();
+            let noise = thermal_noise(&signal, dbhz);
+            assert!((noise.code_sigma_m / expected_code - 1.0).abs() < 1e-14);
+            assert!((noise.carrier_sigma_m / expected_carrier - 1.0).abs() < 1e-14);
+        }
+    }
+}

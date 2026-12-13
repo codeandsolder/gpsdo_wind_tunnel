@@ -15,11 +15,28 @@ pub fn ionosphere_scale(carrier_hz: f64) -> f64 {
 /// Geometrical zenith-to-slant mapping through a spherical thin shell.
 #[must_use = "the returned factor maps vertical ionosphere delay to the line of sight"]
 pub fn ionosphere_mapping(sin_el: f64, height_m: f64) -> f64 {
-    let radius = 6_371_000.0;
-    1.0 / (radius / (radius + height_m))
-        .powi(2)
-        .mul_add(-sin_el.mul_add(-sin_el, 1.0), 1.0)
-        .sqrt()
+    IonosphereMapping::new(height_m).at(sin_el)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct IonosphereMapping {
+    shell_ratio_squared: f64,
+}
+
+impl IonosphereMapping {
+    pub(crate) fn new(height_m: f64) -> Self {
+        let radius = 6_371_000.0;
+        Self {
+            shell_ratio_squared: (radius / (radius + height_m)).powi(2),
+        }
+    }
+
+    pub(crate) fn at(self, sin_el: f64) -> f64 {
+        1.0 / self
+            .shell_ratio_squared
+            .mul_add(-sin_el.mul_add(-sin_el, 1.0), 1.0)
+            .sqrt()
+    }
 }
 
 /// Smooth approximate neutral-atmosphere mapping. Normalized at zenith.
@@ -105,50 +122,75 @@ pub struct ThermalNoise {
     pub code_sigma_m: f64,
     pub carrier_sigma_m: f64,
 }
+/// Prepared physical-band noise model. Its coefficients depend only on
+/// the configured tracking bandwidths, carrier and coherent integration.
+#[derive(Clone, Copy)]
+pub(crate) struct ThermalModel {
+    code_scale: f64,
+    carrier_scale: f64,
+    inverse_integration: f64,
+    log_code_scale: f64,
+    log_carrier_scale: f64,
+    log_inverse_integration: f64,
+}
+
+impl ThermalModel {
+    pub(crate) fn new(signal: &Signal) -> Self {
+        let log_c = (C / TAU).ln();
+        Self {
+            code_scale: C / TAU / signal.code_rms_bandwidth_hz * signal.dll_bandwidth_hz.sqrt(),
+            carrier_scale: C / signal.carrier_hz / TAU * signal.pll_bandwidth_hz.sqrt(),
+            inverse_integration: 0.5 / signal.coherent_integration_s,
+            log_code_scale: 0.5_f64.mul_add(
+                signal.dll_bandwidth_hz.ln(),
+                log_c - signal.code_rms_bandwidth_hz.ln(),
+            ),
+            log_carrier_scale: 0.5_f64
+                .mul_add(signal.pll_bandwidth_hz.ln(), log_c - signal.carrier_hz.ln()),
+            log_inverse_integration: -std::f64::consts::LN_2 - signal.coherent_integration_s.ln(),
+        }
+    }
+
+    pub(crate) fn at(self, cn0_dbhz: f64) -> ThermalNoise {
+        let inverse_cn0 = 10_f64.powf(-cn0_dbhz / 10.0);
+        let root = inverse_cn0.sqrt();
+        let carrier_factor = self.inverse_integration.mul_add(inverse_cn0, 1.0);
+        let code = self.code_scale * root;
+        let carrier_base = self.carrier_scale * root;
+        let carrier = carrier_base * carrier_factor.sqrt();
+        if [
+            self.code_scale,
+            self.carrier_scale,
+            self.inverse_integration,
+            inverse_cn0,
+            carrier_factor,
+            code,
+            carrier_base,
+            carrier,
+        ]
+        .into_iter()
+        .all(|v| v.is_normal() && v > 0.0)
+        {
+            return ThermalNoise {
+                code_sigma_m: code,
+                carrier_sigma_m: carrier,
+            };
+        }
+        // log(1 + exp(x)) without overflow. Keep the final amplitudes
+        // representable even when power ratios or individual factors are not.
+        let log_cn0 = cn0_dbhz * (std::f64::consts::LN_10 / 10.0);
+        let log_extra = self.log_inverse_integration - log_cn0;
+        let log_factor = log_extra.max(0.0) + (-log_extra.abs()).exp().ln_1p();
+        ThermalNoise {
+            code_sigma_m: (-0.5_f64).mul_add(log_cn0, self.log_code_scale).exp(),
+            carrier_sigma_m: 0.5_f64
+                .mul_add(log_factor - log_cn0, self.log_carrier_scale)
+                .exp(),
+        }
+    }
+}
+
 #[must_use = "the returned variances determine tracking and observation noise"]
 pub fn thermal_noise(signal: &Signal, cn0_dbhz: f64) -> ThermalNoise {
-    // Use the ordinary inexpensive formula when all intermediate quantities
-    // are normal. For extreme ratios, evaluate the same expression in log
-    // space so representable standard deviations survive.
-    let cn0 = 10_f64.powf(cn0_dbhz / 10.0);
-    let code_ratio = signal.dll_bandwidth_hz / cn0;
-    let carrier_ratio = signal.pll_bandwidth_hz / cn0;
-    let integration = 2.0 * signal.coherent_integration_s * cn0;
-    let carrier_factor = 1.0 + 1.0 / integration;
-    let code = C / (TAU * signal.code_rms_bandwidth_hz) * code_ratio.sqrt();
-    let carrier = C / signal.carrier_hz / TAU * (carrier_ratio * carrier_factor).sqrt();
-    if [
-        cn0,
-        code_ratio,
-        carrier_ratio,
-        integration,
-        carrier_factor,
-        code,
-        carrier,
-    ]
-    .into_iter()
-    .all(f64::is_normal)
-    {
-        return ThermalNoise {
-            code_sigma_m: code,
-            carrier_sigma_m: carrier,
-        };
-    }
-    let log_cn0 = cn0_dbhz * (std::f64::consts::LN_10 / 10.0);
-    let log_c = (C / TAU).ln();
-    let log_extra = -std::f64::consts::LN_2 - signal.coherent_integration_s.ln() - log_cn0;
-    // log(1 + exp(x)) without overflow.
-    let log_factor = log_extra.max(0.0) + (-log_extra.abs()).exp().ln_1p();
-    ThermalNoise {
-        code_sigma_m: (0.5_f64.mul_add(
-            signal.dll_bandwidth_hz.ln() - log_cn0,
-            log_c - signal.code_rms_bandwidth_hz.ln(),
-        ))
-        .exp(),
-        carrier_sigma_m: (0.5_f64.mul_add(
-            signal.pll_bandwidth_hz.ln() - log_cn0 + log_factor,
-            log_c - signal.carrier_hz.ln(),
-        ))
-        .exp(),
-    }
+    ThermalModel::new(signal).at(cn0_dbhz)
 }
