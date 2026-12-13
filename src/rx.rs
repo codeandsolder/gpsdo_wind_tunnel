@@ -1093,7 +1093,7 @@ fn qr_row<const N: usize, const W: usize>(r: &mut [[f64; W]; N], mut row: [f64; 
         let pivot = r[k][k];
         let incoming = row[k];
         if pivot == 0.0 {
-            // A previously empty pivot requires only pivot signed row swap.
+            // A previously empty pivot requires only a signed row swap.
             let sign = incoming.signum();
             r[k][k] = incoming.abs();
             for j in k + 1..W {
@@ -1102,7 +1102,7 @@ fn qr_row<const N: usize, const W: usize>(r: &mut [[f64; W]; N], mut row: [f64; 
                 row[j] = -sign * old;
             }
         } else {
-            // On the ordinary range, avoid libm hypot'sin scaling and
+            // On the ordinary range, avoid libm hypot's scaling and
             // exceptional-case handling. Retain hypot outside it.
             let square = pivot.mul_add(pivot, incoming * incoming);
             let norm = if square.is_normal() {

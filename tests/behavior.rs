@@ -1739,8 +1739,10 @@ fn receiver_qr_active_dimensions_match_analytic_clock_covariance() -> Result<(),
         for rate in [false, true] {
             let (x, var) = solve(&observations, false, rate, prior)?.ok_or("missing clock")?;
             let (expected, independent) = if rate { (-2.0, 0.0625) } else { (7.0, 1.0) };
-            let variance =
-                (2.0_f64 * prior[0]).powi(2) + (3.0_f64 * prior[1]).powi(2) + independent;
+            let variance = (2.0_f64 * prior[0]).mul_add(
+                2.0 * prior[0],
+                (3.0_f64 * prior[1]).mul_add(3.0 * prior[1], independent),
+            );
             assert!((x[0] - expected).abs() < 1e-12);
             assert!((var - variance).abs() < 1e-11);
             assert!(x[1..].iter().all(|v| v.abs() < f64::MIN_POSITIVE));
@@ -1770,7 +1772,10 @@ fn receiver_qr_active_dimensions_match_analytic_clock_covariance() -> Result<(),
         for (actual, expected) in x.into_iter().zip([7.0, 2.0, -3.0, 4.0]) {
             assert!((actual - expected).abs() < 1e-11);
         }
-        let variance = 4.0 / 6.0 + (2.0_f64 * prior[0]).powi(2) + (3.0_f64 * prior[1]).powi(2);
+        let variance = (2.0_f64 * prior[0]).mul_add(
+            2.0 * prior[0],
+            (3.0_f64 * prior[1]).mul_add(3.0 * prior[1], 4.0 / 6.0),
+        );
         assert!((var - variance).abs() < 1e-10);
     }
     Ok(())
