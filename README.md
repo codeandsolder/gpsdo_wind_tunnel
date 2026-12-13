@@ -82,10 +82,11 @@ tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch
 
 For already-built release binaries, use
 `tools/benchmark-study.sh BASE_BINARY CANDIDATE_BINARY /path/to/benchmark-scratch`.
-The harness runs five deterministic workloads three times each, alternating
+The harness runs six deterministic workloads three times each, alternating
 revision order: four-seed 200,000-step L1, two-seed 86,400-step three-band,
 the same three-band workload with joint position estimation, two-seed
-21,600-step sampled ECEF orbit/clock products, and four-seed 86,400-step
+21,600-step sampled ECEF orbit/clock products (with both identical and
+distinct model products), and four-seed 86,400-step
 receiver replay with gaps. Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints
 elapsed/user/system seconds, peak RSS in KiB, and representative physical

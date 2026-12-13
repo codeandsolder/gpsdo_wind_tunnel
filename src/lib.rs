@@ -30,6 +30,7 @@ pub mod replay;
 pub mod response;
 mod rinex;
 pub mod rx;
+mod serde_fields;
 pub mod signal;
 pub mod sim;
 pub mod spectrum;

@@ -2,7 +2,7 @@
 //! All internal times are relative GPS seconds; UTC is not silently accepted.
 use crate::numeric::{count_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -34,8 +34,8 @@ pub struct ProductTrack {
     pub apply_relativistic_correction: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ModelTrack {
     Truth,
     Precise {
@@ -44,6 +44,38 @@ pub enum ModelTrack {
     Broadcast {
         messages: Vec<crate::broadcast::Ephemeris>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ModelKind {
+    Truth,
+    Precise,
+    Broadcast,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelFields {
+    kind: ModelKind,
+    #[serde(default, deserialize_with = "crate::serde_fields::present")]
+    track: Option<ProductTrack>,
+    #[serde(default, deserialize_with = "crate::serde_fields::present")]
+    messages: Option<Vec<crate::broadcast::Ephemeris>>,
+}
+
+impl<'de> Deserialize<'de> for ModelTrack {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = ModelFields::deserialize(deserializer)?;
+        match (fields.kind, fields.track, fields.messages) {
+            (ModelKind::Truth, None, None) => Ok(Self::Truth),
+            (ModelKind::Precise, Some(track), None) => Ok(Self::Precise { track }),
+            (ModelKind::Broadcast, None, Some(messages)) => Ok(Self::Broadcast { messages }),
+            _ => Err(D::Error::custom(
+                "ephemeris model fields do not match its kind",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
