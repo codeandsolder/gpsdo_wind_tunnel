@@ -119,7 +119,10 @@ impl StationClockBuilder {
         if let Some((data, _)) = line.split_once("SYS / PCVS APPLIED") {
             let mut fields = data.split_whitespace();
             if fields.next() == Some("G") {
-                self.antenna_model = fields.last().ok_or("missing GPS antenna model")?.to_owned();
+                fields
+                    .last()
+                    .ok_or("missing GPS antenna model")?
+                    .clone_into(&mut self.antenna_model);
             }
         }
         if let Some((data, _)) = line.split_once("SOLN STA NAME / NUM") {
