@@ -790,7 +790,7 @@ fn thermal_noise_matches_tracking_bandwidth_and_integration_equations() {
 fn typed_replay_payloads_accept_arbitrary_field_order_and_reject_wrong_fields() -> Result<(), String>
 {
     use gpsdo_wind_tunnel::replay::{ReferenceSource, ReplaySample};
-    let json = r#"{"trace":{"label":"test","reference":"test","epoch_label":"epoch","provenance":"generated","period_s":1,"start_s":0,"phase_sigma_s":1e-9,"rate_sigma":1e-11,"samples":[{"kind":"missing"},{"error_s":1e-9,"kind":"phase"},{"rate_error":1e-12,"error_s":2e-9,"kind":"phase_and_rate"}]},"kind":"replay"}"#;
+    let json = r#"{"trace":{"label":"test","reference":"test","epoch_label":"epoch","provenance":"generated","period_s":1.0,"start_s":0.0,"phase_sigma_s":1e-9,"rate_sigma":1e-11,"samples":[{"kind":"missing"},{"error_s":1e-9,"kind":"phase"},{"rate_error":1e-12,"error_s":2e-9,"kind":"phase_and_rate"}]},"kind":"replay"}"#;
     let source: ReferenceSource = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let ReferenceSource::Replay { trace } = &source else {
         return Err("wrong source type".into());
@@ -831,7 +831,7 @@ fn typed_replay_payloads_accept_arbitrary_field_order_and_reject_wrong_fields() 
 #[test]
 fn typed_ephemeris_models_require_variant_specific_payloads() -> Result<(), String> {
     use gpsdo_wind_tunnel::ephemeris::ModelTrack;
-    let json = r#"{"track":{"orbit":[],"clock":[],"max_orbit_gap_s":300,"max_clock_gap_s":30,"apply_relativistic_correction":true},"kind":"precise"}"#;
+    let json = r#"{"track":{"orbit":[],"clock":[],"max_orbit_gap_s":300.0,"max_clock_gap_s":30.0,"apply_relativistic_correction":true},"kind":"precise"}"#;
     let model: ModelTrack = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let ModelTrack::Precise { track } = &model else {
         return Err("wrong model type".into());
