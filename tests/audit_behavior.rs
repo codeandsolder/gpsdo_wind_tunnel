@@ -1088,3 +1088,61 @@ fn study_parallelism_preserves_order_and_all_paired_results() -> Result<(), Stri
     assert!(evaluate(&cfg, &study).is_err());
     Ok(())
 }
+
+#[test]
+fn stability_matches_direct_window_definitions_at_all_valid_lags() -> Result<(), String> {
+    // Uneven phase changes, repeated extrema and sign changes exercise
+    // both partial rolling windows and expiration of MTIE extrema.
+    let phase = [
+        0.0, 1.0, -2.0, -2.0, 3.0, 0.5, 0.0, -4.0, 2.0, 2.0, -1.0, 0.0, 4.0,
+    ];
+    let dt = 0.25;
+    for scale in [1e-200, 1.0, 1e200] {
+        let scaled = phase.map(|x| x * scale);
+        for m in 1..=(phase.len() - 1) / 2 {
+            let tau = f64::from(u32::try_from(m).map_err(|e| e.to_string())?) * dt;
+            let diffs: Vec<f64> = phase
+                .windows(2 * m + 1)
+                .map(|w| (w[2 * m] - w[m]) - (w[m] - w[0]))
+                .collect();
+            let rms = |v: &[f64]| -> Result<f64, String> {
+                let n = f64::from(u32::try_from(v.len()).map_err(|e| e.to_string())?);
+                Ok((v.iter().map(|x| x * x).sum::<f64>() / n).sqrt())
+            };
+            let expected = rms(&diffs)? / (2.0_f64.sqrt() * tau);
+            let result = stability(&scaled, dt, m).ok_or("missing stability metrics")?;
+            assert!((result.overlapping_adev / scale - expected).abs() < 1e-13);
+            let mtie = phase
+                .windows(m + 1)
+                .map(|w| {
+                    w.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                        - w.iter().copied().fold(f64::INFINITY, f64::min)
+                })
+                .fold(0.0_f64, f64::max);
+            assert!((result.mtie_s / scale - mtie).abs() < 1e-13);
+            assert_eq!(result.adev_terms, diffs.len());
+            if diffs.len() >= m {
+                let count = f64::from(u32::try_from(m).map_err(|e| e.to_string())?);
+                let means: Vec<_> = diffs
+                    .windows(m)
+                    .map(|w| w.iter().sum::<f64>() / count)
+                    .collect();
+                let modified = rms(&means)?;
+                assert!(
+                    (result.modified_adev.ok_or("missing MDEV")? / scale
+                        - modified / (2.0_f64.sqrt() * tau))
+                        .abs()
+                        < 1e-13
+                );
+                assert!(
+                    (result.tdev_s.ok_or("missing TDEV")? / scale - modified / 6.0_f64.sqrt())
+                        .abs()
+                        < 1e-13
+                );
+            } else {
+                assert!(result.modified_adev.is_none() && result.tdev_s.is_none());
+            }
+        }
+    }
+    Ok(())
+}

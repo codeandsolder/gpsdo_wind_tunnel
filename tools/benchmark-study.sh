@@ -105,6 +105,7 @@ run() {
         # Hash all results, including trials, interactions and ranking
         # metrics, not merely the selected baseline metrics.
         printf 'RESULT_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(jq -cS . "$output/results.json" | sha256sum | cut -d ' ' -f1)"
+        cp "$output/results.json" "$work/$workload-$revision-results.json"
     fi
     rm -rf -- "$output"
 }
@@ -123,6 +124,24 @@ for repeat in 1 2 3; do
         else
             run "$workload" candidate "$repeat" "$candidate" "$study"
             run "$workload" base "$repeat" "$base" "$study"
+        fi
+        if [[ $repeat == 1 ]]; then
+            # A numerical algorithm change may legitimately alter rounding.
+            # Report shape equality and the largest relative metric differences
+            # separately from exact canonical digests.
+            jq -cs --arg workload "$workload" '
+                .[0] as $a | .[1] as $b |
+                {workload:$workload,
+                 shape_equal:(($a|walk(if type=="number" then 0 else . end))==
+                              ($b|walk(if type=="number" then 0 else . end))),
+                 differences: ([$a|paths(numbers) as $p |
+                     ($a|getpath($p)) as $x | ($b|getpath($p)) as $y |
+                     select(($y|type)=="number" and $x!=$y) |
+                     {path:$p,base:$x,candidate:$y,
+                      relative:((($x-$y)|fabs)/([($x|fabs),($y|fabs)]|max))}
+                 ]|sort_by(.relative)|reverse|.[:5])}'                 "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
+                sed 's/^/RESULT_DIFF /'
+            rm -f "$work/$workload-base-results.json" "$work/$workload-candidate-results.json"
         fi
     done
 done

@@ -198,6 +198,16 @@ impl SquareSum {
         }
     }
 
+    pub const fn peak(self) -> f64 {
+        self.scale
+    }
+
+    /// Divide before rescaling, so a representable RMS does not require
+    /// the unnormalized Euclidean norm to be representable.
+    pub fn rms(self, count: usize) -> Option<f64> {
+        (count > 0).then(|| self.scale * (self.normalized / count_f64(count)).sqrt().min(1.0))
+    }
+
     pub fn norm(self) -> f64 {
         self.scale * self.normalized.sqrt()
     }
