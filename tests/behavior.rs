@@ -435,7 +435,8 @@ fn physical_disturbance_couples_to_multiple_ports_without_truth_leak() -> Result
                 time_s: 101.0,
                 value: 1.0,
             },
-        ],
+        ]
+        .into(),
         outputs: vec![
             Transfer {
                 target: Target::OscillatorFrequency,
@@ -1167,7 +1168,7 @@ fn empirical_replay_respects_measurement_time_cadence_missing_data_and_outages()
         start_s: 0.0,
         phase_sigma_s: 2e-9,
         rate_sigma: 4e-10,
-        samples,
+        samples: samples.into(),
     };
     trace.validate(1.0)?;
     assert!(trace.at(1.5).is_none());
@@ -1411,7 +1412,7 @@ fn kalman_discipline_uses_delayed_phase_and_interval_rate() -> Result<(), String
                 start_s: 0.0,
                 phase_sigma_s: 1e-12,
                 rate_sigma: 1e-15,
-                samples,
+                samples: samples.into(),
             },
         };
         let rows = run(&c)?;
@@ -1454,7 +1455,7 @@ fn fractional_tuning_reduces_coarse_reference_limit_cycle() -> Result<(), String
             start_s: 0.0,
             phase_sigma_s: 1e-12,
             rate_sigma: 0.0,
-            samples: vec![ReplaySample::Phase { error_s: 0.0 }; 145],
+            samples: vec![ReplaySample::Phase { error_s: 0.0 }; 145].into(),
         },
     };
     let measure = |c: &Scenario| -> Result<_, String> {
@@ -1855,7 +1856,8 @@ fn prepared_precise_sampler_interpolates_irregular_arcs_and_preserves_gaps() -> 
                 position_m: position(t),
                 break_before: i == 8,
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
         clock: times
             .iter()
             .map(|&t| ClockPoint {
@@ -1863,7 +1865,8 @@ fn prepared_precise_sampler_interpolates_irregular_arcs_and_preserves_gaps() -> 
                 clock_s: 1e-10_f64.mul_add(t, 1e-6),
                 break_before: false,
             })
-            .collect(),
+            .collect::<Vec<_>>()
+            .into(),
         max_orbit_gap_s: 60.0,
         max_clock_gap_s: 60.0,
         apply_relativistic_correction: true,

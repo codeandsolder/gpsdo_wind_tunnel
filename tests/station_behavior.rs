@@ -454,7 +454,7 @@ fn sparse_replay_import_default_controller_remains_stable() -> Result<(), String
         start_s: 0.0,
         phase_sigma_s: 1e-9,
         rate_sigma: 0.0,
-        samples: vec![ReplaySample::Phase { error_s: 0.0 }; 216],
+        samples: vec![ReplaySample::Phase { error_s: 0.0 }; 216].into(),
     }
     .into_scenario()?;
     let rows = run(&cfg)?;

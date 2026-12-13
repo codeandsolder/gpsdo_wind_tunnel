@@ -38,6 +38,7 @@ pub mod station;
 pub mod station_profile;
 pub mod station_replay;
 pub mod study;
+mod study_patch;
 pub mod thermal_fit;
 pub mod variogram;
 pub mod wroc_export;

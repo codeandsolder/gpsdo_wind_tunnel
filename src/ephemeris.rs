@@ -4,6 +4,7 @@ use crate::numeric::{count_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,8 +27,8 @@ pub struct ClockPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProductTrack {
-    pub orbit: Vec<OrbitPoint>,
-    pub clock: Vec<ClockPoint>,
+    pub orbit: Arc<Vec<OrbitPoint>>,
+    pub clock: Arc<Vec<ClockPoint>>,
     pub max_orbit_gap_s: f64,
     pub max_clock_gap_s: f64,
     /// Precise IGS/CODE clocks omit the eccentricity relativity correction.
@@ -42,7 +43,7 @@ pub enum ModelTrack {
         track: ProductTrack,
     },
     Broadcast {
-        messages: Vec<crate::broadcast::Ephemeris>,
+        messages: Arc<Vec<crate::broadcast::Ephemeris>>,
     },
 }
 
@@ -61,7 +62,7 @@ struct ModelFields {
     #[serde(default, deserialize_with = "crate::serde_fields::present")]
     track: Option<ProductTrack>,
     #[serde(default, deserialize_with = "crate::serde_fields::present")]
-    messages: Option<Vec<crate::broadcast::Ephemeris>>,
+    messages: Option<Arc<Vec<crate::broadcast::Ephemeris>>>,
 }
 
 impl<'de> Deserialize<'de> for ModelTrack {
@@ -91,7 +92,7 @@ pub struct Track {
 pub struct RecordedSky {
     pub epoch_label: String,
     pub start_offset_s: f64,
-    pub tracks: Vec<Track>,
+    pub tracks: Arc<Vec<Track>>,
 }
 
 impl Default for RecordedSky {
@@ -99,7 +100,7 @@ impl Default for RecordedSky {
         Self {
             epoch_label: String::new(),
             start_offset_s: 1.0,
-            tracks: vec![],
+            tracks: Arc::default(),
         }
     }
 }
@@ -186,7 +187,7 @@ impl Track {
                 _ => None,
             },
             broadcast: match &self.model {
-                ModelTrack::Broadcast { messages } => Some(messages),
+                ModelTrack::Broadcast { messages } => Some(messages.as_slice()),
                 _ => None,
             },
         }
@@ -203,7 +204,7 @@ impl RecordedSky {
             return Err("invalid recorded orbit dimensions".into());
         }
         let mut names = HashSet::new();
-        for track in &self.tracks {
+        for track in self.tracks.iter() {
             let model_valid = match &track.model {
                 ModelTrack::Truth => true,
                 ModelTrack::Precise { track } => track.validate(),
@@ -747,14 +748,14 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
             let flags = line.as_bytes();
             let time_s = epoch.ok_or("SP3 record before epoch")?;
             let track = series.entry(name.clone()).or_insert_with(|| ProductTrack {
-                orbit: vec![],
-                clock: vec![],
+                orbit: Arc::default(),
+                clock: Arc::default(),
                 max_orbit_gap_s: 1.5 * interval,
                 max_clock_gap_s: 1.5 * interval,
                 apply_relativistic_correction: true,
             });
             if (6.5e6..1e8).contains(&norm(pos)) {
-                track.orbit.push(OrbitPoint {
+                Arc::make_mut(&mut track.orbit).push(OrbitPoint {
                     time_s,
                     position_m: pos,
                     break_before: orbit_break.remove(&name) || flags.get(78) == Some(&b'M'),
@@ -763,7 +764,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 orbit_break.insert(name.clone());
             }
             if clock.abs() < 999_999.0 {
-                track.clock.push(ClockPoint {
+                Arc::make_mut(&mut track.clock).push(ClockPoint {
                     time_s,
                     clock_s: clock * 1e-6,
                     break_before: clock_break.remove(&name) || flags.get(74) == Some(&b'E'),
@@ -832,7 +833,7 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
     }
     for (name, track) in &mut product.series {
         let Some(mut series) = clock.remove(name) else {
-            track.clock.clear();
+            track.clock = Arc::default();
             continue;
         };
         series.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
@@ -852,7 +853,7 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
         }
         steps.sort_by(f64::total_cmp);
         track.max_clock_gap_s = 1.5 * steps[steps.len() / 2];
-        track.clock = series;
+        track.clock = series.into();
     }
     Ok(())
 }
@@ -914,10 +915,10 @@ pub fn import_products(
                 continue;
             }
             let delta = model.origin.relative(truth.origin);
-            for p in &mut track.orbit {
+            for p in Arc::make_mut(&mut track.orbit) {
                 p.time_s += delta;
             }
-            for p in &mut track.clock {
+            for p in Arc::make_mut(&mut track.clock) {
                 p.time_s += delta;
             }
             ModelTrack::Precise { track }
@@ -925,7 +926,9 @@ pub fn import_products(
             let Some(messages) = model.remove(&name) else {
                 continue;
             };
-            ModelTrack::Broadcast { messages }
+            ModelTrack::Broadcast {
+                messages: messages.into(),
+            }
         } else {
             ModelTrack::Truth
         };
@@ -941,7 +944,7 @@ pub fn import_products(
     let recorded = RecordedSky {
         epoch_label: format!("{} GPS / {}", truth.label, truth.frame),
         start_offset_s: 1.0,
-        tracks,
+        tracks: tracks.into(),
     };
     recorded.validate()?;
     Ok(recorded)
