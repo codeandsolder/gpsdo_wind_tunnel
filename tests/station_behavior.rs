@@ -221,10 +221,10 @@ fn station_solution_removes_dispersive_bias_and_antenna_errors_and_respects_cloc
     } = station_fixture()?;
     let mut csv = Vec::new();
     let inputs = || Inputs {
-        sp3: &sp3,
-        clock: &clk,
-        bias: &bias,
-        antenna: &antex,
+        sp3: sp3.as_bytes(),
+        clock: clk.as_bytes(),
+        bias: bias.as_bytes(),
+        antenna: antex.as_bytes(),
     };
     let report = analyze(inputs(), options.clone(), [Cursor::new(&rinex)], &mut csv)?;
     assert_eq!(report.code_fixes, 11);
@@ -284,10 +284,10 @@ fn station_replay_respects_sparse_clock_epochs_and_carrier_arcs()
     let mut csv = Vec::new();
     let report = analyze(
         Inputs {
-            sp3: &sp3,
-            clock: &clk,
-            bias: &bias,
-            antenna: &antex,
+            sp3: sp3.as_bytes(),
+            clock: clk.as_bytes(),
+            bias: bias.as_bytes(),
+            antenna: antex.as_bytes(),
         },
         options,
         [Cursor::new(&rinex)],
@@ -328,8 +328,12 @@ fn station_signal_profiles_recover_relative_band_gain() -> Result<(), Box<dyn st
         options,
         ..
     } = station_fixture()?;
-    let profile =
-        gpsdo_wind_tunnel::station::analyze_profiles(&sp3, &clk, options, [Cursor::new(&rinex)])?;
+    let profile = gpsdo_wind_tunnel::station::analyze_profiles(
+        sp3.as_bytes(),
+        clk.as_bytes(),
+        options,
+        [Cursor::new(&rinex)],
+    )?;
     assert_eq!(
         profile
             .training_signal_profile
@@ -494,10 +498,10 @@ fn station_antenna_parser_rejects_malformed_azimuth_and_duplicate_noazi()
         assert!(
             analyze(
                 Inputs {
-                    sp3: &sp3,
-                    clock: &clk,
-                    bias: &bias,
-                    antenna: &malformed
+                    sp3: sp3.as_bytes(),
+                    clock: clk.as_bytes(),
+                    bias: bias.as_bytes(),
+                    antenna: malformed.as_bytes()
                 },
                 options.clone(),
                 [Cursor::new(&rinex)],
@@ -506,5 +510,56 @@ fn station_antenna_parser_rejects_malformed_azimuth_and_duplicate_noazi()
             .is_err()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn station_products_accept_fragmented_nonseekable_streams_and_historical_comments()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufReader;
+    let StationFixture {
+        sp3,
+        clk,
+        bias,
+        antex,
+        rinex,
+        options,
+    } = station_fixture()?;
+    let mut reference_csv = Vec::new();
+    let reference = analyze(
+        Inputs {
+            sp3: sp3.as_bytes(),
+            clock: clk.as_bytes(),
+            bias: bias.as_bytes(),
+            antenna: antex.as_bytes(),
+        },
+        options.clone(),
+        [Cursor::new(&rinex)],
+        &mut reference_csv,
+    )?;
+
+    // Non-UTF8 comments in historical calibration products are allowed.
+    // Tiny buffers also split fields, CRLF and UTF8 replacement boundaries.
+    let mut biased = b"* historical comment \xff\r\n".to_vec();
+    biased.extend_from_slice(bias.as_bytes());
+    let mut antenna = b"historical comment \xff\r\n".to_vec();
+    antenna.extend_from_slice(antex.as_bytes());
+    let mut streamed_csv = Vec::new();
+    let result = analyze(
+        Inputs {
+            sp3: BufReader::with_capacity(7, sp3.as_bytes()),
+            clock: BufReader::with_capacity(7, clk.as_bytes()),
+            bias: BufReader::with_capacity(7, biased.as_slice()),
+            antenna: BufReader::with_capacity(7, antenna.as_slice()),
+        },
+        options,
+        [Cursor::new(&rinex)],
+        &mut streamed_csv,
+    )?;
+    assert_eq!(streamed_csv, reference_csv);
+    assert_eq!(
+        serde_json::to_value(result)?,
+        serde_json::to_value(reference)?
+    );
     Ok(())
 }

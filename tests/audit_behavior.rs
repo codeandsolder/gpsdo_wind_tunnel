@@ -366,7 +366,7 @@ fn sp3_missing_record_and_explicit_break_are_consumed_at_the_same_boundary() -> 
     );
     let sky = import_products(
         PreciseInput {
-            sp3: &input,
+            sp3: input.as_bytes(),
             clock: None,
         },
         ModelInput::Truth,
@@ -381,7 +381,7 @@ fn sp3_missing_record_and_explicit_break_are_consumed_at_the_same_boundary() -> 
     assert!(
         import_products(
             PreciseInput {
-                sp3: &duplicate,
+                sp3: duplicate.as_bytes(),
                 clock: None
             },
             ModelInput::Truth
@@ -992,8 +992,8 @@ fn study_precise_product_edits_copy_only_the_changed_series() -> Result<(), Stri
     };
     use std::sync::Arc;
     let input = PreciseInput {
-        sp3: include_str!("fixtures/code-g01.sp3"),
-        clock: Some(include_str!("fixtures/code-g01.clk")),
+        sp3: include_str!("fixtures/code-g01.sp3").as_bytes(),
+        clock: Some(include_str!("fixtures/code-g01.clk").as_bytes()),
     };
     let mut cfg = short_scenario();
     cfg.sky.recorded = import_products(input, ModelInput::Precise(input))?;
@@ -1212,11 +1212,11 @@ fn precise_clock_import_preserves_unsorted_records_and_rejects_duplicate_epochs(
     use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
     let sp3 = include_str!("fixtures/code-g01.sp3");
     let clock = include_str!("fixtures/code-g01.clk");
-    let read = |clock| {
+    let read = |clock: &str| {
         import_products(
             PreciseInput {
-                sp3,
-                clock: Some(clock),
+                sp3: sp3.as_bytes(),
+                clock: Some(clock.as_bytes()),
             },
             ModelInput::Truth,
         )
@@ -1242,5 +1242,48 @@ fn precise_clock_import_preserves_unsorted_records_and_rejects_duplicate_epochs(
     assert!(read(&duplicate).is_err());
     let invalid = clock.replacen("AS G01", "AS G00", 1);
     assert!(read(&invalid).is_err());
+    Ok(())
+}
+
+#[test]
+fn precise_and_navigation_imports_propagate_stream_errors() -> Result<(), String> {
+    use gpsdo_wind_tunnel::ephemeris::{ModelInput, PreciseInput, import_products};
+    use std::io::{BufReader, Read};
+    struct Interrupted<'a> {
+        data: &'a [u8],
+        fail: bool,
+    }
+    impl Read for Interrupted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.data.is_empty() && self.fail {
+                return Err(std::io::Error::other("product source failed"));
+            }
+            self.data.read(buf)
+        }
+    }
+    let stream =
+        |data: &'static [u8], fail| BufReader::with_capacity(11, Interrupted { data, fail });
+    let orbit = include_bytes!("fixtures/code-g01.sp3");
+    let clock = include_bytes!("fixtures/code-g01.clk");
+    let nav = include_bytes!("fixtures/wroc-g01.nav");
+    for failure in [0, 1, 2] {
+        let result = import_products(
+            PreciseInput {
+                sp3: stream(orbit, failure == 0),
+                clock: Some(stream(clock, failure == 1)),
+            },
+            ModelInput::Broadcast(stream(nav, failure == 2)),
+        );
+        assert!(matches!(result,Err(error) if error=="product source failed"));
+    }
+    let result = import_products(
+        PreciseInput {
+            sp3: stream(orbit, false),
+            clock: Some(stream(clock, false)),
+        },
+        ModelInput::Broadcast(stream(nav, false)),
+    )?;
+    assert_eq!(result.tracks.len(), 1);
+    assert_eq!(result.tracks[0].truth.clock.len(), 5);
     Ok(())
 }

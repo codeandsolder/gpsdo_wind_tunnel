@@ -3,8 +3,10 @@
 use crate::ephemeris::{Epoch, SatelliteState, parse_epoch, valid_gps_prn};
 use crate::numeric::fortran_f64;
 use crate::orbit::EARTH_RATE;
+use crate::text_input::next_line;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::BufRead;
 
 const MU_GPS: f64 = 3.986_005e14;
 const RELATIVITY: f64 = -4.442_807_633e-10;
@@ -160,12 +162,11 @@ fn field(line: &str, start: usize, index: usize) -> Result<f64, String> {
     fortran_f64(text, "LNAV numeric field")
 }
 
-pub(crate) fn parse(
-    content: &str,
-    origin: Epoch,
-) -> Result<BTreeMap<String, Vec<Ephemeris>>, String> {
-    let mut lines = content.lines();
-    let first = lines.next().ok_or("empty RINEX navigation file")?;
+fn read_header(reader: &mut impl BufRead, line: &mut String) -> Result<(), String> {
+    if !next_line(reader, line)? {
+        return Err("empty RINEX navigation file".into());
+    }
+    let first = line.as_str();
     let version = first
         .get(..9)
         .ok_or("missing RINEX version")?
@@ -175,11 +176,27 @@ pub(crate) fn parse(
     if !(3.0..4.0).contains(&version) || !first.contains("NAV DATA") {
         return Err("only RINEX 3 navigation is supported".into());
     }
-    if !lines.by_ref().any(|line| line.contains("END OF HEADER")) {
-        return Err("missing navigation header end".into());
+    loop {
+        if !next_line(reader, line)? {
+            return Err("missing navigation header end".into());
+        }
+        if line.contains("END OF HEADER") {
+            break;
+        }
     }
+    Ok(())
+}
+
+pub(crate) fn parse(
+    mut reader: impl BufRead,
+    origin: Epoch,
+) -> Result<BTreeMap<String, Vec<Ephemeris>>, String> {
+    let mut line = String::new();
+    read_header(&mut reader, &mut line)?;
     let mut messages: BTreeMap<String, Vec<Ephemeris>> = BTreeMap::new();
-    while let Some(line) = lines.next() {
+    let mut rows: [String; 7] = std::array::from_fn(|_| String::new());
+    while next_line(&mut reader, &mut line)? {
+        let line = line.as_str();
         if !line.starts_with('G') {
             continue;
         }
@@ -191,14 +208,15 @@ pub(crate) fn parse(
         let af0 = field(line, 23, 0)?;
         let af1 = field(line, 23, 1)?;
         let af2 = field(line, 23, 2)?;
-        let mut rows = [""; 7];
         for row in &mut rows {
-            *row = lines.next().ok_or("truncated LNAV record")?;
+            if !next_line(&mut reader, row)? {
+                return Err("truncated LNAV record".into());
+            }
             if !row.starts_with("    ") {
                 return Err("invalid LNAV continuation".into());
             }
         }
-        let f = |row: usize, col: usize| field(rows[row], 4, col);
+        let f = |row: usize, col: usize| field(&rows[row], 4, col);
         let week = f(4, 2)?;
         if week < 0.0 || week.fract() != 0.0 {
             return Err("invalid GPS LNAV week".into());

@@ -3,8 +3,10 @@
 use crate::ephemeris::{Epoch, parse_epoch};
 use crate::numeric::count_f64;
 use crate::orbit::{Vec3, add, dot, norm, rotate_z, scale, sub};
+use crate::text_input::next_lossy_line;
 use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
+use std::io::BufRead;
 
 fn numbers(s: &str) -> Result<Vec<f64>, String> {
     let out = s
@@ -246,7 +248,7 @@ impl PatternReader {
 
 impl Antennas {
     pub(crate) fn parse(
-        text: &str,
+        mut reader: impl BufRead,
         origin: Epoch,
         receiver_type: &str,
         model: &str,
@@ -260,7 +262,9 @@ impl Antennas {
             satellites: BTreeMap::new(),
             receivers: Vec::new(),
         };
-        for line in text.lines() {
+        let mut bytes = Vec::new();
+        while let Some(line) = next_lossy_line(&mut reader, &mut bytes)? {
+            let line = line.as_ref();
             let label = line
                 .get(60..)
                 .map_or("", |s| s.get(..20).unwrap_or(s))

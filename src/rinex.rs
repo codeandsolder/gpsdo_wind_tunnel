@@ -1,6 +1,7 @@
 //! Shared streaming RINEX 3 GPS observation decoder.
 use crate::ephemeris::{Epoch, GpsPrn, parse_epoch_fields};
 use crate::numeric::fortran_f64;
+use crate::text_input::next_line;
 use std::io::BufRead;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -222,22 +223,6 @@ fn observation(line: &str, h: &Header, sat: GpsPrn) -> Result<SatelliteObservati
         lli: phase.map(|v| v.map_or(0, |v| v.lli)),
         cn0_dbhz: cn0,
     })
-}
-
-// Match BufRead::lines newline semantics without allocating a String for
-// every observation record.
-fn next_line(reader: &mut impl BufRead, line: &mut String) -> Result<bool, String> {
-    line.clear();
-    if reader.read_line(line).map_err(|e| e.to_string())? == 0 {
-        return Ok(false);
-    }
-    if line.ends_with('\n') {
-        line.pop();
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
-    Ok(true)
 }
 
 /// Decode GPS observations from chronological RINEX 3 documents. Each

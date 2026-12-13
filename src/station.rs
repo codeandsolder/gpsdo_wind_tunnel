@@ -4,8 +4,7 @@ use crate::antenna::{Antennas, Basis, local_basis, satellite_basis, sun_ecef, wi
 use crate::bias::BiasTable;
 use crate::calibration::frequency;
 use crate::ephemeris::{
-    Epoch, GpsPrn, ModelInput, PreciseInput, ProductSampler, RecordedSky, import_products,
-    parse_epoch, parse_epoch_fields,
+    Epoch, GpsPrn, ProductSampler, RecordedSky, import_station_products, parse_epoch_fields,
 };
 use crate::numeric::{Moments, count_f64, floor_bin, fortran_f64, lerp};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, scale, site_from_ecef, sub};
@@ -100,101 +99,125 @@ struct StationClock {
     gps_minus_utc_s: f64,
     points: Vec<(f64, f64)>,
 }
-impl StationClock {
-    fn parse(text: &str, name: &str, origin: Epoch) -> Result<Self, String> {
-        let mut gps = false;
-        let mut header = true;
-        let mut position = None;
-        let mut marker = String::new();
-        let mut antenna_model = String::new();
-        let mut leap = None;
-        let mut points = Vec::new();
-        for line in text.lines() {
-            if header {
-                if line.contains("TIME SYSTEM ID") {
-                    gps = line.split_whitespace().next() == Some("GPS");
-                }
-                if line.contains("LEAP SECONDS") && leap.is_none() {
-                    leap = line
-                        .split_whitespace()
-                        .next()
-                        .and_then(|v| v.parse::<f64>().ok());
-                }
-                if let Some((data, _)) = line.split_once("SYS / PCVS APPLIED") {
-                    let fields: Vec<_> = data.split_whitespace().collect();
-                    if fields.first() == Some(&"G") {
-                        antenna_model = fields
-                            .last()
-                            .ok_or("missing GPS antenna model")?
-                            .to_string();
-                    }
-                }
-                if let Some((data, _)) = line.split_once("SOLN STA NAME / NUM") {
-                    let fields: Vec<_> = data.split_whitespace().collect();
-                    if fields.first() == Some(&name) {
-                        if fields.len() != 5 || position.is_some() {
-                            return Err("invalid or duplicate surveyed station record".into());
-                        }
-                        let mut xyz = [0.0; 3];
-                        for (v, f) in xyz.iter_mut().zip(&fields[2..]) {
-                            *v = f
-                                .parse::<f64>()
-                                .map_err(|_| "invalid CLK station coordinate")?
-                                * 1e-3;
-                        }
-                        position = Some(xyz);
-                        fields[1].clone_into(&mut marker);
-                    }
-                }
-                if line.contains("END OF HEADER") {
-                    header = false;
-                }
-                continue;
-            }
-            if !line.starts_with("AR ") {
-                continue;
-            }
-            let mut fields = line.split_whitespace();
-            fields.next();
-            if fields.next() != Some(name) {
-                continue;
-            }
-            let t = parse_epoch_fields(fields.by_ref().take(6))?.relative(origin);
-            let count = fields
+#[derive(Default)]
+struct StationClockBuilder {
+    position: Option<Vec3>,
+    marker_number: String,
+    antenna_model: String,
+    leap: Option<f64>,
+    points: Vec<(f64, f64)>,
+}
+
+impl StationClockBuilder {
+    fn header(&mut self, line: &str, name: &str) -> Result<(), String> {
+        if line.contains("LEAP SECONDS") && self.leap.is_none() {
+            self.leap = line
+                .split_whitespace()
                 .next()
-                .ok_or("CLK station value count missing")?
-                .parse::<usize>()
-                .map_err(|_| "invalid CLK value count")?;
-            if count == 0 {
-                return Err("empty CLK station record".into());
-            }
-            let value = fortran_f64(
-                fields.next().ok_or("CLK station offset missing")?,
-                "CLK station offset",
-            )?;
-            points.push((t, value));
+                .and_then(|v| v.parse::<f64>().ok());
         }
-        if header
-            || !gps
-            || antenna_model.is_empty()
-            || points.len() < 2
-            || points.windows(2).any(|p| p[0].0 >= p[1].0)
+        if let Some((data, _)) = line.split_once("SYS / PCVS APPLIED") {
+            let mut fields = data.split_whitespace();
+            if fields.next() == Some("G") {
+                self.antenna_model = fields.last().ok_or("missing GPS antenna model")?.to_owned();
+            }
+        }
+        if let Some((data, _)) = line.split_once("SOLN STA NAME / NUM") {
+            let mut fields = data.split_whitespace();
+            if fields.next() == Some(name) {
+                if self.position.is_some() {
+                    return Err("duplicate surveyed station record".into());
+                }
+                let marker = fields.next().ok_or("missing surveyed station marker")?;
+                let mut xyz = [0.0; 3];
+                for v in &mut xyz {
+                    *v = fields
+                        .next()
+                        .ok_or("missing CLK station coordinate")?
+                        .parse::<f64>()
+                        .map_err(|_| "invalid CLK station coordinate")?
+                        * 1e-3;
+                }
+                if fields.next().is_some() {
+                    return Err("invalid surveyed station record".into());
+                }
+                self.position = Some(xyz);
+                marker.clone_into(&mut self.marker_number);
+            }
+        }
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        line: &str,
+        name: &str,
+        origin: Epoch,
+        header: bool,
+    ) -> Result<(), String> {
+        if header {
+            return self.header(line, name);
+        }
+        let mut fields = line.split_whitespace();
+        fields.next();
+        if fields.next() != Some(name) {
+            return Ok(());
+        }
+        let t = parse_epoch_fields(fields.by_ref().take(6))?.relative(origin);
+        let count = fields
+            .next()
+            .ok_or("CLK station value count missing")?
+            .parse::<usize>()
+            .map_err(|_| "invalid CLK value count")?;
+        if count == 0 {
+            return Err("empty CLK station record".into());
+        }
+        let value = fortran_f64(
+            fields.next().ok_or("CLK station offset missing")?,
+            "CLK station offset",
+        )?;
+        self.points.push((t, value));
+        Ok(())
+    }
+
+    fn finish(self) -> Result<StationClock, String> {
+        if self.antenna_model.is_empty()
+            || self.points.len() < 2
+            || self.points.windows(2).any(|p| p[0].0 >= p[1].0)
         {
             return Err("missing or invalid precise GPS station clock data".into());
         }
-        let position = position.ok_or("surveyed station coordinates missing from CLK")?;
+        let position = self
+            .position
+            .ok_or("surveyed station coordinates missing from CLK")?;
         site_from_ecef(position).ok_or("invalid CLK surveyed ECEF position")?;
-        let gps_minus_utc_s = leap
+        let gps_minus_utc_s = self
+            .leap
             .filter(|v| (0.0..=100.0).contains(v))
             .ok_or("missing GPS-UTC offset in CLK")?;
-        Ok(Self {
+        Ok(StationClock {
             position,
-            marker_number: marker,
-            antenna_model,
+            marker_number: self.marker_number,
+            antenna_model: self.antenna_model,
             gps_minus_utc_s,
-            points,
+            points: self.points,
         })
     }
+}
+
+fn station_products(
+    sp3: impl BufRead,
+    clk: impl BufRead,
+    name: &str,
+) -> Result<(RecordedSky, Epoch, StationClock), String> {
+    let mut builder = StationClockBuilder::default();
+    let (sky, origin) = import_station_products(sp3, clk, |origin, line, header| {
+        builder.observe(line, name, origin, header)
+    })?;
+    Ok((sky, origin, builder.finish()?))
+}
+
+impl StationClock {
     #[expect(
         clippy::float_cmp,
         reason = "a reference clock is accepted only at the identical observed epoch"
@@ -1057,11 +1080,11 @@ impl<W: Write> Processor<'_, W> {
 }
 
 #[derive(Clone, Copy)]
-pub struct Inputs<'a> {
-    pub sp3: &'a str,
-    pub clock: &'a str,
-    pub bias: &'a str,
-    pub antenna: &'a str,
+pub struct Inputs<R> {
+    pub sp3: R,
+    pub clock: R,
+    pub bias: R,
+    pub antenna: R,
 }
 
 /// Process chronological RINEX observation streams into epoch solutions and
@@ -1071,25 +1094,13 @@ pub struct Inputs<'a> {
 /// Invalid or inconsistent products, metadata, observations or insufficient
 /// training/held-out coverage.
 pub fn analyze(
-    inputs: Inputs<'_>,
+    inputs: Inputs<impl BufRead>,
     options: Options,
     readers: impl IntoIterator<Item = impl BufRead>,
     mut writer: impl Write,
 ) -> Result<Report, String> {
     let frequency = options.validate()?;
-    let sky: RecordedSky = import_products(
-        PreciseInput {
-            sp3: inputs.sp3,
-            clock: Some(inputs.clock),
-        },
-        ModelInput::Truth,
-    )?;
-    let (label, _) = sky
-        .epoch_label
-        .split_once(" GPS / ")
-        .ok_or("invalid precise product epoch label")?;
-    let origin = parse_epoch(label)?;
-    let clock = StationClock::parse(inputs.clock, &options.station, origin)?;
+    let (sky, origin, clock) = station_products(inputs.sp3, inputs.clock, &options.station)?;
     let biases = BiasTable::parse(inputs.bias, origin)?;
     if biases.clock_reference != options.clock_reference
         || biases.antenna_model != clock.antenna_model
@@ -1193,26 +1204,14 @@ pub struct ProfileReport {
 /// # Errors
 /// Invalid station products, observation metadata, cadence or absent profiles.
 pub fn analyze_profiles(
-    sp3: &str,
-    clock_text: &str,
+    sp3: impl BufRead,
+    clock_text: impl BufRead,
     options: Options,
     readers: impl IntoIterator<Item = impl BufRead>,
 ) -> Result<ProfileReport, String> {
     let f = options.validate()?;
     let weights = if_weights(f);
-    let sky = import_products(
-        PreciseInput {
-            sp3,
-            clock: Some(clock_text),
-        },
-        ModelInput::Truth,
-    )?;
-    let (label, _) = sky
-        .epoch_label
-        .split_once(" GPS / ")
-        .ok_or("invalid precise product epoch label")?;
-    let origin = parse_epoch(label)?;
-    let clock = StationClock::parse(clock_text, &options.station, origin)?;
+    let (sky, origin, clock) = station_products(sp3, clock_text, &options.station)?;
     let site = site_from_ecef(clock.position).ok_or("invalid surveyed ECEF")?;
     let local = local_basis(site.latitude_deg, site.longitude_deg);
     let mut tracks: BTreeMap<_, _> = sky

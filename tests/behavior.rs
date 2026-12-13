@@ -384,11 +384,11 @@ fn sp3_import_handles_epoch_alignment_and_units() -> Result<(), String> {
     );
     let sky = import_products(
         PreciseInput {
-            sp3: &truth,
+            sp3: truth.as_bytes(),
             clock: None,
         },
         ModelInput::Precise(PreciseInput {
-            sp3: &model,
+            sp3: model.as_bytes(),
             clock: None,
         }),
     )?;
@@ -403,7 +403,7 @@ fn sp3_import_handles_epoch_alignment_and_units() -> Result<(), String> {
     assert!(
         import_products(
             PreciseInput {
-                sp3: &truth.replace(" GPS ", " UTC "),
+                sp3: truth.replace(" GPS ", " UTC ").as_bytes(),
                 clock: None
             },
             ModelInput::Truth
@@ -550,10 +550,10 @@ fn actual_broadcast_navigation_matches_precise_orbit_and_is_causal() -> Result<(
     };
     let sky = import_products(
         PreciseInput {
-            sp3: include_str!("fixtures/code-g01.sp3"),
-            clock: Some(include_str!("fixtures/code-g01.clk")),
+            sp3: include_str!("fixtures/code-g01.sp3").as_bytes(),
+            clock: Some(include_str!("fixtures/code-g01.clk").as_bytes()),
         },
-        ModelInput::Broadcast(include_str!("fixtures/wroc-g01.nav")),
+        ModelInput::Broadcast(include_str!("fixtures/wroc-g01.nav").as_bytes()),
     )?;
     let track = sky.tracks.first().ok_or("missing G01")?;
     let ModelTrack::Broadcast { messages } = &track.model else {
