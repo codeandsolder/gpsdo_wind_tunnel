@@ -580,3 +580,103 @@ fn prepared_coupling_uses_exact_interval_means_and_endpoint_states() -> Result<(
     assert!((next.output_delay_s + (-1.0_f64).exp() - 1.0).abs() < 1e-14);
     Ok(())
 }
+
+#[test]
+fn colored_frequency_prior_predicts_through_delayed_measurements() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        config::OuPrior,
+        replay::{ReferenceSource, ReplaySample, ReplayTrace},
+    };
+    let mut c = no_noise();
+    c.duration_s = 14_400.0;
+    c.warmup_s = 3600.0;
+    c.receiver_period_steps = 10;
+    c.rx.latency_epochs = 2;
+    c.controller.mode = ControlMode::Kalman;
+    c.controller.natural_period_s = 180.0;
+    c.controller.kalman_measurement_floor_s = 1e-12;
+    c.controller.kalman_phase_white_fm = 0.0;
+    c.oscillator.flicker_tau_s = vec![50.0];
+    c.oscillator.flicker_fm_per_pole = 2e-10;
+    let mut samples = vec![
+        ReplaySample::PhaseAndRate {
+            error_s: 0.0,
+            rate_error: 0.0
+        };
+        1441
+    ];
+    samples[0] = ReplaySample::Phase { error_s: 0.0 };
+    c.rx.source = ReferenceSource::Replay {
+        trace: ReplayTrace {
+            label: "colored frequency prediction".into(),
+            reference: "ideal".into(),
+            epoch_label: "relative".into(),
+            provenance: "synthetic stationary OU oscillator".into(),
+            period_s: 10.0,
+            start_s: 0.0,
+            phase_sigma_s: 1e-12,
+            rate_sigma: 1e-15,
+            samples: samples.into(),
+        },
+    };
+    let measure = |c: &Scenario| -> Result<f64, String> {
+        let rows = run(c)?;
+        Ok(summarize(
+            &rows,
+            c.step_s,
+            c.warmup_s,
+            &[10.0, 100.0],
+            gpsdo_wind_tunnel::actuator::Actuator::command_bounds(&c.oscillator)?,
+            c.thermal.setpoint_c,
+        )?
+        .phase_rms_s)
+    };
+    let mut free = 0.0;
+    let mut colored = 0.0;
+    c.controller.kalman_frequency_rw = 0.0;
+    c.controller.kalman_ou_modes = vec![OuPrior {
+        correlation_s: 50.0,
+        sigma: 2e-10,
+    }];
+    for seed in [42, 43, 44] {
+        c.seed = seed;
+        c.controller.mode = ControlMode::FreeRunning;
+        free += measure(&c)?;
+        c.controller.mode = ControlMode::Kalman;
+        colored += measure(&c)?;
+    }
+    assert!(colored < 0.01 * free, "colored {colored:e}, free {free:e}");
+    assert!(colored / 3.0 < 10e-9);
+    Ok(())
+}
+
+#[test]
+fn colored_prior_validation_rejects_nonfinite_or_excessive_modes() {
+    use gpsdo_wind_tunnel::config::OuPrior;
+    let mut c = short_scenario();
+    for (correlation_s, sigma) in [
+        (0.0, 1e-10),
+        (f64::NAN, 1e-10),
+        (1.0, f64::INFINITY),
+        (1.0, -1.0),
+        (1.0, f64::MAX),
+    ] {
+        c.controller.kalman_ou_modes = vec![OuPrior {
+            correlation_s,
+            sigma,
+        }];
+        assert!(c.validate().is_err());
+    }
+    c.controller.kalman_ou_modes = vec![
+        OuPrior {
+            correlation_s: 10.0,
+            sigma: 1e-10
+        };
+        33
+    ];
+    assert!(c.validate().is_err());
+    c.controller.kalman_ou_modes.truncate(32);
+    c.controller.kalman_initial_phase_sigma_s = 0.0;
+    c.controller.kalman_initial_frequency_sigma = 0.0;
+    assert!(c.validate().is_ok());
+}

@@ -1,0 +1,12 @@
+{
+  "provenance": "Replace with the measurement source and reference",
+  "application": "plant_and_controller_prior",
+  "phase_column": "phase_s",
+  "sample_period_s": 1.0,
+  "training_duration_s": 120000.0,
+  "taus_s": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024],
+  "ou_tau_s": [5, 100],
+  "phase_noise": {"kind": "fit"},
+  "remove_linear_frequency_drift": false,
+  "min_disjoint_intervals": 20
+}

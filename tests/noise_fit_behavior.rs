@@ -1,13 +1,14 @@
 use gpsdo_wind_tunnel::{
     config::Scenario,
     noise::{IntegratedOu, IntegratedOuStep, normal, random_walk_interval},
-    noise_fit::{Component, Options, PhaseNoise, apply, identify, read_phase},
+    noise_fit::{Application, Component, Options, PhaseNoise, apply, identify, read_phase},
 };
 use std::fmt::Write as _;
 
 fn options() -> Options {
     Options {
         provenance: "Controlled phase record with known noise".into(),
+        application: Application::PlantOnly,
         phase_column: "phase_s".into(),
         sample_period_s: 1.0,
         training_duration_s: 120_000.0,
@@ -46,7 +47,7 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
     }
     samples[40_000..40_100].fill(None);
     samples[160_000..160_100].fill(None);
-    let report = identify(&samples, options())?;
+    let mut report = identify(&samples, options())?;
     assert!(
         report.converged,
         "fit did not converge after {}",
@@ -85,6 +86,58 @@ fn measured_phase_fit_predicts_independent_noise_and_updates_only_fm() -> Result
     assert_eq!(new.rx.timestamp_jitter_s, cfg.rx.timestamp_jitter_s);
     assert_eq!(new.oscillator.aging_per_s, cfg.oscillator.aging_per_s);
     assert_eq!(new.oscillator.actuator_step, cfg.oscillator.actuator_step);
+    check_application(cfg, &new, white, &mut report)
+}
+
+fn check_application(
+    cfg: Scenario,
+    new: &Scenario,
+    white: f64,
+    report: &mut gpsdo_wind_tunnel::noise_fit::Report,
+) -> Result<(), String> {
+    // Each destination is independent; both uses the same fitted
+    // amplitudes, never observation PM or deterministic drift.
+    let json = |value: &Scenario| serde_json::to_value(value).map_err(|e| e.to_string());
+    let original = json(&cfg)?;
+    let plant_only = json(new)?;
+    assert_eq!(plant_only["controller"], original["controller"]);
+
+    report.options.application = Application::ControllerPriorOnly;
+    let prior = apply(cfg.clone(), report)?;
+    let prior_only = json(&prior)?;
+    assert_eq!(prior_only["oscillator"], original["oscillator"]);
+    assert_eq!(prior.controller.kalman_phase_white_fm, white);
+    let modes = report
+        .components
+        .iter()
+        .filter_map(|c| match c.component {
+            Component::OuFm { correlation_s } if c.amplitude > 0.0 => {
+                Some((correlation_s, c.amplitude))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(prior.controller.kalman_ou_modes.len(), modes.len());
+    for (mode, (tau, sigma)) in prior.controller.kalman_ou_modes.iter().zip(modes) {
+        assert_eq!(mode.correlation_s, tau);
+        assert_eq!(mode.sigma, sigma);
+    }
+    assert_eq!(
+        prior.controller.kalman_measurement_floor_s,
+        cfg.controller.kalman_measurement_floor_s
+    );
+    report.options.application = Application::PlantAndControllerPrior;
+    let both = json(&apply(cfg.clone(), report)?)?;
+    assert_eq!(both["oscillator"], plant_only["oscillator"]);
+    assert_eq!(both["controller"], prior_only["controller"]);
+    assert_eq!(both["rx"], original["rx"]);
+    assert_eq!(both["thermal"], original["thermal"]);
+
+    report.converged = false;
+    assert!(apply(cfg.clone(), report).is_err());
+    report.converged = true;
+    report.components[0].amplitude = f64::NAN;
+    assert!(apply(cfg, report).is_err());
     Ok(())
 }
 

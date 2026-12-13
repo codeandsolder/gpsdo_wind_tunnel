@@ -7,6 +7,7 @@ mod bias;
 pub mod broadcast;
 pub mod budget;
 pub mod calibration;
+mod clock_filter;
 pub mod config;
 pub mod control;
 pub mod coupling;

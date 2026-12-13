@@ -24,7 +24,7 @@ All configuration fields use SI units unless the name indicates otherwise. Parti
 - Surveyed position or joint position-clock generalized least squares with correlated atmospheric errors, timestamp jitter, quantization and latency.
 - White/flicker/random-walk FM with exact stochastic interval integration, aging, temperature polynomial, supply pushing, quantized bounded actuator with first-order dynamics, two-node thermal plant and oven PI.
 - Shared measured or stochastic disturbance ports with direct gain and first-order transfer poles; separate core phase, receiver delay and output delay.
-- PI, two-state Kalman and free-running alternatives, no true phase or frequency leakage into the control law.
+- PI, Kalman with optional stationary colored-frequency states, and free-running alternatives, no true phase or frequency leakage into the control law.
 - OADEV, MDEV, TDEV, MTIE, absolute time error, holdover, availability, frequency RMS, thermal RMS and saturation.
 - Deterministic independent random streams per source/channel/epoch, paired multi-seed sensitivity experiments, uncertainty of the paired mean, pair interactions.
 - Sampled PI and thermal frequency response including actuator, steady common-mode DLL/PLL/Hatch and measurement latency. Conditional linear phase-noise and Allan variance budgets account for multirate aliases and correlated temperature paths; empirical Welch auto/cross spectra retain correlations and missing epochs. Margins are sampled diagnostics, not a proof of stability.
@@ -62,6 +62,35 @@ Configuration change: former flat signal tracking parameters belong inside `rx.s
 ## Fractional actuator tuning
 
 `oscillator.actuator_modulation` selects nearest, error_feedback, dithered_feedback or stochastic code selection. Clocked modes specify update_period_s independently of plant cadence; every analog subinterval is integrated exactly. The physical LSB remains actuator_step. The optional signed actuator_switch_phase_s_per_lsb models an equivalent phase increment for each absolute code movement. Use the isolated `actuator-probe SCENARIO.json OPTIONS.json OUTPUT_DIR` to resolve phase ripple and tones at a finer cadence than the long-time GNSS simulation. See [paired actuator and controller qualification](docs/qualification/20261211-actuator/README.md).
+
+## Bench calibration and colored-clock priors
+
+The same exact interval-integrated OU model is used for the plant and the
+Kalman estimator. Configure independent controller priors in
+`controller.kalman_ou_modes`, each with `correlation_s` and stationary
+fractional-frequency `sigma` (up to 32 modes). An empty list is the two-state
+phase/frequency estimator. Delayed observations condition the state at their
+measurement epoch; carrier rate is the preceding interval average. The next
+command uses the predicted free frequency averaged over the next receiver
+interval. The controller does not use simulated plant truth.
+
+The bench fitters write a training/held-out report and an updated scenario:
+
+```sh
+cargo run --release --locked -- calibrate-dac BASE.json OPTIONS.json SETTLED.csv OUTPUT_DIR
+cargo run --release --locked -- fit-dac-transient BASE.json OPTIONS.json PHASE_STEPS.csv OUTPUT_DIR
+cargo run --release --locked -- fit-thermal BASE.json OPTIONS.json TEMPERATURES.csv OUTPUT_DIR
+cargo run --release --locked -- fit-oscillator BASE.json examples/oscillator-fit.json PHASE.csv OUTPUT_DIR
+```
+
+Oscillator identification fits white phase observation noise, white FM,
+Brownian FM and stationary OU amplitudes to phase samples with a uniform
+time grid and explicit gaps. The options require an `application` value:
+`plant_only`, `controller_prior_only`, or `plant_and_controller_prior`.
+The destinations are independent. Reference phase noise and removed
+deterministic drift are never implicitly applied; selecting controller priors
+does not change the controller mode or measurement floor. See
+[model equations and limitations](docs/model.md).
 
 ## Validation
 
