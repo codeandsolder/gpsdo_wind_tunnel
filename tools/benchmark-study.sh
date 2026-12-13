@@ -9,13 +9,13 @@ base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$(realpath "$3")
 shift 3
-workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay)
+workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid single-seed-grid run-l1 run-replay spectrum-l1 spectrum-replay)
 if [[ $# -gt 0 ]]; then
     workloads=("$@")
 fi
 for workload in "${workloads[@]}"; do
     case "$workload" in
-        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid|run-l1|run-replay) ;;
+        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid|single-seed-grid|run-l1|run-replay|spectrum-l1|spectrum-replay) ;;
         *) echo "unknown workload: $workload" >&2; exit 2 ;;
     esac
 done
@@ -98,7 +98,10 @@ run() {
     local output="$work/output-$revision"
     local report
     local -a args
-    if [[ $workload == run-* ]]; then
+    if [[ $workload == spectrum-* ]]; then
+        args=(spectrum "$work/${workload#spectrum-}.json" 1024 "$output")
+        report=spectrum.json
+    elif [[ $workload == run-* ]]; then
         args=(run "$work/${workload#run-}.json" "$output")
         report=metrics.json
     else
@@ -112,7 +115,7 @@ run() {
         if [[ $workload == run-* ]]; then
             printf 'TRACE_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(sha256sum "$output/trace.csv" | cut -d ' ' -f1)"
             printf 'TRACE_BYTES,%s,%s,%s\n' "$workload" "$revision" "$(wc -c < "$output/trace.csv")"
-        else
+        elif [[ $workload != spectrum-* ]]; then
             jq -c --arg workload "$workload" --arg revision "$revision" \
                 '{workload:$workload,revision:$revision,baseline:[.baseline[]|{phase_rms_s,frequency_rms,fix_availability,stability:[.stability[]|{tau_s,overlapping_adev}]}]}' "$output/$report" | sed 's/^/METRICS /'
         fi
@@ -141,6 +144,29 @@ for repeat in 1 2 3; do
             # A numerical algorithm change may legitimately alter rounding.
             # Report shape equality and the largest relative metric differences
             # separately from exact canonical digests.
+            if [[ $workload == spectrum-* ]]; then
+                jq -cs --arg workload "$workload" '
+                    def scaled_error($x;$y):
+                        ([$x[], $y[]]|map(fabs)|max) as $scale |
+                        if $scale==0 then 0 else
+                            ([range(0; $x|length) as $i |
+                                (($x[$i]-$y[$i])|fabs)/$scale]|max)
+                        end;
+                    def compare($a;$b):
+                        {candidate_segments:[$a.candidate_segments,$b.candidate_segments],
+                         accepted_segments:[$a.accepted_segments,$b.accepted_segments],
+                         max_auto_error:([range(0;$a.auto|length) as $i |
+                            scaled_error($a.auto[$i].density;$b.auto[$i].density)]|max),
+                         max_cross_error:([range(0;$a.cross|length) as $i |
+                            scaled_error(($a.cross[$i].real+$a.cross[$i].imaginary);
+                                         ($b.cross[$i].real+$b.cross[$i].imaginary))]|max)};
+                    {workload:$workload,plant:compare(.[0].plant;.[1].plant),
+                     receiver:(if .[0].receiver==null and .[1].receiver==null then null
+                               elif .[0].receiver==null or .[1].receiver==null then "coverage differs"
+                               else compare(.[0].receiver;.[1].receiver) end)}' \
+                    "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
+                    sed 's/^/SPECTRUM_DIFF /'
+            else
             jq -cs --arg workload "$workload" '
                 .[0] as $a | .[1] as $b |
                 {workload:$workload,
@@ -153,6 +179,7 @@ for repeat in 1 2 3; do
                       relative:((($x-$y)|fabs)/([($x|fabs),($y|fabs)]|max))}
                  ]|sort_by(.relative)|reverse|.[:5])}'                 "$work/$workload-base-results.json" "$work/$workload-candidate-results.json" |
                 sed 's/^/RESULT_DIFF /'
+            fi
             rm -f "$work/$workload-base-results.json" "$work/$workload-candidate-results.json"
         fi
     done

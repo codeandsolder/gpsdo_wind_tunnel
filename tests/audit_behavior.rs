@@ -1146,3 +1146,62 @@ fn stability_matches_direct_window_definitions_at_all_valid_lags() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn welch_rescaling_preserves_power_and_cross_terms_across_changing_windows() -> Result<(), String> {
+    use gpsdo_wind_tunnel::spectrum::{Signal, WelchConfig, welch};
+    let n = 64;
+    let mut x = Vec::new();
+    let mut y = Vec::new();
+    // The constant DC window has zero power. Later accepted windows
+    // expand the x and y scales independently; one incomplete window
+    // contains an enormous outlier and must contribute no power.
+    for (a, b) in [
+        (0.0, 0.0),
+        (1.0, 2.0),
+        (8.0, 1.0),
+        (1e150, 1e150),
+        (16.0, -4.0),
+    ] {
+        for i in 0..n {
+            let tone = [1.0, 0.0, -1.0, 0.0][i % 4];
+            x.push(Some(if a == 0.0 { 1e150 } else { a * tone }));
+            y.push(Some(if b == 0.0 { -1e150 } else { b * tone }));
+        }
+    }
+    x[3 * n] = None;
+    let spectrum = welch(
+        &[
+            Signal {
+                name: "x",
+                unit: "V",
+                values: &x,
+            },
+            Signal {
+                name: "y",
+                unit: "V",
+                values: &y,
+            },
+        ],
+        WelchConfig {
+            step_s: 1.0,
+            segment_samples: n,
+            hop_samples: n,
+        },
+    )?;
+    assert_eq!(spectrum.candidate_segments, 5);
+    assert_eq!(spectrum.accepted_segments, 4);
+    let input_power = (1.0 + 64.0 + 256.0) / 8.0;
+    let output_power = (4.0 + 1.0 + 16.0) / 8.0;
+    let cross_power: f64 = (2.0 + 8.0 - 64.0) / 8.0;
+    let power = |values: &[f64]| values.iter().sum::<f64>() * spectrum.resolution_hz;
+    assert!((power(&spectrum.auto[0].density) - input_power).abs() < 1e-12);
+    assert!((power(&spectrum.auto[1].density) - output_power).abs() < 1e-12);
+    assert!((power(&spectrum.cross[0].real) - cross_power).abs() < 1e-12);
+    let bin = n / 4;
+    let transfer = spectrum.cross[0].transfer_real[bin].ok_or("missing transfer")?;
+    let coherence = spectrum.cross[0].coherence[bin].ok_or("missing coherence")?;
+    assert!((transfer - cross_power / input_power).abs() < 1e-12);
+    assert!((coherence - cross_power.powi(2) / (input_power * output_power)).abs() < 1e-12);
+    Ok(())
+}
