@@ -5,7 +5,7 @@
 //! Summing rank-one modes yields positive semidefinite cross-band covariance
 //! with different correlation times and arbitrary signed correlations.
 use crate::config::Signal;
-use crate::noise::{Ou, OuStep, normal};
+use crate::noise::{ChannelKey, Ou, OuStep, RandomEpoch};
 use crate::signal::MAX_SIGNALS;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -144,7 +144,7 @@ impl Model {
 #[derive(Debug, Clone)]
 pub struct State {
     sampling: Sampling,
-    modes: Vec<Ou>,
+    modes: Vec<(Ou, ChannelKey)>,
 }
 
 /// Immutable resolved multipath process at a fixed sampling cadence.
@@ -156,10 +156,17 @@ pub struct Sampling {
 
 impl Sampling {
     #[must_use = "the returned state contains independent residual process states"]
-    pub fn state(&self) -> State {
+    pub fn state(&self, channel: u64) -> State {
         State {
             sampling: self.clone(),
-            modes: vec![Ou::default(); self.steps.len()],
+            modes: (0..self.steps.len())
+                .map(|i| {
+                    (
+                        Ou::default(),
+                        ChannelKey::new(channel ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)),
+                    )
+                })
+                .collect(),
         }
     }
 }
@@ -268,26 +275,18 @@ impl Resolved {
 }
 impl State {
     #[must_use = "the returned multipath sample must be applied to observations"]
-    pub fn advance(&mut self, seed: u64, key: u64, sample: u64) -> Measurement {
+    pub fn advance(&mut self, epoch: RandomEpoch) -> Measurement {
         let mut out = Measurement::default();
-        for (i, ((state, mode), step)) in self
+        for (((state, key), mode), step) in self
             .modes
             .iter_mut()
             .zip(self.sampling.model.modes.iter())
             .zip(self.sampling.steps.iter())
-            .enumerate()
         {
             if !mode.active {
                 continue;
             }
-            let value = state.advance(1.0, *step, || {
-                normal(
-                    seed,
-                    14,
-                    key ^ (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
-                    sample,
-                )
-            });
+            let value = state.advance(1.0, *step, || epoch.stream(*key).normal(14));
             for b in 0..self.sampling.model.bands {
                 out.code_m[b] = f64::mul_add(mode.code[b], value, out.code_m[b]);
                 out.carrier_m[b] = f64::mul_add(mode.carrier[b], value, out.carrier_m[b]);
