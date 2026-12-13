@@ -1,5 +1,5 @@
 //! Frequency stability and time error from uniformly spaced phase samples.
-use crate::numeric::{Moments, count_f64};
+use crate::numeric::{Moments, SquareSum, count_f64};
 use crate::sim::Sample;
 use num_traits::ToPrimitive;
 use serde::Serialize;
@@ -16,79 +16,142 @@ pub struct Stability {
 }
 
 /// Overlapping Allan deviation, modified Allan deviation, TDEV and MTIE.
-/// O(N) per averaging time using prefix differences and monotonic deques.
+/// O(N) per averaging time using second differences and monotonic deques.
 #[must_use = "the returned stability metrics are absent if the averaging interval is invalid"]
 pub fn stability(phase: &[f64], dt: f64, m: usize) -> Option<Stability> {
-    if m == 0 || !dt.is_finite() || dt <= 0.0 || m > (phase.len().saturating_sub(1)) / 2 {
-        return None;
-    }
-    let tau = count_f64(m) * dt;
-    if !tau.is_finite() || phase.iter().any(|x| !x.is_finite()) {
-        return None;
-    }
-    let terms = phase.len() - 2 * m;
-    // A factor of four is exact in binary arithmetic and prevents overflow
-    // even for the second difference of opposite-sign maximum finite phases.
-    let scale = if phase.iter().any(|x| x.abs() > f64::MAX / 4.0) {
-        4.0
-    } else {
-        1.0
-    };
-    let inverse_scale = 1.0 / scale;
-    let mut diffs = Vec::with_capacity(terms);
-    let mut moments = Moments::default();
-    for i in 0..terms {
-        let d = second_difference(
-            phase[i] * inverse_scale,
-            phase[i + m] * inverse_scale,
-            phase[i + 2 * m] * inverse_scale,
-        );
-        moments.add(d).ok()?;
-        diffs.push(d);
-    }
-    let adev = allan_deviation(moments.rms()?, scale, tau);
-    let modified_rms = modified_rms(&diffs, m).ok()?;
-    let mdev = modified_rms.map(|rms| allan_deviation(rms, scale, tau));
-    let tdev = modified_rms.map(|rms| rms * (scale / 6.0_f64.sqrt()));
-    let mut hi: VecDeque<usize> = VecDeque::new();
-    let mut lo: VecDeque<usize> = VecDeque::new();
-    let mut mtie = 0.0_f64;
-    for (i, &x) in phase.iter().enumerate() {
-        while hi.back().is_some_and(|&j| phase[j] <= x) {
-            hi.pop_back();
+    StabilityScratch::new(phase, dt)?.evaluate(m)
+}
+
+/// Reuse the phase validation, difference storage and monotonic queues for
+/// every averaging interval of one trace. Only one lag's scratch is live.
+struct StabilityScratch<'a> {
+    phase: &'a [f64],
+    dt: f64,
+    scale: f64,
+    diffs: Vec<f64>,
+    hi: VecDeque<usize>,
+    lo: VecDeque<usize>,
+}
+
+impl<'a> StabilityScratch<'a> {
+    fn new(phase: &'a [f64], dt: f64) -> Option<Self> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return None;
         }
-        while lo.back().is_some_and(|&j| phase[j] >= x) {
-            lo.pop_back();
-        }
-        hi.push_back(i);
-        lo.push_back(i);
-        if i >= m {
-            while hi.front().is_some_and(|&j| j < i - m) {
-                hi.pop_front();
-            }
-            while lo.front().is_some_and(|&j| j < i - m) {
-                lo.pop_front();
-            }
-            if let (Some(&h), Some(&l)) = (hi.front(), lo.front()) {
-                mtie = mtie.max(phase[h] - phase[l]);
-            }
-        }
+        let peak = phase
+            .iter()
+            .try_fold(0.0_f64, |peak, &x| x.is_finite().then(|| peak.max(x.abs())))?;
+        // A factor of four is exact in binary arithmetic and prevents overflow
+        // even for the second difference of opposite-sign maximum finite phases.
+        let scale = if peak > f64::MAX / 4.0 { 4.0 } else { 1.0 };
+        Some(Self {
+            phase,
+            dt,
+            scale,
+            diffs: Vec::new(),
+            hi: VecDeque::new(),
+            lo: VecDeque::new(),
+        })
     }
-    if !adev.is_finite()
-        || !mtie.is_finite()
-        || mdev.is_some_and(|x| !x.is_finite())
-        || tdev.is_some_and(|x| !x.is_finite())
-    {
-        return None;
+
+    fn evaluate(&mut self, m: usize) -> Option<Stability> {
+        if m == 0 || m > (self.phase.len().saturating_sub(1)) / 2 {
+            return None;
+        }
+        let tau = count_f64(m) * self.dt;
+        if !tau.is_finite() {
+            return None;
+        }
+        let terms = self.phase.len() - 2 * m;
+        let (rms, modified_rms) = self.difference_rms(m, terms)?;
+        let adev = allan_deviation(rms, self.scale, tau);
+        let mdev = modified_rms.map(|rms| allan_deviation(rms, self.scale, tau));
+        let tdev = modified_rms.map(|rms| rms * (self.scale / 6.0_f64.sqrt()));
+        let mtie = self.mtie(m)?;
+        if !adev.is_finite()
+            || !mtie.is_finite()
+            || mdev.is_some_and(|x| !x.is_finite())
+            || tdev.is_some_and(|x| !x.is_finite())
+        {
+            return None;
+        }
+        Some(Stability {
+            tau_s: tau,
+            overlapping_adev: adev,
+            modified_adev: mdev,
+            tdev_s: tdev,
+            mtie_s: mtie,
+            adev_terms: terms,
+        })
     }
-    Some(Stability {
-        tau_s: tau,
-        overlapping_adev: adev,
-        modified_adev: mdev,
-        tdev_s: tdev,
-        mtie_s: mtie,
-        adev_terms: terms,
-    })
+
+    fn difference_rms(&mut self, m: usize, terms: usize) -> Option<(f64, Option<f64>)> {
+        // MDEV equals OADEV for m=1; if fewer than m second differences
+        // exist, no modified estimate can be formed. Neither case needs a buffer.
+        let retain = m > 1 && terms >= m;
+        self.diffs.clear();
+        if retain {
+            self.diffs.try_reserve(terms).ok()?;
+        }
+        let inverse_scale = 1.0 / self.scale;
+        let mut sum = SquareSum::default();
+        for ((&first, &middle), &last) in self
+            .phase
+            .iter()
+            .zip(&self.phase[m..])
+            .zip(&self.phase[2 * m..])
+        {
+            let d = second_difference(
+                first * inverse_scale,
+                middle * inverse_scale,
+                last * inverse_scale,
+            );
+            sum.add(d);
+            if retain {
+                self.diffs.push(d);
+            }
+        }
+        let rms = sum.rms(terms)?;
+        let modified = if m == 1 {
+            Some(rms)
+        } else if retain {
+            Some(modified_rms(&self.diffs, m, sum.peak())?)
+        } else {
+            None
+        };
+        Some((rms, modified))
+    }
+
+    fn mtie(&mut self, m: usize) -> Option<f64> {
+        self.hi.clear();
+        self.lo.clear();
+        let phase = self.phase;
+        let mut mtie = 0.0_f64;
+        for (i, &x) in phase.iter().enumerate() {
+            while self.hi.back().is_some_and(|&j| phase[j] <= x) {
+                self.hi.pop_back();
+            }
+            while self.lo.back().is_some_and(|&j| phase[j] >= x) {
+                self.lo.pop_back();
+            }
+            self.hi.try_reserve(1).ok()?;
+            self.lo.try_reserve(1).ok()?;
+            self.hi.push_back(i);
+            self.lo.push_back(i);
+            if i >= m {
+                while self.hi.front().is_some_and(|&j| j < i - m) {
+                    self.hi.pop_front();
+                }
+                while self.lo.front().is_some_and(|&j| j < i - m) {
+                    self.lo.pop_front();
+                }
+                if let (Some(&h), Some(&l)) = (self.hi.front(), self.lo.front()) {
+                    mtie = mtie.max(phase[h] - phase[l]);
+                }
+            }
+        }
+        Some(mtie)
+    }
 }
 
 fn second_difference(first: f64, middle: f64, last: f64) -> f64 {
@@ -115,13 +178,9 @@ fn allan_deviation(rms: f64, scale: f64, tau: f64) -> f64 {
     }
 }
 
-fn modified_rms(diffs: &[f64], m: usize) -> Result<Option<f64>, String> {
-    if diffs.len() < m {
-        return Ok(None);
-    }
-    let scale = diffs.iter().map(|d| d.abs()).fold(0.0, f64::max);
+fn modified_rms(diffs: &[f64], m: usize, scale: f64) -> Option<f64> {
     if scale == 0.0 {
-        return Ok(Some(0.0));
+        return Some(0.0);
     }
     // Normalize before rolling sums; their magnitude is bounded by the
     // sample count rather than the physical units of the phase differences.
@@ -132,20 +191,24 @@ fn modified_rms(diffs: &[f64], m: usize) -> Result<Option<f64>, String> {
         let next = rolling + y;
         correction = (next - rolling) - y;
         rolling = next;
-        rolling / count_f64(m)
+        rolling
     };
-    let mut mean = 0.0;
+    let mut total = 0.0;
     for &d in &diffs[..m] {
-        mean = update(d / scale);
+        total = update(d / scale);
     }
-    let mut stats = Moments::default();
-    stats.add(mean)?;
-    for i in m..diffs.len() {
-        update(-diffs[i - m] / scale);
-        stats.add(update(diffs[i] / scale))?;
+    let mut stats = SquareSum::default();
+    stats.add(total);
+    for (&removed, &added) in diffs.iter().zip(&diffs[m..]) {
+        update(-removed / scale);
+        stats.add(update(added / scale));
     }
-    Ok(Some(
-        stats.rms().ok_or("missing modified Allan samples")? * scale,
+    let rms = stats.rms(diffs.len() - m + 1)?;
+    // The rolling sum can be as large as m. Divide before applying
+    // physical units, retaining the extreme-range fallback.
+    Some(crate::numeric::positive_product(
+        [rms, scale],
+        [count_f64(m)],
     ))
 }
 
@@ -211,6 +274,7 @@ impl Availability {
 }
 
 fn stability_series(phase: &[f64], dt: f64, taus: &[f64]) -> Result<Vec<Stability>, String> {
+    let mut scratch = StabilityScratch::new(phase, dt).ok_or("invalid phase stability input")?;
     let mut out = Vec::new();
     for &tau in taus {
         if !tau.is_finite() || tau < dt {
@@ -227,7 +291,9 @@ fn stability_series(phase: &[f64], dt: f64, taus: &[f64]) -> Result<Vec<Stabilit
         }
         if m <= (phase.len() - 1) / 2 {
             out.push(
-                stability(phase, dt, m).ok_or_else(|| format!("nonfinite stability at {tau} s"))?,
+                scratch
+                    .evaluate(m)
+                    .ok_or_else(|| format!("nonfinite stability at {tau} s"))?,
             );
         }
     }
