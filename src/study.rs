@@ -449,7 +449,7 @@ impl<'a> Executor<'a> {
         })
     }
 
-    fn batch_size(&self) -> usize {
+    const fn batch_size(&self) -> usize {
         self.workers.div_ceil(self.seeds.len())
     }
 
