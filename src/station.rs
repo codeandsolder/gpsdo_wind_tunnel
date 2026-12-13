@@ -352,13 +352,18 @@ pub struct Summary {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Obs {
-    raw_m: f64,
-    bias_m: f64,
+struct ClockObs {
     corrected_m: f64,
     sin_el: f64,
     bin: (i32, i32),
     wet_map: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Obs {
+    raw_m: f64,
+    bias_m: f64,
+    clock: ClockObs,
     rate_mps: Option<f64>,
 }
 impl Obs {
@@ -366,9 +371,9 @@ impl Obs {
         if ![
             self.raw_m,
             self.bias_m,
-            self.corrected_m,
-            self.sin_el,
-            self.wet_map,
+            self.clock.corrected_m,
+            self.clock.sin_el,
+            self.clock.wet_map,
         ]
         .into_iter()
         .all(f64::is_finite)
@@ -390,26 +395,26 @@ impl NoiseModel {
     fn train(&mut self, obs: &[Obs]) -> Result<(), String> {
         let scale = obs
             .iter()
-            .map(|o| o.corrected_m.abs())
+            .map(|o| o.clock.corrected_m.abs())
             .fold(0.0, f64::max)
             .max(f64::MIN_POSITIVE);
-        let weight = obs.iter().map(|o| o.sin_el.powi(2)).sum::<f64>();
+        let weight = obs.iter().map(|o| o.clock.sin_el.powi(2)).sum::<f64>();
         let sum = obs
             .iter()
-            .map(|o| (o.corrected_m / scale) * o.sin_el.powi(2))
+            .map(|o| (o.clock.corrected_m / scale) * o.clock.sin_el.powi(2))
             .sum::<f64>();
         for o in obs {
-            let w = o.sin_el.powi(2);
+            let w = o.clock.sin_el.powi(2);
             if weight <= w {
                 continue;
             }
             // Held-out satellite residual against the other satellites.
             // Normalize by the initial sin(elevation) noise assumption.
-            let normalized = o.corrected_m / scale;
+            let normalized = o.clock.corrected_m / scale;
             let error =
-                (normalized - w.mul_add(-normalized, sum) / (weight - w)) * o.sin_el * scale;
+                (normalized - w.mul_add(-normalized, sum) / (weight - w)) * o.clock.sin_el * scale;
             self.all.add(error)?;
-            let (el, cn0) = o.bin;
+            let (el, cn0) = o.clock.bin;
             self.elevation.entry(el).or_default().add(error)?;
             self.bins.entry((el, cn0)).or_default().add(error)?;
         }
@@ -419,11 +424,11 @@ impl NoiseModel {
         self.all.rms().unwrap_or(0.0).max(1e-3)
     }
 
-    fn relative_sigma(&self, o: Obs, prior: f64) -> f64 {
+    fn relative_sigma(&self, bin: (i32, i32), prior: f64) -> f64 {
         // Shrink in variance units, represented as a norm of weighted
         // amplitudes so a representable standard deviation never needs
         // an overflowing squared intermediate.
-        let (el, cn0) = o.bin;
+        let (el, cn0) = bin;
         let shrink = |parent: f64, cell: Option<&Moments>| {
             cell.map_or(parent, |cell| {
                 let fraction = count_f64(cell.n) / (count_f64(cell.n) + 100.0);
@@ -549,32 +554,157 @@ impl WeightedClock {
     }
 }
 
-fn solutions(obs: &[Obs], noise: &NoiseModel, wet_sigma: f64) -> [Option<f64>; 5] {
-    let mut nominal = [0.0; 3];
-    let mut nominal_weight = 0.0;
-    let scale = noise.prior_sigma();
-    let value_scale = obs
-        .iter()
-        .map(|o| o.corrected_m.abs())
-        .fold(0.0, f64::max)
-        .max(f64::MIN_POSITIVE);
-    let mut learned = WeightedClock::default();
-    for &o in obs {
-        let w = o.sin_el.powi(2);
-        nominal_weight += w;
-        for (state, value) in nominal.iter_mut().zip([o.raw_m, o.bias_m, o.corrected_m]) {
-            *state = lerp(*state, value, w / nominal_weight);
+#[derive(Default)]
+struct NominalClock {
+    mean: [f64; 3],
+    weight: f64,
+}
+
+impl NominalClock {
+    fn add(&mut self, obs: Obs, weight: f64) {
+        self.weight += weight;
+        for (mean, value) in
+            self.mean
+                .iter_mut()
+                .zip([obs.raw_m, obs.bias_m, obs.clock.corrected_m])
+        {
+            *mean = lerp(*mean, value, weight / self.weight);
         }
-        let sigma = noise.relative_sigma(o, scale);
-        learned.add(o.corrected_m / value_scale, o.wet_map, w / sigma.powi(2));
     }
-    [
-        (nominal_weight > 0.0).then_some(nominal[0] / C),
-        (nominal_weight > 0.0).then_some(nominal[1] / C),
-        (nominal_weight > 0.0).then_some(nominal[2] / C),
-        learned.clock(0.0, scale, value_scale),
-        learned.clock(wet_sigma, scale, value_scale),
-    ]
+
+    fn solutions(self) -> [Option<f64>; 3] {
+        self.mean
+            .map(|value| (self.weight > 0.0).then_some(value / C))
+    }
+}
+
+struct LearnedClock {
+    clock: WeightedClock,
+    prior: f64,
+    value_scale: f64,
+}
+
+impl LearnedClock {
+    fn new(observations: impl Iterator<Item = ClockObs>, prior: f64) -> Self {
+        let value_scale = observations
+            .map(|o| o.corrected_m.abs())
+            .fold(0.0, f64::max)
+            .max(f64::MIN_POSITIVE);
+        Self {
+            clock: WeightedClock::default(),
+            prior,
+            value_scale,
+        }
+    }
+
+    fn add(&mut self, o: ClockObs, weight: f64, relative_sigma: f64) {
+        self.clock.add(
+            o.corrected_m / self.value_scale,
+            o.wet_map,
+            weight / relative_sigma.powi(2),
+        );
+    }
+
+    fn solutions(&self, wet_sigma: f64) -> [Option<f64>; 2] {
+        [
+            self.clock.clock(0.0, self.prior, self.value_scale),
+            self.clock.clock(wet_sigma, self.prior, self.value_scale),
+        ]
+    }
+}
+
+fn solutions(
+    obs: &[Obs],
+    prior: f64,
+    wet_sigma: f64,
+    mut relative_sigma: impl FnMut((i32, i32)) -> f64,
+) -> [Option<f64>; 5] {
+    let mut nominal = NominalClock::default();
+    let mut learned = LearnedClock::new(obs.iter().map(|o| o.clock), prior);
+    for &o in obs {
+        let w = o.clock.sin_el.powi(2);
+        nominal.add(o, w);
+        learned.add(o.clock, w, relative_sigma(o.clock.bin));
+    }
+    let [raw, bias, corrected] = nominal.solutions();
+    let [weighted, wet] = learned.solutions(wet_sigma);
+    [raw, bias, corrected, weighted, wet]
+}
+
+fn online_solutions(obs: &[Obs], noise: &NoiseModel, wet_sigma: f64) -> [Option<f64>; 5] {
+    let prior = noise.prior_sigma();
+    solutions(obs, prior, wet_sigma, |bin| {
+        noise.relative_sigma(bin, prior)
+    })
+}
+
+// All reference recomputation and held-out epochs use the same frozen
+// training noise model, including fallback shrinkage for unseen bins.
+struct FrozenWeights {
+    prior: f64,
+    sigmas: BTreeMap<(i32, i32), f64>,
+}
+
+impl FrozenWeights {
+    fn new(noise: &NoiseModel) -> Self {
+        Self {
+            prior: noise.prior_sigma(),
+            sigmas: BTreeMap::new(),
+        }
+    }
+
+    fn sigma(&mut self, noise: &NoiseModel, bin: (i32, i32)) -> f64 {
+        *self
+            .sigmas
+            .entry(bin)
+            .or_insert_with(|| noise.relative_sigma(bin, self.prior))
+    }
+
+    fn solutions(&mut self, obs: &[Obs], noise: &NoiseModel, wet_sigma: f64) -> [Option<f64>; 5] {
+        solutions(obs, self.prior, wet_sigma, |bin| self.sigma(noise, bin))
+    }
+}
+
+// Only the learned solutions depend on the final trained noise model.
+// Store their sufficient per-observation inputs in a flat arena and
+// retain one endpoint per matched reference epoch.
+#[derive(Default)]
+struct TrainingRows {
+    observations: Vec<ClockObs>,
+    epochs: Vec<(f64, usize)>,
+}
+
+impl TrainingRows {
+    fn add(&mut self, reference: f64, observations: &[Obs]) {
+        self.observations
+            .extend(observations.iter().map(|o| o.clock));
+        self.epochs.push((reference, self.observations.len()));
+    }
+
+    fn evaluate(
+        self,
+        noise: &NoiseModel,
+        weights: &mut FrozenWeights,
+        wet_sigma: f64,
+        stats: &mut [VariantStats],
+    ) -> Result<(), String> {
+        let mut start = 0;
+        for (reference, end) in self.epochs {
+            let observations = &self.observations[start..end];
+            let mut learned = LearnedClock::new(observations.iter().copied(), weights.prior);
+            for &o in observations {
+                let sigma = weights.sigma(noise, o.bin);
+                learned.add(o, o.sin_el.powi(2), sigma);
+            }
+            for (value, stats) in learned.solutions(wet_sigma).into_iter().zip(&mut *stats) {
+                if let Some(value) = value {
+                    stats.train.add(value - reference)?;
+                }
+            }
+            start = end;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -687,8 +817,8 @@ struct Processor<'a, W> {
     noise: NoiseModel,
     training_profile: SignalProfile,
     heldout_profile: SignalProfile,
-    training_reference_rows: Vec<(f64, Vec<Obs>)>,
-    training_finalized: bool,
+    training_reference_rows: TrainingRows,
+    frozen_weights: Option<FrozenWeights>,
     heldout_noise: NoiseModel,
     variants: [VariantStats; 5],
     reference_integral: Option<(f64, f64)>,
@@ -796,15 +926,17 @@ impl<W: Write> Processor<'_, W> {
         let obs = Obs {
             raw_m: raw,
             bias_m: bias,
-            corrected_m: corrected,
-            sin_el,
-            bin: (
-                floor_bin(elevation, 10)
-                    .ok_or("invalid station elevation bin")?
-                    .min(80),
-                floor_bin(cn0, 5).ok_or("invalid station C/N0 bin")?,
-            ),
-            wet_map,
+            clock: ClockObs {
+                corrected_m: corrected,
+                sin_el,
+                bin: (
+                    floor_bin(elevation, 10)
+                        .ok_or("invalid station elevation bin")?
+                        .min(80),
+                    floor_bin(cn0, 5).ok_or("invalid station C/N0 bin")?,
+                ),
+                wet_map,
+            },
             rate_mps: rate,
         }
         .validate()?;
@@ -913,7 +1045,7 @@ impl<W: Write> Processor<'_, W> {
                         self.outliers += 1;
                         continue;
                     }
-                    let w = o.sin_el.powi(2);
+                    let w = o.clock.sin_el.powi(2);
                     sum = f64::mul_add(w, v, sum);
                     weight += w;
                     rate_n += 1;
@@ -928,22 +1060,64 @@ impl<W: Write> Processor<'_, W> {
     }
 
     fn finalize_training(&mut self) -> Result<(), String> {
-        if self.training_finalized {
+        if self.frozen_weights.is_some() {
             return Ok(());
         }
-        for (reference, obs) in self.training_reference_rows.drain(..) {
-            for (value, stats) in solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m)
-                .iter()
-                .zip(&mut self.variants)
-            {
-                if let Some(value) = value {
-                    stats.train.add(value - reference)?;
+        let mut weights = FrozenWeights::new(&self.noise);
+        std::mem::take(&mut self.training_reference_rows).evaluate(
+            &self.noise,
+            &mut weights,
+            self.opt.zenith_wet_sigma_m,
+            &mut self.variants[3..],
+        )?;
+        self.frozen_weights = Some(weights);
+        Ok(())
+    }
+    fn estimate_clock(
+        &mut self,
+        obs: &[Obs],
+        training: bool,
+        reference: Option<f64>,
+    ) -> Result<[Option<f64>; 5], String> {
+        let mut fix = [None; 5];
+        if obs.len() >= self.opt.min_satellites {
+            fix = if training {
+                self.noise.train(obs)?;
+                online_solutions(obs, &self.noise, self.opt.zenith_wet_sigma_m)
+            } else {
+                self.heldout_noise.train(obs)?;
+                self.frozen_weights
+                    .as_mut()
+                    .ok_or("missing frozen training weights")?
+                    .solutions(obs, &self.noise, self.opt.zenith_wet_sigma_m)
+            };
+            if fix.iter().all(Option::is_some) {
+                self.fixes += 1;
+            }
+            if let Some(reference) = reference {
+                if training {
+                    for (value, stats) in fix[..3].iter().zip(&mut self.variants[..3]) {
+                        if let Some(value) = value {
+                            stats.train.add(value - reference)?;
+                        }
+                    }
+                    self.training_reference_rows.add(reference, obs);
+                } else {
+                    for (value, stats) in fix.iter().zip(&mut self.variants) {
+                        if let Some(value) = value {
+                            let error = value - reference;
+                            stats.heldout.add(error)?;
+                            if stats.train.n > 0 {
+                                stats.calibrated_heldout.add(error - stats.train.mean())?;
+                            }
+                        }
+                    }
                 }
             }
         }
-        self.training_finalized = true;
-        Ok(())
+        Ok(fix)
     }
+
     fn epoch(
         &mut self,
         t: f64,
@@ -988,34 +1162,8 @@ impl<W: Write> Processor<'_, W> {
         if !training && self.noise.all.n == 0 {
             return Err("no training observations before held-out interval".into());
         }
-        let mut fix = [None; 5];
         let reference = self.clock.exact(t);
-        if obs.len() >= self.opt.min_satellites {
-            if training {
-                self.noise.train(&obs)?;
-            } else {
-                self.heldout_noise.train(&obs)?;
-            }
-            fix = solutions(&obs, &self.noise, self.opt.zenith_wet_sigma_m);
-            if fix.iter().all(Option::is_some) {
-                self.fixes += 1;
-            }
-            if let Some(reference) = reference {
-                if training {
-                    self.training_reference_rows.push((reference, obs.clone()));
-                } else {
-                    for (value, stats) in fix.iter().zip(&mut self.variants) {
-                        if let Some(value) = value {
-                            let error = value - reference;
-                            stats.heldout.add(error)?;
-                            if stats.train.n > 0 {
-                                stats.calibrated_heldout.add(error - stats.train.mean())?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let fix = self.estimate_clock(&obs, training, reference)?;
         let (rate, rate_n) = self.estimate_rate(&obs);
         // Integral across complete intervals between exact published station
         // clock epochs. Never interpolate reference values through gaps.
@@ -1160,8 +1308,8 @@ pub fn analyze(
         noise: NoiseModel::default(),
         training_profile: SignalProfile::default(),
         heldout_profile: SignalProfile::default(),
-        training_reference_rows: Vec::new(),
-        training_finalized: false,
+        training_reference_rows: TrainingRows::default(),
+        frozen_weights: None,
         heldout_noise: NoiseModel::default(),
         variants: Default::default(),
         reference_integral: None,
@@ -1289,7 +1437,9 @@ pub fn analyze_profiles(
 
 #[cfg(test)]
 mod tests {
-    use super::{NoiseModel, Obs, solutions};
+    use super::{
+        ClockObs, FrozenWeights, NoiseModel, Obs, TrainingRows, VariantStats, online_solutions,
+    };
     use crate::orbit::C;
 
     #[test]
@@ -1298,25 +1448,29 @@ mod tests {
             Obs {
                 raw_m: 12.0,
                 bias_m: 10.0,
-                corrected_m: 8.0,
-                sin_el: 0.5,
-                bin: (30, 40),
-                wet_map: 2.0,
+                clock: ClockObs {
+                    corrected_m: 8.0,
+                    sin_el: 0.5,
+                    bin: (30, 40),
+                    wet_map: 2.0,
+                },
                 rate_mps: None,
             },
             Obs {
                 raw_m: 24.0,
                 bias_m: 22.0,
-                corrected_m: 20.0,
-                sin_el: 1.0,
-                bin: (80, 40),
-                wet_map: 1.0,
+                clock: ClockObs {
+                    corrected_m: 20.0,
+                    sin_el: 1.0,
+                    bin: (80, 40),
+                    wet_map: 1.0,
+                },
                 rate_mps: None,
             },
         ];
         let model = NoiseModel::default();
         let sigma = 0.001;
-        let result = solutions(&observations, &model, sigma);
+        let result = online_solutions(&observations, &model, sigma);
         let expected = [21.6, 19.6, 17.6, 17.6, 20.0];
         // Weighted mean corrected clock is 17.6 m; centered wet
         // covariance is -2.4 and variance is 0.2. Prior precision 1
@@ -1332,16 +1486,102 @@ mod tests {
         let obs = Obs {
             raw_m: 1e308,
             bias_m: 1e308,
-            corrected_m: 1e308,
-            sin_el: 1.0,
-            bin: (80, 40),
-            wet_map: 1.0,
+            clock: ClockObs {
+                corrected_m: 1e308,
+                sin_el: 1.0,
+                bin: (80, 40),
+                wet_map: 1.0,
+            },
             rate_mps: None,
         };
-        let result = solutions(&[obs; 4], &NoiseModel::default(), 0.1);
+        let result = online_solutions(&[obs; 4], &NoiseModel::default(), 0.1);
         for clock in result {
             assert!((clock.ok_or("missing clock")? / (1e308 / C) - 1.0).abs() < 1e-13);
         }
+        Ok(())
+    }
+    #[test]
+    fn retained_training_rows_use_final_weights_and_preserve_epoch_boundaries() -> Result<(), String>
+    {
+        let observation = |corrected_m, sin_el, bin, wet_map| Obs {
+            raw_m: corrected_m,
+            bias_m: corrected_m,
+            clock: ClockObs {
+                corrected_m,
+                sin_el,
+                bin,
+                wet_map,
+            },
+            rate_mps: None,
+        };
+        let epochs = [
+            (
+                3.0 / C,
+                [
+                    observation(5.0, 0.5, (30, 40), 2.0),
+                    observation(10.0, 1.0, (80, 45), 1.0),
+                ],
+            ),
+            (
+                7.0 / C,
+                [
+                    observation(-20.0, 0.5, (30, 40), 2.0),
+                    observation(14.0, 1.0, (80, 45), 1.0),
+                ],
+            ),
+        ];
+        let wet_sigma = 0.2;
+        let mut rows = TrainingRows::default();
+        let mut noise = NoiseModel::default();
+        for (reference, obs) in &epochs {
+            noise.train(obs)?;
+            rows.add(*reference, obs);
+        }
+        let prior = noise.prior_sigma();
+        let mut expected = [[0.0; 2]; 2];
+        for ((reference, obs), out) in epochs.iter().zip(&mut expected) {
+            let w = obs
+                .map(|o| o.clock.sin_el.powi(2) / noise.relative_sigma(o.clock.bin, prior).powi(2));
+            let x = obs.map(|o| o.clock.wet_map);
+            let y = obs.map(|o| o.clock.corrected_m);
+            let sum = w.iter().sum::<f64>();
+            let sx = w[0].mul_add(x[0], w[1] * x[1]);
+            let sy = w[0].mul_add(y[0], w[1] * y[1]);
+            let map_square = (prior / wet_sigma).mul_add(
+                prior / wet_sigma,
+                w[0].mul_add(x[0].powi(2), w[1] * x[1].powi(2)),
+            );
+            let xy = (w[0] * x[0]).mul_add(y[0], w[1] * x[1] * y[1]);
+            let det = sum.mul_add(map_square, -sx.powi(2));
+            *out = [
+                sy / sum / C - reference,
+                sy.mul_add(map_square, -sx * xy) / det / C - reference,
+            ];
+        }
+        let mut weights = FrozenWeights::new(&noise);
+        let mut stats = [VariantStats::default(); 2];
+        rows.evaluate(&noise, &mut weights, wet_sigma, &mut stats)?;
+        for (i, stats) in stats.iter().enumerate() {
+            assert_eq!(stats.train.n, 2);
+            assert!((stats.train.mean() - expected[0][i].midpoint(expected[1][i])).abs() < 1e-20);
+            let rms = expected[0][i]
+                .powi(2)
+                .midpoint(expected[1][i].powi(2))
+                .sqrt();
+            assert!((stats.train.rms().ok_or("missing training RMS")? - rms).abs() < 1e-20);
+        }
+        // An unseen held-out bin must use the training prior and elevation
+        // fallback, never learn from held-out observations.
+        let unseen = [
+            observation(9.0, 0.5, (30, 60), 2.0),
+            observation(4.0, 1.0, (80, 45), 1.0),
+        ];
+        let direct = online_solutions(&unseen, &noise, wet_sigma);
+        let cached = weights.solutions(&unseen, &noise, wet_sigma);
+        assert_eq!(
+            direct.map(|v| v.map(f64::to_bits)),
+            cached.map(|v| v.map(f64::to_bits))
+        );
         Ok(())
     }
 }
