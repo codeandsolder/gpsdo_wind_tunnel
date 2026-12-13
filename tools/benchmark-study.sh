@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
 # Compare two release binaries using deterministic paired simulation workloads.
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    echo "usage: $0 BASE_BINARY CANDIDATE_BINARY WORK_DIRECTORY" >&2
+if [[ $# -lt 3 ]]; then
+    echo "usage: $0 BASE_BINARY CANDIDATE_BINARY WORK_DIRECTORY [WORKLOAD ...]" >&2
     exit 2
 fi
 base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$(realpath "$3")
+shift 3
+workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid)
+if [[ $# -gt 0 ]]; then
+    workloads=("$@")
+fi
+for workload in "${workloads[@]}"; do
+    case "$workload" in
+        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid) ;;
+        *) echo "unknown workload: $workload" >&2; exit 2 ;;
+    esac
+done
 mkdir -p "$root"
 work=$(mktemp -d "$root/paired-study.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -94,7 +105,7 @@ run() {
 }
 # Alternate ordering to reduce warm-machine and background-load bias.
 for repeat in 1 2 3; do
-    for workload in l1 multiband position recorded recorded-model replay replay-grid recorded-grid; do
+    for workload in "${workloads[@]}"; do
         case "$workload" in
             l1|replay) study=study ;;
             recorded|recorded-model) study=recorded-study ;;

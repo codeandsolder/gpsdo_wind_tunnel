@@ -77,7 +77,7 @@ Use the same locked release compiler and cache configuration for both revisions,
 and execute them on the same machine:
 
 ```sh
-tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch
+tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch [WORKLOAD ...]
 ```
 
 For already-built release binaries, use
@@ -93,6 +93,7 @@ clock products. Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints
 elapsed/user/system seconds, peak RSS in KiB, and representative physical
 metrics for each seed, plus a canonical results digest covering all trials.
+An optional list of workload names selects a subset for focused comparisons.
 Compare medians on an otherwise quiet host; physical
 metrics are reported separately because numerical/model changes can affect
 the simulated result. Temporary traces, targets and detached worktrees are

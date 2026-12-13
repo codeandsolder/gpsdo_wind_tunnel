@@ -1914,3 +1914,56 @@ fn recorded_clock_interpolation_distinguishes_invalid_values_from_missing_data()
     assert!(interpolate_clock(&clocks, f64::NAN, 10.0).is_err());
     Ok(())
 }
+
+#[test]
+fn prepared_clock_brackets_handle_exact_boundaries_gaps_and_reversed_queries() -> Result<(), String>
+{
+    use gpsdo_wind_tunnel::ephemeris::{ClockPoint, OrbitPoint, ProductTrack};
+    let product = ProductTrack {
+        orbit: (0..5)
+            .map(|i| OrbitPoint {
+                time_s: f64::from(i) * 10.0,
+                position_m: [26e6, f64::from(i) * 1000.0, 0.0],
+                break_before: false,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        clock: (0..5)
+            .map(|i| ClockPoint {
+                time_s: f64::from(i) * 10.0,
+                clock_s: f64::from(i) * 1e-9,
+                break_before: i == 2,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        max_orbit_gap_s: 10.0,
+        max_clock_gap_s: 10.0,
+        apply_relativistic_correction: false,
+    };
+    let mut sampler = product.sampler();
+    for (time, valid) in [
+        (5.0, true),
+        (9.99, true),
+        (10.0, true),
+        (10.01, false),
+        (19.99, false),
+        (20.0, true),
+        (20.01, true),
+        (30.0, true),
+        (40.0, true),
+        (40.01, false),
+        (35.0, true),
+        (15.0, false),
+        (10.0, true),
+        (0.0, true),
+        (-0.1, false),
+        (25.0, true),
+    ] {
+        let state = sampler.state(time)?;
+        assert_eq!(state.is_some(), valid, "coverage at {time}");
+        if let Some(state) = state {
+            assert!((state.clock_s - time * 1e-10).abs() < 1e-22);
+        }
+    }
+    Ok(())
+}

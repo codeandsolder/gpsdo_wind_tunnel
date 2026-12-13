@@ -129,8 +129,9 @@ impl ProductTrack {
     #[must_use = "the sampler reuses the current orbit polynomial"]
     pub fn sampler(&self) -> ProductSampler<'_> {
         ProductSampler {
-            track: self,
+            clock: ClockSampler::new(&self.clock, self.max_clock_gap_s),
             orbit: OrbitSampler::new(&self.orbit, self.max_orbit_gap_s),
+            apply_relativistic_correction: self.apply_relativistic_correction,
         }
     }
 
@@ -255,8 +256,9 @@ pub struct SatelliteState {
 /// the last selected stencil is retained, so memory is bounded regardless
 /// of the length of the recorded data.
 pub struct ProductSampler<'a> {
-    track: &'a ProductTrack,
+    clock: ClockSampler<'a>,
     orbit: OrbitSampler<'a>,
+    apply_relativistic_correction: bool,
 }
 
 impl ProductSampler<'_> {
@@ -266,14 +268,13 @@ impl ProductSampler<'_> {
     /// # Errors
     /// Invalid time or unrepresentable interpolation.
     pub fn state(&mut self, time_s: f64) -> Result<Option<SatelliteState>, String> {
-        let Some(clock) = interpolate_clock(&self.track.clock, time_s, self.track.max_clock_gap_s)?
-        else {
+        let Some(clock) = self.clock.at(time_s)? else {
             return Ok(None);
         };
         let Some((position_m, velocity_mps)) = self.orbit.at(time_s)? else {
             return Ok(None);
         };
-        let correction = if self.track.apply_relativistic_correction {
+        let correction = if self.apply_relativistic_correction {
             -2.0 * dot(position_m, velocity_mps) / C.powi(2)
         } else {
             0.0
@@ -331,15 +332,36 @@ fn checked_state(state: SatelliteState) -> Result<SatelliteState, String> {
     }
 }
 
+/// The first sample at or after the requested time. Reuse an existing
+/// bracket only if its exact half-open time interval still contains the
+/// query; arbitrary jumps and reversed queries use binary search.
+#[derive(Default)]
+struct EpochIndex(usize);
+
+impl EpochIndex {
+    fn upper<T>(&mut self, points: &[T], t: f64, time: impl Fn(&T) -> f64) -> usize {
+        let i = self.0;
+        if (i == 0 || time(&points[i - 1]) < t) && (i == points.len() || t <= time(&points[i])) {
+            return i;
+        }
+        self.0 = points.partition_point(|p| time(p) < t);
+        self.0
+    }
+}
+
 #[expect(
     clippy::float_cmp,
     reason = "an exact product epoch permits a one-sided interpolation stencil across a gap"
 )]
-fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<std::ops::Range<usize>> {
+fn stencil(
+    points: &[OrbitPoint],
+    upper: usize,
+    t: f64,
+    max_gap_s: f64,
+) -> Option<std::ops::Range<usize>> {
     if points.len() < 2 || !t.is_finite() {
         return None;
     }
-    let upper = points.partition_point(|p| p.time_s < t);
     if t < points.first()?.time_s || t > points.last()?.time_s {
         return None;
     }
@@ -447,6 +469,7 @@ struct OrbitSampler<'a> {
     points: &'a [OrbitPoint],
     max_gap_s: f64,
     polynomial: Option<OrbitPolynomial>,
+    index: EpochIndex,
 }
 
 impl<'a> OrbitSampler<'a> {
@@ -455,6 +478,7 @@ impl<'a> OrbitSampler<'a> {
             points,
             max_gap_s,
             polynomial: None,
+            index: EpochIndex(0),
         }
     }
 
@@ -462,7 +486,8 @@ impl<'a> OrbitSampler<'a> {
         if !time_s.is_finite() || !self.max_gap_s.is_finite() || self.max_gap_s <= 0.0 {
             return Err("invalid orbit interpolation epoch or maximum gap".into());
         }
-        let Some(range) = stencil(self.points, time_s, self.max_gap_s) else {
+        let upper = self.index.upper(self.points, time_s, |p| p.time_s);
+        let Some(range) = stencil(self.points, upper, time_s, self.max_gap_s) else {
             return Ok(None);
         };
         if self.polynomial.as_ref().is_none_or(|p| p.range != range) {
@@ -489,47 +514,68 @@ pub fn interpolate_orbit(
     OrbitSampler::new(points, max_gap_s).at(time_s)
 }
 
+struct ClockSampler<'a> {
+    points: &'a [ClockPoint],
+    max_gap_s: f64,
+    index: EpochIndex,
+}
+
+impl<'a> ClockSampler<'a> {
+    const fn new(points: &'a [ClockPoint], max_gap_s: f64) -> Self {
+        Self {
+            points,
+            max_gap_s,
+            index: EpochIndex(0),
+        }
+    }
+
+    #[expect(
+        clippy::float_cmp,
+        reason = "the exact clock sample must be returned without interpolation"
+    )]
+    fn at(&mut self, time_s: f64) -> Result<Option<f64>, String> {
+        if !time_s.is_finite() || !self.max_gap_s.is_finite() || self.max_gap_s <= 0.0 {
+            return Err("invalid clock interpolation epoch or maximum gap".into());
+        }
+        let points = self.points;
+        let upper = self.index.upper(points, time_s, |p| p.time_s);
+        let Some(b) = points.get(upper) else {
+            return Ok(None);
+        };
+        let value = if b.time_s == time_s {
+            b.clock_s
+        } else {
+            if upper == 0 {
+                return Ok(None);
+            }
+            let a = points[upper - 1];
+            if b.break_before || b.time_s - a.time_s > self.max_gap_s {
+                return Ok(None);
+            }
+            crate::numeric::lerp(
+                a.clock_s,
+                b.clock_s,
+                crate::numeric::fraction(a.time_s, b.time_s, time_s),
+            )
+        };
+        if value.is_finite() {
+            Ok(Some(value))
+        } else {
+            Err("nonfinite interpolated clock".into())
+        }
+    }
+}
+
 /// Independent linear clock interpolation with an explicit discontinuity gate.
 ///
 /// # Errors
 /// Invalid time/gap or nonfinite interpolated clock.
-#[expect(
-    clippy::float_cmp,
-    reason = "the exact clock sample must be returned without interpolation"
-)]
 pub fn interpolate_clock(
     points: &[ClockPoint],
     time_s: f64,
     max_gap_s: f64,
 ) -> Result<Option<f64>, String> {
-    if !time_s.is_finite() || !max_gap_s.is_finite() || max_gap_s <= 0.0 {
-        return Err("invalid clock interpolation epoch or maximum gap".into());
-    }
-    let upper = points.partition_point(|p| p.time_s < time_s);
-    let Some(b) = points.get(upper) else {
-        return Ok(None);
-    };
-    let value = if b.time_s == time_s {
-        b.clock_s
-    } else {
-        if upper == 0 {
-            return Ok(None);
-        }
-        let a = points[upper - 1];
-        if b.break_before || b.time_s - a.time_s > max_gap_s {
-            return Ok(None);
-        }
-        crate::numeric::lerp(
-            a.clock_s,
-            b.clock_s,
-            crate::numeric::fraction(a.time_s, b.time_s, time_s),
-        )
-    };
-    if value.is_finite() {
-        Ok(Some(value))
-    } else {
-        Err("nonfinite interpolated clock".into())
-    }
+    ClockSampler::new(points, max_gap_s).at(time_s)
 }
 
 /// Evaluate at iterated transmit time, then rotate into receive-time ECEF.

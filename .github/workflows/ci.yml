@@ -17,7 +17,7 @@ jobs:
       rust-components: "clippy rustfmt"
       command: |
         git fetch --depth 1 origin f7e921369cd55a49db09055b4802fac1e6acfec9
-        tools/benchmark-revisions.sh FETCH_HEAD "$RUNNER_TEMP"
+        tools/benchmark-revisions.sh FETCH_HEAD "$RUNNER_TEMP" recorded recorded-model recorded-grid
       strict-suites: |
         [{"name":"all-features","cargo":["--locked","--workspace","--all-targets","--all-features"],"allow-test-panics":true}]
       plain-test-suites: |
