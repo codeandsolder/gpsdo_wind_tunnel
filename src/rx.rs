@@ -588,6 +588,7 @@ pub struct GnssReceiver<'a> {
     cfg: &'a Scenario,
     seed: u64,
     channels: Vec<Channel>,
+    recorded: Vec<crate::ephemeris::TrackSampler<'a>>,
     constellation: orbit::Constellation,
     combinations: Vec<Option<Combination>>,
     dynamics: ReceiverDynamics,
@@ -688,26 +689,37 @@ struct ChannelGeometry {
 }
 
 impl ChannelContext<'_> {
-    fn satellite_positions(&self, i: usize, id: u32) -> Result<Option<(Vec3, Vec3, f64)>, String> {
+    fn satellite_positions(
+        &self,
+        recorded: Option<&mut crate::ephemeris::TrackSampler<'_>>,
+        id: u32,
+    ) -> Result<Option<(Vec3, Vec3, f64)>, String> {
         let s = &self.cfg.sky;
         let r = &self.cfg.rx;
         let time_s = self.epoch.time_s;
-        if let Some(track) = s.recorded.tracks.get(i) {
+        if let Some(track) = recorded {
             let epoch = time_s + s.recorded.start_offset_s;
-            if !epoch.is_finite() {
-                return Err("nonfinite recorded ephemeris epoch".into());
-            }
-            let truth = crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t));
-            let predicted = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
-                track.model_state(t, epoch - r.nav_decode_latency_s)
-            });
-            Ok(truth.zip(predicted).map(|(truth, predicted)| {
-                (
-                    predicted.position_m,
-                    truth.position_m,
-                    truth.clock_s - predicted.clock_s,
-                )
-            }))
+            let Some(truth) =
+                crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t))?
+            else {
+                return Ok(None);
+            };
+            let predicted = if track.uses_truth() && !self.survey_offset {
+                truth
+            } else {
+                let Some(predicted) = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
+                    track.model_state(t, epoch - r.nav_decode_latency_s)
+                })?
+                else {
+                    return Ok(None);
+                };
+                predicted
+            };
+            Ok(Some((
+                predicted.position_m,
+                truth.position_m,
+                truth.clock_s - predicted.clock_s,
+            )))
         } else {
             let nominal = self
                 .constellation
@@ -724,7 +736,11 @@ impl ChannelContext<'_> {
         }
     }
 
-    fn geometry(&self, ch: &mut Channel, i: usize) -> Result<Option<ChannelGeometry>, String> {
+    fn geometry(
+        &self,
+        ch: &mut Channel,
+        recorded: Option<&mut crate::ephemeris::TrackSampler<'_>>,
+    ) -> Result<Option<ChannelGeometry>, String> {
         let ReceiverEpoch {
             phase_s, outage, ..
         } = self.epoch;
@@ -741,7 +757,8 @@ impl ChannelContext<'_> {
             clock,
             multipath: mp,
         } = ch.advance_errors(s, self.dynamics, self.random)?;
-        let Some((predicted, truth, clock_residual)) = self.satellite_positions(i, id)? else {
+        let Some((predicted, truth, clock_residual)) = self.satellite_positions(recorded, id)?
+        else {
             ch.lose_lock();
             return Ok(None);
         };
@@ -843,8 +860,12 @@ impl ChannelContext<'_> {
         Ok((bands, mask))
     }
 
-    fn observe(&self, ch: &mut Channel, i: usize) -> Result<Option<Observation>, String> {
-        let Some(geometry) = self.geometry(ch, i)? else {
+    fn observe(
+        &self,
+        ch: &mut Channel,
+        recorded: Option<&mut crate::ephemeris::TrackSampler<'_>>,
+    ) -> Result<Option<Observation>, String> {
+        let Some(geometry) = self.geometry(ch, recorded)? else {
             return Ok(None);
         };
         let ChannelGeometry {
@@ -975,6 +996,13 @@ impl<'a> GnssReceiver<'a> {
             cfg,
             seed: validated.seed(),
             channels,
+            recorded: cfg
+                .sky
+                .recorded
+                .tracks
+                .iter()
+                .map(crate::ephemeris::Track::sampler)
+                .collect(),
             constellation: orbit::Constellation::from_validated(validated),
             combinations: (0..=signal::full_mask(cfg.rx.signals.len()))
                 .map(|mask| {
@@ -1060,7 +1088,7 @@ impl<'a> GnssReceiver<'a> {
         };
         for (i, ch) in self.channels.iter_mut().enumerate() {
             if let Some(observation) = context
-                .observe(ch, i)
+                .observe(ch, self.recorded.get_mut(i))
                 .map_err(|e| format!("channel {i}: {e}"))?
             {
                 self.observations.push(observation);

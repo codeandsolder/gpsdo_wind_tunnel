@@ -372,8 +372,8 @@ fn sp3_missing_record_and_explicit_break_are_consumed_at_the_same_boundary() -> 
         ModelInput::Truth,
     )?;
     let track = &sky.tracks[0].truth;
-    assert!(track.state(1350.0).is_none());
-    assert!(track.state(2250.0).is_some());
+    assert!(track.state(1350.0)?.is_none());
+    assert!(track.state(2250.0)?.is_some());
     let duplicate = input.replace(
         "*  2026 12 08 00 45 00.00000000",
         "*  2026 12 08 00 30 00.00000000",
