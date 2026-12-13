@@ -1,6 +1,6 @@
 use gpsdo_wind_tunnel::config::{ControlMode, ObservationMode, Scenario};
 
-pub(super) fn no_noise() -> Scenario {
+pub fn no_noise() -> Scenario {
     let mut c = Scenario {
         duration_s: 3600.0,
         warmup_s: 1800.0,
@@ -41,7 +41,7 @@ pub(super) fn no_noise() -> Scenario {
     c
 }
 
-pub(super) fn short_scenario() -> Scenario {
+pub fn short_scenario() -> Scenario {
     let mut cfg = Scenario {
         duration_s: 8.0,
         warmup_s: 0.0,
