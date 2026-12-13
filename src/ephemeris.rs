@@ -371,6 +371,10 @@ impl EpochIndex {
     }
 }
 
+fn continuous(points: &[OrbitPoint], i: usize, max_gap_s: f64) -> bool {
+    !points[i].break_before && points[i].time_s - points[i - 1].time_s <= max_gap_s
+}
+
 #[expect(
     clippy::float_cmp,
     reason = "an exact product epoch permits a one-sided interpolation stencil across a gap"
@@ -387,8 +391,7 @@ fn stencil(
     if t < points.first()?.time_s || t > points.last()?.time_s {
         return None;
     }
-    let continuous =
-        |i: usize| !points[i].break_before && points[i].time_s - points[i - 1].time_s <= max_gap_s;
+    let continuous = |i| continuous(points, i, max_gap_s);
     let exact = points.get(upper).is_some_and(|p| p.time_s == t);
     let mut lo = if exact {
         upper
@@ -415,8 +418,44 @@ fn stencil(
 
 type OrbitState = (Vec3, Vec3);
 
-struct OrbitPolynomial {
+// A selected stencil consists of the nearest (up to nine) nodes on
+// one continuous arc. Only its immediate excluded neighbors can displace
+// a selected endpoint. Ties favor the later node, as in stencil().
+struct StencilWindow {
     range: std::ops::Range<usize>,
+    first: f64,
+    last: f64,
+    left: Option<f64>,
+    right: Option<f64>,
+}
+
+impl StencilWindow {
+    fn new(points: &[OrbitPoint], range: std::ops::Range<usize>, gap: f64) -> Self {
+        let first = points[range.start].time_s;
+        let last = points[range.end - 1].time_s;
+        let left = (range.start > 0 && continuous(points, range.start, gap))
+            .then(|| points[range.start - 1].time_s);
+        let right = (range.end < points.len() && continuous(points, range.end, gap))
+            .then(|| points[range.end].time_s);
+        Self {
+            range,
+            first,
+            last,
+            left,
+            right,
+        }
+    }
+
+    fn contains(&self, t: f64) -> bool {
+        t >= self.first
+            && t <= self.last
+            && self.left.is_none_or(|left| t - left >= self.last - t)
+            && self.right.is_none_or(|right| t - self.first < right - t)
+    }
+}
+
+struct OrbitPolynomial {
+    window: StencilWindow,
     origin: f64,
     scale: f64,
     nodes: [f64; 9],
@@ -424,8 +463,8 @@ struct OrbitPolynomial {
 }
 
 impl OrbitPolynomial {
-    fn new(points: &[OrbitPoint], range: std::ops::Range<usize>) -> Result<Self, String> {
-        let points = &points[range.clone()];
+    fn new(points: &[OrbitPoint], window: StencilWindow) -> Result<Self, String> {
+        let points = &points[window.range.clone()];
         let n = points.len();
         // Translation of all Newton nodes does not change divided
         // differences. Anchor the polynomial at a fixed central node
@@ -458,7 +497,7 @@ impl OrbitPolynomial {
             return Err("nonfinite orbit interpolation polynomial".into());
         }
         Ok(Self {
-            range,
+            window,
             origin,
             scale,
             nodes,
@@ -468,7 +507,7 @@ impl OrbitPolynomial {
 
     fn at(&self, time_s: f64) -> Result<OrbitState, String> {
         let t = (time_s - self.origin) / self.scale;
-        let n = self.range.len();
+        let n = self.window.range.len();
         let mut value = self.coefficients[n - 1];
         let mut derivative = [0.0; 3];
         for i in (0..n - 1).rev() {
@@ -508,12 +547,22 @@ impl<'a> OrbitSampler<'a> {
         if !time_s.is_finite() || !self.max_gap_s.is_finite() || self.max_gap_s <= 0.0 {
             return Err("invalid orbit interpolation epoch or maximum gap".into());
         }
+        if let Some(p) = &self.polynomial
+            && p.window.contains(time_s)
+        {
+            return p.at(time_s).map(Some);
+        }
         let upper = self.index.upper(self.points, time_s, |p| p.time_s);
         let Some(range) = stencil(self.points, upper, time_s, self.max_gap_s) else {
             return Ok(None);
         };
-        if self.polynomial.as_ref().is_none_or(|p| p.range != range) {
-            self.polynomial = Some(OrbitPolynomial::new(self.points, range)?);
+        if self
+            .polynomial
+            .as_ref()
+            .is_none_or(|p| p.window.range != range)
+        {
+            let window = StencilWindow::new(self.points, range, self.max_gap_s);
+            self.polynomial = Some(OrbitPolynomial::new(self.points, window)?);
         }
         self.polynomial
             .as_ref()
