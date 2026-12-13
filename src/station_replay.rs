@@ -262,7 +262,7 @@ pub fn export(
         reference:"Exact published precise-product receiver clock epochs; same-product consistency, not independent UTC".into(),
         epoch_label:format!("{} +{first} s",report.epoch_label),
         provenance:format!("{}; training end {cut} s; offset removed={remove_training_offset}",report.options.provenance),
-        period_s:reference_period_s,start_s:0.0,phase_sigma_s:sigma.max(1e-15),rate_sigma,samples:builder.samples,
+        period_s:reference_period_s,start_s:0.0,phase_sigma_s:sigma.max(1e-15),rate_sigma,samples:builder.samples.into(),
     };
     trace.validate(reference_period_s)?;
     let result = ExportReport {

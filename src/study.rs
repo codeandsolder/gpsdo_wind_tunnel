@@ -4,7 +4,6 @@ use crate::config::{Scenario, ValidatedScenario};
 use crate::metrics::{Metrics, default_taus, simulate_metrics_validated};
 use crate::numeric::{Moments, count_f64};
 
-use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,7 +18,7 @@ pub enum Change {
     },
 }
 impl Change {
-    fn path(&self) -> &str {
+    pub(crate) fn path(&self) -> &str {
         match self {
             Self::Scale { path, .. } | Self::Set { path, .. } => path,
         }
@@ -126,58 +125,11 @@ impl Default for Study {
         }
     }
 }
-/// Apply validated typed JSON-pointer interventions to a scenario.
-///
+/// Apply typed JSON-pointer interventions, sharing untouched recorded payloads.
 /// # Errors
 /// Invalid pointers, incompatible values, nonexact integer scaling or invalid resulting scenario.
 pub fn apply(base: &Scenario, changes: &[Change]) -> Result<Scenario, String> {
-    let mut value = serde_json::to_value(base).map_err(|e| e.to_string())?;
-    for change in changes {
-        let path = change.path();
-        if !path.starts_with('/') || path == "/" {
-            return Err(format!("expected a non-root JSON pointer: {path}"));
-        }
-        let entry = value
-            .pointer_mut(path)
-            .ok_or_else(|| format!("unknown parameter {path}"))?;
-        match change {
-            Change::Set { value, .. } => *entry = value.clone(),
-            Change::Scale { factor, .. } => {
-                if !factor.is_finite() || *factor < 0.0 {
-                    return Err("invalid intervention factor".into());
-                }
-                let original = entry
-                    .as_f64()
-                    .ok_or_else(|| format!("parameter is not numeric: {path}"))?;
-                if entry.is_u64() || entry.is_i64() {
-                    let scaled = original * factor;
-                    if entry.as_u64().is_some_and(|n| n > (1_u64 << 53))
-                        || entry
-                            .as_i64()
-                            .is_some_and(|n| n.unsigned_abs() > (1_u64 << 53))
-                        || scaled.fract() != 0.0
-                        || scaled.abs() > 2_f64.powi(53)
-                    {
-                        return Err(format!(
-                            "integer parameter cannot be scaled exactly: {path}"
-                        ));
-                    }
-                    if scaled < 0.0 {
-                        *entry = serde_json::Value::from(
-                            scaled.to_i64().ok_or("scaled integer out of range")?,
-                        );
-                    } else {
-                        *entry = serde_json::Value::from(
-                            scaled.to_u64().ok_or("scaled integer out of range")?,
-                        );
-                    }
-                } else {
-                    *entry = serde_json::Value::from(original * factor);
-                }
-            }
-        }
-    }
-    let cfg: Scenario = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let cfg = crate::study_patch::apply(base, changes)?;
     cfg.validate()?;
     Ok(cfg)
 }
@@ -470,10 +422,13 @@ fn additive_expected(a: f64, b: f64, baseline: f64) -> f64 {
     (a - baseline) + b
 }
 
-fn ensemble(cfg: &Scenario, seeds: &[u64], taus: &[f64]) -> Result<Vec<Metrics>, String> {
+fn ensemble(
+    validated: ValidatedScenario<'_>,
+    seeds: &[u64],
+    taus: &[f64],
+) -> Result<Vec<Metrics>, String> {
     // Immutable scenario data and validation are shared by all seeds;
     // each worker owns only the mutable simulation state.
-    let validated = ValidatedScenario::new(cfg)?;
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZero::get)
         .min(seeds.len())
@@ -529,8 +484,8 @@ fn evaluate_pairs(
             }
             let mut changes = trials[i].changes.clone();
             changes.extend(trials[j].changes.clone());
-            let variant = apply(cfg, &changes)?;
-            let joint = ensemble(&variant, &study.seeds, taus)?;
+            let variant = crate::study_patch::apply(cfg, &changes)?;
+            let joint = ensemble(ValidatedScenario::new(&variant)?, &study.seeds, taus)?;
             let expected: Vec<Vec<f64>> = trial_values[i]
                 .iter()
                 .zip(&trial_values[j])
@@ -563,7 +518,7 @@ fn evaluate_pairs(
     reason = "paired studies must preserve the identical simulation time grid, not approximately equal grids"
 )]
 pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
-    cfg.validate()?;
+    let validated = ValidatedScenario::new(cfg)?;
     if study.seeds.is_empty() || study.seeds.len() > 1024 {
         return Err("study requires 1–1024 seeds".into());
     }
@@ -602,7 +557,7 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
             return Err("interventions must preserve seed, duration, warmup and time grid".into());
         }
     }
-    let baseline = ensemble(cfg, &study.seeds, &taus)?;
+    let baseline = ensemble(validated, &study.seeds, &taus)?;
     let layout = MetricLayout::new(&baseline[0])?;
     let baseline_values = layout.matrix(&baseline)?;
     let objective_indices = layout.objectives(&study.pareto_metrics)?;
@@ -618,8 +573,8 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
     let mut trials = Vec::with_capacity(interventions.len());
     let mut trial_values = Vec::new();
     for i in &interventions {
-        let variant = apply(cfg, &i.changes)?;
-        let metrics = ensemble(&variant, &study.seeds, &taus)?;
+        let variant = crate::study_patch::apply(cfg, &i.changes)?;
+        let metrics = ensemble(ValidatedScenario::new(&variant)?, &study.seeds, &taus)?;
         let values = layout.matrix(&metrics)?;
         if !objective_indices.is_empty() {
             pareto_points.push(pareto_point(

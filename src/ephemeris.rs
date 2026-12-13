@@ -4,6 +4,7 @@ use crate::numeric::{count_f64, fortran_f64};
 use crate::orbit::{C, EARTH_RATE, Vec3, dot, norm, rotate_z, sub};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,8 +27,8 @@ pub struct ClockPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProductTrack {
-    pub orbit: Vec<OrbitPoint>,
-    pub clock: Vec<ClockPoint>,
+    pub orbit: Arc<Vec<OrbitPoint>>,
+    pub clock: Arc<Vec<ClockPoint>>,
     pub max_orbit_gap_s: f64,
     pub max_clock_gap_s: f64,
     /// Precise IGS/CODE clocks omit the eccentricity relativity correction.
@@ -42,7 +43,7 @@ pub enum ModelTrack {
         track: ProductTrack,
     },
     Broadcast {
-        messages: Vec<crate::broadcast::Ephemeris>,
+        messages: Arc<Vec<crate::broadcast::Ephemeris>>,
     },
 }
 
@@ -61,7 +62,7 @@ struct ModelFields {
     #[serde(default, deserialize_with = "crate::serde_fields::present")]
     track: Option<ProductTrack>,
     #[serde(default, deserialize_with = "crate::serde_fields::present")]
-    messages: Option<Vec<crate::broadcast::Ephemeris>>,
+    messages: Option<Arc<Vec<crate::broadcast::Ephemeris>>>,
 }
 
 impl<'de> Deserialize<'de> for ModelTrack {
@@ -91,7 +92,7 @@ pub struct Track {
 pub struct RecordedSky {
     pub epoch_label: String,
     pub start_offset_s: f64,
-    pub tracks: Vec<Track>,
+    pub tracks: Arc<Vec<Track>>,
 }
 
 impl Default for RecordedSky {
@@ -99,7 +100,7 @@ impl Default for RecordedSky {
         Self {
             epoch_label: String::new(),
             start_offset_s: 1.0,
-            tracks: vec![],
+            tracks: Arc::default(),
         }
     }
 }
@@ -128,8 +129,9 @@ impl ProductTrack {
     #[must_use = "the sampler reuses the current orbit polynomial"]
     pub fn sampler(&self) -> ProductSampler<'_> {
         ProductSampler {
-            track: self,
+            clock: ClockSampler::new(&self.clock, self.max_clock_gap_s),
             orbit: OrbitSampler::new(&self.orbit, self.max_orbit_gap_s),
+            apply_relativistic_correction: self.apply_relativistic_correction,
         }
     }
 
@@ -186,7 +188,7 @@ impl Track {
                 _ => None,
             },
             broadcast: match &self.model {
-                ModelTrack::Broadcast { messages } => Some(messages),
+                ModelTrack::Broadcast { messages } => Some(messages.as_slice()),
                 _ => None,
             },
         }
@@ -203,7 +205,7 @@ impl RecordedSky {
             return Err("invalid recorded orbit dimensions".into());
         }
         let mut names = HashSet::new();
-        for track in &self.tracks {
+        for track in self.tracks.iter() {
             let model_valid = match &track.model {
                 ModelTrack::Truth => true,
                 ModelTrack::Precise { track } => track.validate(),
@@ -254,8 +256,9 @@ pub struct SatelliteState {
 /// the last selected stencil is retained, so memory is bounded regardless
 /// of the length of the recorded data.
 pub struct ProductSampler<'a> {
-    track: &'a ProductTrack,
+    clock: ClockSampler<'a>,
     orbit: OrbitSampler<'a>,
+    apply_relativistic_correction: bool,
 }
 
 impl ProductSampler<'_> {
@@ -265,14 +268,13 @@ impl ProductSampler<'_> {
     /// # Errors
     /// Invalid time or unrepresentable interpolation.
     pub fn state(&mut self, time_s: f64) -> Result<Option<SatelliteState>, String> {
-        let Some(clock) = interpolate_clock(&self.track.clock, time_s, self.track.max_clock_gap_s)?
-        else {
+        let Some(clock) = self.clock.at(time_s)? else {
             return Ok(None);
         };
         let Some((position_m, velocity_mps)) = self.orbit.at(time_s)? else {
             return Ok(None);
         };
-        let correction = if self.track.apply_relativistic_correction {
+        let correction = if self.apply_relativistic_correction {
             -2.0 * dot(position_m, velocity_mps) / C.powi(2)
         } else {
             0.0
@@ -330,15 +332,36 @@ fn checked_state(state: SatelliteState) -> Result<SatelliteState, String> {
     }
 }
 
+/// The first sample at or after the requested time. Reuse an existing
+/// bracket only if its exact half-open time interval still contains the
+/// query; arbitrary jumps and reversed queries use binary search.
+#[derive(Default)]
+struct EpochIndex(usize);
+
+impl EpochIndex {
+    fn upper<T>(&mut self, points: &[T], t: f64, time: impl Fn(&T) -> f64) -> usize {
+        let i = self.0;
+        if (i == 0 || time(&points[i - 1]) < t) && (i == points.len() || t <= time(&points[i])) {
+            return i;
+        }
+        self.0 = points.partition_point(|p| time(p) < t);
+        self.0
+    }
+}
+
 #[expect(
     clippy::float_cmp,
     reason = "an exact product epoch permits a one-sided interpolation stencil across a gap"
 )]
-fn stencil(points: &[OrbitPoint], t: f64, max_gap_s: f64) -> Option<std::ops::Range<usize>> {
+fn stencil(
+    points: &[OrbitPoint],
+    upper: usize,
+    t: f64,
+    max_gap_s: f64,
+) -> Option<std::ops::Range<usize>> {
     if points.len() < 2 || !t.is_finite() {
         return None;
     }
-    let upper = points.partition_point(|p| p.time_s < t);
     if t < points.first()?.time_s || t > points.last()?.time_s {
         return None;
     }
@@ -446,6 +469,7 @@ struct OrbitSampler<'a> {
     points: &'a [OrbitPoint],
     max_gap_s: f64,
     polynomial: Option<OrbitPolynomial>,
+    index: EpochIndex,
 }
 
 impl<'a> OrbitSampler<'a> {
@@ -454,6 +478,7 @@ impl<'a> OrbitSampler<'a> {
             points,
             max_gap_s,
             polynomial: None,
+            index: EpochIndex(0),
         }
     }
 
@@ -461,7 +486,8 @@ impl<'a> OrbitSampler<'a> {
         if !time_s.is_finite() || !self.max_gap_s.is_finite() || self.max_gap_s <= 0.0 {
             return Err("invalid orbit interpolation epoch or maximum gap".into());
         }
-        let Some(range) = stencil(self.points, time_s, self.max_gap_s) else {
+        let upper = self.index.upper(self.points, time_s, |p| p.time_s);
+        let Some(range) = stencil(self.points, upper, time_s, self.max_gap_s) else {
             return Ok(None);
         };
         if self.polynomial.as_ref().is_none_or(|p| p.range != range) {
@@ -488,47 +514,68 @@ pub fn interpolate_orbit(
     OrbitSampler::new(points, max_gap_s).at(time_s)
 }
 
+struct ClockSampler<'a> {
+    points: &'a [ClockPoint],
+    max_gap_s: f64,
+    index: EpochIndex,
+}
+
+impl<'a> ClockSampler<'a> {
+    const fn new(points: &'a [ClockPoint], max_gap_s: f64) -> Self {
+        Self {
+            points,
+            max_gap_s,
+            index: EpochIndex(0),
+        }
+    }
+
+    #[expect(
+        clippy::float_cmp,
+        reason = "the exact clock sample must be returned without interpolation"
+    )]
+    fn at(&mut self, time_s: f64) -> Result<Option<f64>, String> {
+        if !time_s.is_finite() || !self.max_gap_s.is_finite() || self.max_gap_s <= 0.0 {
+            return Err("invalid clock interpolation epoch or maximum gap".into());
+        }
+        let points = self.points;
+        let upper = self.index.upper(points, time_s, |p| p.time_s);
+        let Some(b) = points.get(upper) else {
+            return Ok(None);
+        };
+        let value = if b.time_s == time_s {
+            b.clock_s
+        } else {
+            if upper == 0 {
+                return Ok(None);
+            }
+            let a = points[upper - 1];
+            if b.break_before || b.time_s - a.time_s > self.max_gap_s {
+                return Ok(None);
+            }
+            crate::numeric::lerp(
+                a.clock_s,
+                b.clock_s,
+                crate::numeric::fraction(a.time_s, b.time_s, time_s),
+            )
+        };
+        if value.is_finite() {
+            Ok(Some(value))
+        } else {
+            Err("nonfinite interpolated clock".into())
+        }
+    }
+}
+
 /// Independent linear clock interpolation with an explicit discontinuity gate.
 ///
 /// # Errors
 /// Invalid time/gap or nonfinite interpolated clock.
-#[expect(
-    clippy::float_cmp,
-    reason = "the exact clock sample must be returned without interpolation"
-)]
 pub fn interpolate_clock(
     points: &[ClockPoint],
     time_s: f64,
     max_gap_s: f64,
 ) -> Result<Option<f64>, String> {
-    if !time_s.is_finite() || !max_gap_s.is_finite() || max_gap_s <= 0.0 {
-        return Err("invalid clock interpolation epoch or maximum gap".into());
-    }
-    let upper = points.partition_point(|p| p.time_s < time_s);
-    let Some(b) = points.get(upper) else {
-        return Ok(None);
-    };
-    let value = if b.time_s == time_s {
-        b.clock_s
-    } else {
-        if upper == 0 {
-            return Ok(None);
-        }
-        let a = points[upper - 1];
-        if b.break_before || b.time_s - a.time_s > max_gap_s {
-            return Ok(None);
-        }
-        crate::numeric::lerp(
-            a.clock_s,
-            b.clock_s,
-            crate::numeric::fraction(a.time_s, b.time_s, time_s),
-        )
-    };
-    if value.is_finite() {
-        Ok(Some(value))
-    } else {
-        Err("nonfinite interpolated clock".into())
-    }
+    ClockSampler::new(points, max_gap_s).at(time_s)
 }
 
 /// Evaluate at iterated transmit time, then rotate into receive-time ECEF.
@@ -747,14 +794,14 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
             let flags = line.as_bytes();
             let time_s = epoch.ok_or("SP3 record before epoch")?;
             let track = series.entry(name.clone()).or_insert_with(|| ProductTrack {
-                orbit: vec![],
-                clock: vec![],
+                orbit: Arc::default(),
+                clock: Arc::default(),
                 max_orbit_gap_s: 1.5 * interval,
                 max_clock_gap_s: 1.5 * interval,
                 apply_relativistic_correction: true,
             });
             if (6.5e6..1e8).contains(&norm(pos)) {
-                track.orbit.push(OrbitPoint {
+                Arc::make_mut(&mut track.orbit).push(OrbitPoint {
                     time_s,
                     position_m: pos,
                     break_before: orbit_break.remove(&name) || flags.get(78) == Some(&b'M'),
@@ -763,7 +810,7 @@ fn parse_sp3(content: &str) -> Result<Product, String> {
                 orbit_break.insert(name.clone());
             }
             if clock.abs() < 999_999.0 {
-                track.clock.push(ClockPoint {
+                Arc::make_mut(&mut track.clock).push(ClockPoint {
                     time_s,
                     clock_s: clock * 1e-6,
                     break_before: clock_break.remove(&name) || flags.get(74) == Some(&b'E'),
@@ -832,7 +879,7 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
     }
     for (name, track) in &mut product.series {
         let Some(mut series) = clock.remove(name) else {
-            track.clock.clear();
+            track.clock = Arc::default();
             continue;
         };
         series.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
@@ -852,7 +899,7 @@ fn override_clocks(product: &mut Product, content: &str) -> Result<(), String> {
         }
         steps.sort_by(f64::total_cmp);
         track.max_clock_gap_s = 1.5 * steps[steps.len() / 2];
-        track.clock = series;
+        track.clock = series.into();
     }
     Ok(())
 }
@@ -914,10 +961,10 @@ pub fn import_products(
                 continue;
             }
             let delta = model.origin.relative(truth.origin);
-            for p in &mut track.orbit {
+            for p in Arc::make_mut(&mut track.orbit) {
                 p.time_s += delta;
             }
-            for p in &mut track.clock {
+            for p in Arc::make_mut(&mut track.clock) {
                 p.time_s += delta;
             }
             ModelTrack::Precise { track }
@@ -925,7 +972,9 @@ pub fn import_products(
             let Some(messages) = model.remove(&name) else {
                 continue;
             };
-            ModelTrack::Broadcast { messages }
+            ModelTrack::Broadcast {
+                messages: messages.into(),
+            }
         } else {
             ModelTrack::Truth
         };
@@ -941,7 +990,7 @@ pub fn import_products(
     let recorded = RecordedSky {
         epoch_label: format!("{} GPS / {}", truth.label, truth.frame),
         start_offset_s: 1.0,
-        tracks,
+        tracks: tracks.into(),
     };
     recorded.validate()?;
     Ok(recorded)

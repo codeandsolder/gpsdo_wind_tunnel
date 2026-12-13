@@ -247,7 +247,7 @@ pub fn export(
         start_s: 0.0,
         phase_sigma_s,
         rate_sigma,
-        samples,
+        samples: samples.into(),
     };
     trace.validate(1.0)?;
     Ok((trace, report))

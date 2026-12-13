@@ -653,7 +653,8 @@ fn prepared_coupling_uses_exact_interval_means_and_endpoint_states() -> Result<(
                 time_s: 1.0,
                 value: 1.0,
             },
-        ],
+        ]
+        .into(),
         outputs: vec![
             Transfer {
                 target: Target::OscillatorFrequency,
@@ -850,5 +851,192 @@ fn typed_ephemeris_models_require_variant_specific_payloads() -> Result<(), Stri
     ] {
         assert!(serde_json::from_str::<ModelTrack>(invalid).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn study_edits_preserve_unmodified_recorded_arrays_and_isolate_changed_samples()
+-> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        replay::{ReferenceSource, ReplaySample},
+        study::{Change, apply},
+    };
+    use std::sync::Arc;
+    let mut cfg = short_scenario();
+    let source = serde_json::json!({
+        "kind":"replay","trace":{
+            "label":"test","reference":"test","epoch_label":"epoch","provenance":"generated",
+            "period_s":cfg.step_s,"start_s":0.0,"phase_sigma_s":1e-9,"rate_sigma":1e-11,
+            "samples":[{"kind":"phase","error_s":1e-9},{"kind":"phase_and_rate","error_s":2e-9,"rate_error":1e-12}]
+        }
+    });
+    cfg.rx.source = serde_json::from_value(source).map_err(|e| e.to_string())?;
+    let ReferenceSource::Replay { trace: original } = &cfg.rx.source else {
+        return Err("missing original trace".into());
+    };
+    let changed = apply(
+        &cfg,
+        &[
+            Change::Scale {
+                path: "/controller/natural_period_s".into(),
+                factor: 2.0,
+            },
+            Change::Scale {
+                path: "/rx/source/trace/phase_sigma_s".into(),
+                factor: 2.0,
+            },
+            Change::Scale {
+                path: "/sky/ionosphere_sigma_m".into(),
+                factor: 0.5,
+            },
+        ],
+    )?;
+    let ReferenceSource::Replay { trace } = &changed.rx.source else {
+        return Err("missing changed trace".into());
+    };
+    assert!(
+        Arc::ptr_eq(&original.samples, &trace.samples),
+        "metadata and unrelated parameter edits must share immutable measurement storage"
+    );
+    assert!((trace.phase_sigma_s - 2e-9).abs() < 1e-24);
+    let modified = apply(
+        &changed,
+        &[
+            Change::Set {
+                path: "/rx/source/trace/samples/1".into(),
+                value: serde_json::json!({"kind":"phase","error_s":4e-9}),
+            },
+            Change::Scale {
+                path: "/rx/source/trace/samples/1/error_s".into(),
+                factor: 0.5,
+            },
+        ],
+    )?;
+    let ReferenceSource::Replay {
+        trace: modified_trace,
+    } = &modified.rx.source
+    else {
+        return Err("missing modified trace".into());
+    };
+    assert!(
+        matches!(modified_trace.samples[1], ReplaySample::Phase { error_s } if (error_s-2e-9).abs()<1e-24)
+    );
+    assert!(
+        matches!(original.samples[1], ReplaySample::PhaseAndRate { error_s, rate_error } if (error_s-2e-9).abs()<1e-24 && (rate_error-1e-12).abs()<1e-27)
+    );
+    assert!(
+        matches!(trace.samples[0], ReplaySample::Phase { error_s } if (error_s-1e-9).abs()<1e-24)
+    );
+    Ok(())
+}
+
+#[test]
+fn study_edits_respect_ancestor_replacement_and_pointer_order() -> Result<(), String> {
+    use gpsdo_wind_tunnel::study::{Change, apply};
+    let cfg = short_scenario();
+    let set = |path: &str, value| Change::Set {
+        path: path.into(),
+        value,
+    };
+    let scale = |path: &str, factor| Change::Scale {
+        path: path.into(),
+        factor,
+    };
+    let modified = apply(
+        &cfg,
+        &[
+            set(
+                "/rx",
+                serde_json::json!({"signals":[{"carrier_hz":1_575_420_000.0,"dll_bandwidth_hz":1.0}]}),
+            ),
+            scale("/rx/signals/0/dll_bandwidth_hz", 2.0),
+            set("/sky/planes", serde_json::json!("intermediate")),
+            set("/sky/planes", serde_json::json!(4)),
+            scale("/sky/planes", 1.5),
+            set("/controller/mode", serde_json::json!("free_running")),
+        ],
+    )?;
+    assert_eq!(modified.sky.planes, 6);
+    assert!((modified.rx.signals[0].dll_bandwidth_hz - 2.0).abs() < 1e-14);
+    assert!(matches!(
+        modified.controller.mode,
+        gpsdo_wind_tunnel::config::ControlMode::FreeRunning
+    ));
+    assert!(
+        apply(
+            &cfg,
+            &[
+                set("/rx", serde_json::json!({"signals":[{}]})),
+                scale("/rx/signals/0/dll_bandwidth_hz", 2.0),
+            ]
+        )
+        .is_err(),
+        "an absent descendant cannot be edited until deserialization supplies defaults"
+    );
+    for path in [
+        "/rx/signals/00/carrier_hz",
+        "/sky/recorded/tracks/+0",
+        "/unknown",
+        "/",
+    ] {
+        assert!(apply(&cfg, &[set(path, serde_json::json!(1))]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn study_precise_product_edits_copy_only_the_changed_series() -> Result<(), String> {
+    use gpsdo_wind_tunnel::{
+        ephemeris::{ModelInput, ModelTrack, PreciseInput, import_products},
+        study::{Change, apply},
+    };
+    use std::sync::Arc;
+    let input = PreciseInput {
+        sp3: include_str!("fixtures/code-g01.sp3"),
+        clock: Some(include_str!("fixtures/code-g01.clk")),
+    };
+    let mut cfg = short_scenario();
+    cfg.sky.recorded = import_products(input, ModelInput::Precise(input))?;
+    let untouched = apply(
+        &cfg,
+        &[Change::Scale {
+            path: "/sky/satellite_clock_sigma_s".into(),
+            factor: 0.5,
+        }],
+    )?;
+    assert!(Arc::ptr_eq(
+        &cfg.sky.recorded.tracks,
+        &untouched.sky.recorded.tracks
+    ));
+    let changed = apply(
+        &cfg,
+        &[Change::Scale {
+            path: "/sky/recorded/tracks/0/truth/clock/0/clock_s".into(),
+            factor: 2.0,
+        }],
+    )?;
+    let original = &cfg.sky.recorded.tracks[0];
+    let modified = &changed.sky.recorded.tracks[0];
+    assert!(Arc::ptr_eq(&original.truth.orbit, &modified.truth.orbit));
+    assert!(
+        (modified.truth.clock[0].clock_s / original.truth.clock[0].clock_s - 2.0).abs() < 1e-14
+    );
+    let (
+        ModelTrack::Precise {
+            track: original_model,
+        },
+        ModelTrack::Precise {
+            track: modified_model,
+        },
+    ) = (&original.model, &modified.model)
+    else {
+        return Err("missing precise model".into());
+    };
+    assert!(Arc::ptr_eq(&original_model.orbit, &modified_model.orbit));
+    assert!(Arc::ptr_eq(&original_model.clock, &modified_model.clock));
+    assert_eq!(
+        original.truth.clock[0].clock_s.to_bits(),
+        original_model.clock[0].clock_s.to_bits()
+    );
     Ok(())
 }

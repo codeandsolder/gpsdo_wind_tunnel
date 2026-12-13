@@ -1,13 +1,24 @@
 #!/usr/bin/env bash
 # Compare two release binaries using deterministic paired simulation workloads.
 set -euo pipefail
-if [[ $# != 3 ]]; then
-    echo "usage: $0 BASE_BINARY CANDIDATE_BINARY WORK_DIRECTORY" >&2
+if [[ $# -lt 3 ]]; then
+    echo "usage: $0 BASE_BINARY CANDIDATE_BINARY WORK_DIRECTORY [WORKLOAD ...]" >&2
     exit 2
 fi
 base=$(realpath "$1")
 candidate=$(realpath "$2")
 root=$(realpath "$3")
+shift 3
+workloads=(l1 multiband position recorded recorded-model replay replay-grid recorded-grid)
+if [[ $# -gt 0 ]]; then
+    workloads=("$@")
+fi
+for workload in "${workloads[@]}"; do
+    case "$workload" in
+        l1|multiband|position|recorded|recorded-model|replay|replay-grid|recorded-grid) ;;
+        *) echo "unknown workload: $workload" >&2; exit 2 ;;
+    esac
+done
 mkdir -p "$root"
 work=$(mktemp -d "$root/paired-study.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -62,6 +73,20 @@ jq -n '
 jq -n '{seeds:[1,2,3,4],taus_s:[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000],interventions:[],pair_interactions:false,grid:[],pareto_metrics:[]}' > "$work/study.json"
 jq '.seeds=[1,2]' "$work/study.json" > "$work/multi-study.json"
 jq '.taus_s |= map(select(. <= 5000))' "$work/multi-study.json" > "$work/recorded-study.json"
+# Intervention-heavy studies retain the full recording while changing small
+# controller or covariance parameters. Dense clock samples exercise real
+# product sizes independently of the shorter orbit interpolation cadence.
+cp "$work/replay.json" "$work/replay-grid.json"
+jq '.sky.recorded.tracks |= map(
+    .truth.clock=[range(-900;22501;5) as $t | {time_s:$t,clock_s:0.0}]
+    | .truth.max_clock_gap_s=5
+    | .model.track.clock=[range(-900;22501;5) as $t | {time_s:$t,clock_s:1e-10}]
+    | .model.track.max_clock_gap_s=5)' "$work/recorded-model.json" > "$work/recorded-grid.json"
+jq '.grid=[{path:"/controller/natural_period_s",values:[900,1800,3600]},
+           {path:"/rx/source/trace/phase_sigma_s",values:[1e-9,2e-9]}]
+    | .interventions=[{name:"sample edit",changes:[{operation:"set",path:"/rx/source/trace/samples/1/error_s",value:0}]}]'     "$work/multi-study.json" > "$work/replay-grid-study.json"
+jq '.grid=[{path:"/controller/natural_period_s",values:[900,1800]},
+           {path:"/sky/ephemeris_sigma_m",values:[0.5,1.0]}]'     "$work/recorded-study.json" > "$work/recorded-grid-study.json"
 printf 'BENCH,workload,revision,repeat,elapsed_s,user_s,system_s,peak_rss_kib\n'
 run() {
     local workload=$1 revision=$2 repeat=$3 bin=$4 study=$5
@@ -72,15 +97,19 @@ run() {
     if [[ $repeat == 1 ]]; then
         jq -c --arg workload "$workload" --arg revision "$revision" \
             '{workload:$workload,revision:$revision,baseline:[.baseline[]|{phase_rms_s,frequency_rms,fix_availability,stability:[.stability[]|{tau_s,overlapping_adev}]}]}' "$output/results.json" | sed 's/^/METRICS /'
+        # Hash all results, including trials, interactions and ranking
+        # metrics, not merely the selected baseline metrics.
+        printf 'RESULT_SHA256,%s,%s,%s\n' "$workload" "$revision" "$(jq -cS . "$output/results.json" | sha256sum | cut -d ' ' -f1)"
     fi
     rm -rf -- "$output"
 }
 # Alternate ordering to reduce warm-machine and background-load bias.
 for repeat in 1 2 3; do
-    for workload in l1 multiband position recorded recorded-model replay; do
+    for workload in "${workloads[@]}"; do
         case "$workload" in
             l1|replay) study=study ;;
             recorded|recorded-model) study=recorded-study ;;
+            replay-grid|recorded-grid) study="$workload-study" ;;
             *) study=multi-study ;;
         esac
         if (( repeat % 2 == 1 )); then

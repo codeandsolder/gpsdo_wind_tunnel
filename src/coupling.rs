@@ -5,6 +5,7 @@ use crate::noise::{Ou, OuStep, normal};
 use crate::plant::PlantSample;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,7 +65,7 @@ pub struct Coupling {
     /// Per-sample sigma; use OU or an explicitly bandwidth-limited trace for
     /// step-invariant colored noise.
     pub sample_sigma: f64,
-    pub trace: Vec<TracePoint>,
+    pub trace: Arc<Vec<TracePoint>>,
     pub outputs: Vec<Transfer>,
 }
 impl Default for Coupling {
@@ -79,7 +80,7 @@ impl Default for Coupling {
             ou_sigma: 0.0,
             ou_tau_s: 60.0,
             sample_sigma: 0.0,
-            trace: vec![],
+            trace: Arc::default(),
             outputs: vec![],
         }
     }

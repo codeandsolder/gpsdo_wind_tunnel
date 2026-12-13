@@ -8,6 +8,7 @@ use crate::numeric::count_f64;
 use crate::rx::{EpochSequence, Fix, FixLatency, ReceiverEpoch, ReceiverFrontEnd, TimingReceiver};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -107,7 +108,7 @@ pub struct ReplayTrace {
     /// Receiver covariance priors, not inferred independent sample errors.
     pub phase_sigma_s: f64,
     pub rate_sigma: f64,
-    pub samples: Vec<ReplaySample>,
+    pub samples: Arc<Vec<ReplaySample>>,
 }
 
 impl ReplayTrace {

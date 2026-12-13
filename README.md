@@ -77,20 +77,24 @@ Use the same locked release compiler and cache configuration for both revisions,
 and execute them on the same machine:
 
 ```sh
-tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch
+tools/benchmark-revisions.sh BASE_COMMIT /path/to/benchmark-scratch [WORKLOAD ...]
 ```
 
 For already-built release binaries, use
 `tools/benchmark-study.sh BASE_BINARY CANDIDATE_BINARY /path/to/benchmark-scratch`.
-The harness runs six deterministic workloads three times each, alternating
+The harness runs eight deterministic workloads three times each, alternating
 revision order: four-seed 200,000-step L1, two-seed 86,400-step three-band,
 the same three-band workload with joint position estimation, two-seed
 21,600-step sampled ECEF orbit/clock products (with both identical and
 distinct model products), and four-seed 86,400-step
-receiver replay with gaps. Recorded and replay fixtures are synthetic and
+receiver replay with gaps. Two additional grid studies vary controller and
+measurement parameters while retaining a full-day replay or dense five-second
+clock products. Recorded and replay fixtures are synthetic and
 generated in the scratch directory. It prints
 elapsed/user/system seconds, peak RSS in KiB, and representative physical
-metrics for each seed. Compare medians on an otherwise quiet host; physical
+metrics for each seed, plus a canonical results digest covering all trials.
+An optional list of workload names selects a subset for focused comparisons.
+Compare medians on an otherwise quiet host; physical
 metrics are reported separately because numerical/model changes can affect
 the simulated result. Temporary traces, targets and detached worktrees are
 removed on completion. No benchmark is part of routine CI.
