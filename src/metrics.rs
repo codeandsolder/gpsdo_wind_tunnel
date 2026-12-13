@@ -440,14 +440,15 @@ pub fn summarize(
 /// # Errors
 /// Invalid scenario, simulation failure or invalid averaging intervals.
 pub fn simulate_metrics(cfg: &crate::config::Scenario, taus: &[f64]) -> Result<Metrics, String> {
-    simulate_metrics_validated(crate::config::ValidatedScenario::new(cfg)?, taus)
+    simulate_metrics_validated(crate::config::ValidatedScenario::new(cfg)?, taus, None)
 }
 
 pub(crate) fn simulate_metrics_validated(
     validated: crate::config::ValidatedScenario<'_>,
     taus: &[f64],
+    shared: Option<crate::propagation::Shared>,
 ) -> Result<Metrics, String> {
-    simulate_and_visit_validated(validated, taus, |_| Ok(()))
+    simulate_and_visit_validated(validated, taus, shared, |_| Ok(()))
 }
 
 /// Simulate once, deliver every row in chronological order, and summarize
@@ -461,12 +462,18 @@ pub fn simulate_and_visit(
     taus: &[f64],
     emit: impl FnMut(Sample) -> Result<(), String>,
 ) -> Result<Metrics, String> {
-    simulate_and_visit_validated(crate::config::ValidatedScenario::new(cfg)?, taus, emit)
+    simulate_and_visit_validated(
+        crate::config::ValidatedScenario::new(cfg)?,
+        taus,
+        None,
+        emit,
+    )
 }
 
 fn simulate_and_visit_validated(
     validated: crate::config::ValidatedScenario<'_>,
     taus: &[f64],
+    shared: Option<crate::propagation::Shared>,
     mut emit: impl FnMut(Sample) -> Result<(), String>,
 ) -> Result<Metrics, String> {
     let cfg = validated.get();
@@ -476,7 +483,7 @@ fn simulate_and_visit_validated(
         crate::actuator::Actuator::command_bounds(&cfg.oscillator)?,
         cfg.thermal.setpoint_c,
     )?;
-    crate::sim::run_validated(validated, &mut |row| {
+    crate::sim::run_validated(validated, shared, &mut |row| {
         accumulator.add(&row)?;
         emit(row)
     })?;

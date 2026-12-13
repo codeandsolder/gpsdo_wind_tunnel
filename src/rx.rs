@@ -588,15 +588,13 @@ pub struct GnssReceiver<'a> {
     cfg: &'a Scenario,
     seed: u64,
     channels: Vec<Channel>,
-    recorded: Vec<crate::ephemeris::TrackSampler<'a>>,
-    constellation: orbit::Constellation,
+    propagation: crate::propagation::Frames<'a>,
     combinations: Vec<Option<Combination>>,
     dynamics: ReceiverDynamics,
     site: Vec3,
     assumed_site: Vec3,
     up: Vec3,
     zenith_cn0_dbhz: f64,
-    survey_offset: bool,
     iono: Ou,
     tropo: Ou,
     common_clock: Ou,
@@ -609,12 +607,10 @@ pub struct GnssReceiver<'a> {
 struct ChannelContext<'a> {
     cfg: &'a Scenario,
     random: RandomEpoch,
-    constellation: &'a orbit::Constellation,
     site: Vec3,
     assumed_site: Vec3,
     up: Vec3,
     zenith_cn0_dbhz: f64,
-    survey_offset: bool,
     combinations: &'a [Option<Combination>],
     dynamics: &'a ReceiverDynamics,
     epoch: ReceiverEpoch,
@@ -689,57 +685,10 @@ struct ChannelGeometry {
 }
 
 impl ChannelContext<'_> {
-    fn satellite_positions(
-        &self,
-        recorded: Option<&mut crate::ephemeris::TrackSampler<'_>>,
-        id: u32,
-    ) -> Result<Option<(Vec3, Vec3, f64)>, String> {
-        let s = &self.cfg.sky;
-        let r = &self.cfg.rx;
-        let time_s = self.epoch.time_s;
-        if let Some(track) = recorded {
-            let epoch = time_s + s.recorded.start_offset_s;
-            let Some(truth) =
-                crate::ephemeris::receive(epoch, self.site, |t| track.truth.state(t))?
-            else {
-                return Ok(None);
-            };
-            let predicted = if track.uses_truth() && !self.survey_offset {
-                truth
-            } else {
-                let Some(predicted) = crate::ephemeris::receive(epoch, self.assumed_site, |t| {
-                    track.model_state(t, epoch - r.nav_decode_latency_s)
-                })?
-                else {
-                    return Ok(None);
-                };
-                predicted
-            };
-            Ok(Some((
-                predicted.position_m,
-                truth.position_m,
-                truth.clock_s - predicted.clock_s,
-            )))
-        } else {
-            let nominal = self
-                .constellation
-                .received_position(id, time_s, self.site)
-                .ok_or("invalid synthetic satellite position")?;
-            let predicted = if self.survey_offset {
-                self.constellation
-                    .received_position(id, time_s, self.assumed_site)
-                    .ok_or("invalid synthetic satellite model position")?
-            } else {
-                nominal
-            };
-            Ok(Some((predicted, nominal, 0.0)))
-        }
-    }
-
     fn geometry(
         &self,
         ch: &mut Channel,
-        recorded: Option<&mut crate::ephemeris::TrackSampler<'_>>,
+        nominal: Option<crate::propagation::NominalState>,
     ) -> Result<Option<ChannelGeometry>, String> {
         let ReceiverEpoch {
             phase_s, outage, ..
@@ -757,7 +706,11 @@ impl ChannelContext<'_> {
             clock,
             multipath: mp,
         } = ch.advance_errors(s, self.dynamics, self.random)?;
-        let Some((predicted, truth, clock_residual)) = self.satellite_positions(recorded, id)?
+        let Some(crate::propagation::NominalState {
+            predicted,
+            truth,
+            clock_residual,
+        }) = nominal
         else {
             ch.lose_lock();
             return Ok(None);
@@ -863,9 +816,9 @@ impl ChannelContext<'_> {
     fn observe(
         &self,
         ch: &mut Channel,
-        recorded: Option<&mut crate::ephemeris::TrackSampler<'_>>,
+        nominal: Option<crate::propagation::NominalState>,
     ) -> Result<Option<Observation>, String> {
-        let Some(geometry) = self.geometry(ch, recorded)? else {
+        let Some(geometry) = self.geometry(ch, nominal)? else {
             return Ok(None);
         };
         let ChannelGeometry {
@@ -963,17 +916,16 @@ impl<'a> GnssReceiver<'a> {
     /// # Errors
     /// Invalid receiver or scenario configuration.
     pub fn new(cfg: &'a Scenario) -> Result<Self, String> {
-        Self::from_validated(ValidatedScenario::new(cfg)?)
+        Self::from_validated(ValidatedScenario::new(cfg)?, None)
     }
 
-    pub(crate) fn from_validated(validated: ValidatedScenario<'a>) -> Result<Self, String> {
+    pub(crate) fn from_validated(
+        validated: ValidatedScenario<'a>,
+        shared: Option<crate::propagation::Shared>,
+    ) -> Result<Self, String> {
         let cfg = validated.get();
         let (site, up) = orbit::site_ecef(&cfg.site);
-        let count = if cfg.sky.recorded.tracks.is_empty() {
-            (cfg.sky.planes * cfg.sky.satellites_per_plane) as usize
-        } else {
-            cfg.sky.recorded.tracks.len()
-        };
+        let count = crate::propagation::satellite_count(cfg);
         let multipath = cfg.sky.multipath.resolve(&cfg.rx.signals)?;
         let front_end = ReceiverFrontEnd::new(validated);
         let dynamics = ReceiverDynamics::new(cfg, &front_end);
@@ -996,14 +948,7 @@ impl<'a> GnssReceiver<'a> {
             cfg,
             seed: validated.seed(),
             channels,
-            recorded: cfg
-                .sky
-                .recorded
-                .tracks
-                .iter()
-                .map(crate::ephemeris::Track::sampler)
-                .collect(),
-            constellation: orbit::Constellation::from_validated(validated),
+            propagation: crate::propagation::Frames::new(validated, shared)?,
             combinations: (0..=signal::full_mask(cfg.rx.signals.len()))
                 .map(|mask| {
                     signal::weights(&cfg.rx.signals, mask).map(|weights| Combination {
@@ -1032,7 +977,6 @@ impl<'a> GnssReceiver<'a> {
                 - budget.noise_figure_db
                 - budget.implementation_loss_db
                 - cfg.rx.interference_loss_db,
-            survey_offset: cfg.site.survey_error_m.iter().any(|&v| v != 0.0),
             iono: Ou::default(),
             tropo: Ou::default(),
             common_clock: Ou::default(),
@@ -1072,12 +1016,10 @@ impl<'a> GnssReceiver<'a> {
         let context = ChannelContext {
             cfg: self.cfg,
             random,
-            constellation: &self.constellation,
             site: self.site,
             assumed_site: self.assumed_site,
             up: self.up,
             zenith_cn0_dbhz: self.zenith_cn0_dbhz,
-            survey_offset: self.survey_offset,
             combinations: &self.combinations,
             dynamics: &self.dynamics,
             epoch,
@@ -1086,9 +1028,10 @@ impl<'a> GnssReceiver<'a> {
             common,
             delay,
         };
-        for (i, ch) in self.channels.iter_mut().enumerate() {
+        let nominal = self.propagation.at(epoch)?;
+        for (i, (ch, &state)) in self.channels.iter_mut().zip(nominal).enumerate() {
             if let Some(observation) = context
-                .observe(ch, self.recorded.get_mut(i))
+                .observe(ch, state)
                 .map_err(|e| format!("channel {i}: {e}"))?
             {
                 self.observations.push(observation);

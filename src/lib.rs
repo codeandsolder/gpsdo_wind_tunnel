@@ -25,6 +25,7 @@ pub mod orbit;
 pub mod output;
 pub mod plant;
 mod projected;
+mod propagation;
 mod regression;
 pub mod replay;
 pub mod response;

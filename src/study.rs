@@ -461,46 +461,75 @@ impl<'a> Executor<'a> {
         if jobs == 0 {
             return Ok(Vec::new());
         }
-        let workers = self.workers.min(jobs);
-        let run = |start: usize, end: usize| {
-            (start..end)
+        let mut flat = Vec::with_capacity(jobs);
+        // All members of a sharing group execute simultaneously. Bound
+        // live simulation state by the configured worker limit.
+        for start in (0..jobs).step_by(self.workers) {
+            let end = start.saturating_add(self.workers).min(jobs);
+            let wave = (start..end)
                 .map(|job| {
-                    let scenario = scenarios[job / self.seeds.len()];
-                    let seed = self.seeds[job % self.seeds.len()];
-                    simulate_metrics_validated(scenario.with_seed(seed), self.taus)
+                    scenarios[job / self.seeds.len()].with_seed(self.seeds[job % self.seeds.len()])
                 })
-                .collect::<Result<Vec<_>, String>>()
-        };
-        let flat = if workers == 1 {
-            run(0, jobs)?
-        } else {
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                let mut start = 0;
-                for worker in 0..workers {
-                    let end = start + jobs / workers + usize::from(worker < jobs % workers);
-                    handles.push(
-                        std::thread::Builder::new()
-                            .spawn_scoped(scope, move || run(start, end))
-                            .map_err(|e| format!("cannot start simulation worker: {e}"))?,
-                    );
-                    start = end;
-                }
-                let mut out = Vec::with_capacity(jobs);
-                for handle in handles {
-                    out.extend(
-                        handle
-                            .join()
-                            .map_err(|_| "simulation worker panicked".to_string())??,
-                    );
-                }
-                Ok::<_, String>(out)
-            })?
-        };
+                .collect::<Vec<_>>();
+            flat.extend(self.wave(&wave)?);
+        }
         let mut flat = flat.into_iter();
         Ok((0..scenarios.len())
             .map(|_| flat.by_ref().take(self.seeds.len()).collect())
             .collect())
+    }
+
+    fn wave(&self, wave: &[ValidatedScenario<'_>]) -> Result<Vec<Metrics>, String> {
+        if let [scenario] = wave {
+            return Ok(vec![simulate_metrics_validated(
+                *scenario, self.taus, None,
+            )?]);
+        }
+        let mut shares = (0..wave.len()).map(|_| None).collect::<Vec<_>>();
+        let mut grouped = vec![false; wave.len()];
+        for (i, scenario) in wave.iter().enumerate() {
+            if grouped[i] {
+                continue;
+            }
+            grouped[i] = true;
+            let mut members = vec![i];
+            for j in i + 1..wave.len() {
+                if !grouped[j] && crate::propagation::compatible(scenario.get(), wave[j].get()) {
+                    members.push(j);
+                    grouped[j] = true;
+                }
+            }
+            let channels = crate::propagation::group(members.len())?;
+            for (j, shared) in members.into_iter().zip(channels) {
+                shares[j] = shared;
+            }
+        }
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(wave.len());
+            for (&scenario, shared) in wave.iter().zip(shares) {
+                handles.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            simulate_metrics_validated(scenario, self.taus, shared)
+                        })
+                        .map_err(|e| format!("cannot start simulation worker: {e}"))?,
+                );
+            }
+            let mut metrics = Vec::with_capacity(wave.len());
+            let mut errors = Vec::new();
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(value)) => metrics.push(value),
+                    Ok(Err(error)) => errors.push(error),
+                    Err(_) => errors.push("simulation worker panicked".into()),
+                }
+            }
+            if errors.is_empty() {
+                Ok(metrics)
+            } else {
+                Err(errors.join("; "))
+            }
+        })
     }
 
     fn variants<'b>(
@@ -708,6 +737,50 @@ pub fn evaluate(cfg: &Scenario, study: &Study) -> Result<StudyResult, String> {
 #[cfg(test)]
 mod tests {
     use super::{MetricField, MetricLayout};
+
+    #[test]
+    fn shared_propagation_preserves_independent_seed_results_across_blocks() -> Result<(), String> {
+        use super::{Executor, Scenario, ValidatedScenario, simulate_metrics_validated};
+        use crate::config::Outage;
+        let mut cfg = Scenario {
+            duration_s: 200.0,
+            step_s: 0.2,
+            warmup_s: 0.0,
+            receiver_period_steps: 3,
+            outages: vec![Outage {
+                start_s: 37.0,
+                end_s: 50.0,
+            }],
+            ..Scenario::default()
+        };
+        cfg.site.survey_error_m = [15.0, -20.0, 10.0];
+        let mut modified = cfg.clone();
+        modified.oscillator.white_fm_1s *= 0.5;
+        let mut different = cfg.clone();
+        different.sky.orbit_phase_deg += 1.0;
+        let a = ValidatedScenario::new(&cfg)?;
+        let b = ValidatedScenario::new(&modified)?;
+        let c = ValidatedScenario::new(&different)?;
+        let seeds = [7, 9];
+        let taus = [0.2, 1.0, 2.0];
+        let executor = Executor {
+            seeds: &seeds,
+            taus: &taus,
+            workers: 4,
+        };
+        let scenarios = [a, b, c];
+        let actual = executor.run(&scenarios)?;
+        for (scenario, ensemble) in scenarios.into_iter().zip(actual) {
+            for (seed, result) in seeds.into_iter().zip(ensemble) {
+                let expected = simulate_metrics_validated(scenario.with_seed(seed), &taus, None)?;
+                assert_eq!(
+                    serde_json::to_value(expected).map_err(|e| e.to_string())?,
+                    serde_json::to_value(result).map_err(|e| e.to_string())?
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn paired_standard_error_and_means_survive_large_metric_scale() -> Result<(), String> {
