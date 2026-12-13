@@ -1724,23 +1724,37 @@ fn prepared_random_stream_preserves_frozen_seed_channel_source_samples() {
     // Values captured from the pre-preparation stateless stream mapping.
     // Uniform values are exact; Gaussian transcendental rounding may vary.
     let cases = [
-        (0_u64, 0, 0, 0, 0x3fed191f18a9b79b, -0.37246263804969698),
-        (71_u64, 14, 1, 100, 0x3feedf71ad0117e3, -0.26658842126690813),
+        (
+            0_u64,
+            0,
+            0,
+            0,
+            0x3fed_191f_18a9_b79b,
+            -0.372_462_638_049_697,
+        ),
+        (
+            71_u64,
+            14,
+            1,
+            100,
+            0x3fee_df71_ad01_17e3,
+            -0.266_588_421_266_908_1,
+        ),
         (
             99_u64,
             15,
-            4294967303,
-            18446744073709551615,
-            0x3fe8b93215c8db93,
-            0.61058761172988596,
+            (1_u64 << 32) + 7,
+            u64::MAX,
+            0x3fe8_b932_15c8_db93,
+            0.610_587_611_729_886,
         ),
         (
-            18446744073709551615_u64,
+            u64::MAX,
             17,
-            18364758544493064720,
-            1234567,
-            0x3fe2326ff2270395,
-            1.0444129921040239,
+            0xfedc_ba98_7654_3210,
+            1_234_567,
+            0x3fe2_326f_f227_0395,
+            1.044_412_992_104_024,
         ),
     ];
     for (seed, source, channel, sample, bits, gaussian) in cases {
