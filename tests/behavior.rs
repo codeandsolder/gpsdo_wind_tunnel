@@ -1600,7 +1600,7 @@ fn visited_simulation_matches_trace_and_streamed_metrics() -> Result<(), String>
     let actual = simulate_metrics(&cfg, &taus)?;
     assert_eq!(
         serde_json::to_value(actual).map_err(|e| e.to_string())?,
-        serde_json::to_value(expected).map_err(|e| e.to_string())?
+        serde_json::to_value(&expected).map_err(|e| e.to_string())?
     );
     let mut delivered = 0;
     let combined = simulate_and_visit(&cfg, &taus, |row| {
@@ -1614,7 +1614,7 @@ fn visited_simulation_matches_trace_and_streamed_metrics() -> Result<(), String>
     assert_eq!(delivered, rows.len());
     assert_eq!(
         serde_json::to_value(combined).map_err(|e| e.to_string())?,
-        serde_json::to_value(expected).map_err(|e| e.to_string())?
+        serde_json::to_value(&expected).map_err(|e| e.to_string())?
     );
     Ok(())
 }

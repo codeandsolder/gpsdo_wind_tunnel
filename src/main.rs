@@ -717,6 +717,7 @@ mod tests {
     use super::{RunStage, run_command};
     use gpsdo_wind_tunnel::{
         config::Scenario,
+        coupling::{Coupling, Target, TracePoint, Transfer},
         metrics::{default_taus, summarize},
         sim::run,
     };
@@ -766,7 +767,6 @@ mod tests {
         assert_eq!(trace.lines().count(), rows.len() + 1);
         // A valid scenario that overflows a coupled output only after
         // emitting the first half of the trace.
-        use gpsdo_wind_tunnel::coupling::{Coupling, Target, TracePoint, Transfer};
         let mut invalid = cfg;
         invalid.couplings.push(Coupling {
             trace: vec![
