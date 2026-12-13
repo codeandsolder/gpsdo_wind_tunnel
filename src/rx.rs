@@ -1096,103 +1096,110 @@ impl TimingReceiver for GnssReceiver<'_> {
     }
 }
 
-const MAX_COLUMNS: usize = 6;
-
-/// Accumulate one weighted least-squares row into the upper triangular QR
-/// factor with Givens rotations. Keeping the original least-squares problem
-/// avoids squaring its condition number in near-common atmosphere modes.
-fn qr_row(
-    r: &mut [[f64; MAX_COLUMNS + 1]; MAX_COLUMNS],
-    mut row: [f64; MAX_COLUMNS + 1],
-    n: usize,
-) {
-    for k in 0..n {
+// Accumulate one weighted least-squares row into the triangular factor.
+// Keep QR (rather than normal equations) for nearly dependent geometry.
+fn qr_row<const N: usize, const W: usize>(r: &mut [[f64; W]; N], mut row: [f64; W]) {
+    for k in 0..N {
         if row[k] == 0.0 {
             continue;
         }
-        let norm = r[k][k].hypot(row[k]);
-        let c = r[k][k] / norm;
-        let s = row[k] / norm;
-        r[k][k] = norm;
-        for j in k + 1..=MAX_COLUMNS {
-            let old = r[k][j];
-            r[k][j] = s.mul_add(row[j], c * old);
-            row[j] = s.mul_add(-old, c * row[j]);
+        let pivot = r[k][k];
+        let incoming = row[k];
+        if pivot == 0.0 {
+            // A previously empty pivot requires only a signed row swap.
+            let sign = incoming.signum();
+            r[k][k] = incoming.abs();
+            for j in k + 1..W {
+                let old = r[k][j];
+                r[k][j] = sign * row[j];
+                row[j] = -sign * old;
+            }
+        } else {
+            // On the ordinary range, avoid libm hypot's scaling and
+            // exceptional-case handling. Retain hypot outside it.
+            let square = pivot.mul_add(pivot, incoming * incoming);
+            let norm = if square.is_normal() {
+                square.sqrt()
+            } else {
+                pivot.hypot(incoming)
+            };
+            let cos = pivot / norm;
+            let sin = incoming / norm;
+            r[k][k] = norm;
+            for j in k + 1..W {
+                let old = r[k][j];
+                r[k][j] = sin.mul_add(row[j], cos * old);
+                row[j] = sin.mul_add(-old, cos * row[j]);
+            }
         }
     }
 }
 
-/// Solve the generalized least-squares observation model.
-///
-/// Diagonal independent noise and two shared Gaussian zenith atmosphere modes are modeled. Marginalize those modes by solving the
-/// augmented least-squares system with their Gaussian priors. For carrier
-/// increments, the caller supplies the corresponding rate-domain sigmas.
-/// A zero prior sigma disables the mode rather than creating infinite weight.
-/// Insufficient or rank-deficient geometry produces no solution.
-///
-/// # Errors
-/// Invalid observation/prior or unrepresentable numerical solution.
-pub fn solve(
-    obs: &[Observation],
+struct Design {
     position: bool,
     rate: bool,
     shared_sigma: [f64; 2],
-) -> Result<Option<([f64; 4], f64)>, String> {
-    let physical = if position { 4 } else { 1 };
-    let mut modes = [None; 2];
-    let mut n = physical;
-    for (i, &sigma) in shared_sigma.iter().enumerate() {
-        if !sigma.is_finite() || sigma < 0.0 {
-            return Err("invalid shared receiver prior".into());
-        }
-        if sigma > 0.0 {
-            modes[i] = Some(n);
-            n += 1;
-        }
+}
+
+impl Design {
+    const fn physical(&self) -> usize {
+        if self.position { 4 } else { 1 }
     }
-    let mut r = [[0.0; MAX_COLUMNS + 1]; MAX_COLUMNS];
-    // Nuisance variables are normalized to unit prior variance.
-    for i in modes.into_iter().flatten() {
-        let mut row = [0.0; MAX_COLUMNS + 1];
-        row[i] = 1.0;
-        qr_row(&mut r, row, n);
-    }
-    let mut count = 0;
-    for o in obs {
-        let (v, sigma) = if rate {
-            (
-                match o.range_rate_residual_mps {
-                    Some(v) => v,
-                    None => continue,
-                },
-                o.rate_sigma_mps,
-            )
+
+    fn row<const W: usize>(&self, o: &Observation) -> Result<Option<[f64; W]>, String> {
+        let (v, sigma) = if self.rate {
+            let Some(v) = o.range_rate_residual_mps else {
+                return Ok(None);
+            };
+            (v, o.rate_sigma_mps)
         } else {
             (o.code_residual_m, o.code_sigma_m)
         };
         if !v.is_finite() || !sigma.is_finite() || sigma <= 0.0 {
             return Err("invalid receiver observation or uncertainty".into());
         }
-        let mut row = [0.0; MAX_COLUMNS + 1];
+        let mut row = [0.0; W];
         row[0] = 1.0;
-        if position {
+        if self.position {
             row[1..4].copy_from_slice(&o.line_of_sight.map(|v| -v));
         }
-        if let Some(i) = modes[0] {
-            row[i] = o.ionosphere_mapping * shared_sigma[0] * if rate { -1.0 } else { 1.0 };
+        let mut column = self.physical();
+        let mapping = [o.ionosphere_mapping, o.troposphere_mapping];
+        for (i, (&prior, mapping)) in self.shared_sigma.iter().zip(mapping).enumerate() {
+            if prior > 0.0 {
+                row[column] = mapping * prior * if self.rate && i == 0 { -1.0 } else { 1.0 };
+                column += 1;
+            }
         }
-        if let Some(i) = modes[1] {
-            row[i] = o.troposphere_mapping * shared_sigma[1];
-        }
-        row[MAX_COLUMNS] = v;
+        row[W - 1] = v;
         for value in &mut row {
             *value /= sigma;
         }
         if !row.iter().all(|v| v.is_finite()) {
             return Err("nonfinite weighted receiver design row".into());
         }
-        qr_row(&mut r, row, n);
-        count += 1;
+        Ok(Some(row))
+    }
+}
+
+type Solution = ([f64; 4], f64);
+
+fn solve_design<const N: usize, const W: usize>(
+    obs: &[Observation],
+    design: &Design,
+) -> Result<Option<Solution>, String> {
+    let physical = design.physical();
+    let mut r = [[0.0; W]; N];
+    // Unit prior rows already form a diagonal triangular factor.
+    for (i, row) in r.iter_mut().enumerate().skip(physical) {
+        row[i] = 1.0;
+    }
+    let mut count = 0;
+    for o in obs {
+        if let Some(row) = design.row::<W>(o)? {
+            qr_row(&mut r, row);
+            count += 1;
+        }
     }
     if !r.iter().flatten().all(|v| v.is_finite()) {
         return Err("nonfinite receiver QR factorization".into());
@@ -1200,22 +1207,29 @@ pub fn solve(
     if count < physical {
         return Ok(None);
     }
-    for i in 0..n {
-        let col_norm = r[..=i].iter().fold(0.0_f64, |norm, row| norm.hypot(row[i]));
-        if !col_norm.is_finite() {
-            return Err("nonfinite receiver QR column norm".into());
+    for i in 0..N {
+        // Scale the column by its largest entry before checking relative
+        // rank; no overflow or underflow in the threshold.
+        let scale = r[..=i].iter().map(|row| row[i].abs()).fold(0.0, f64::max);
+        if scale == 0.0 {
+            return Ok(None);
         }
-        if col_norm == 0.0 || r[i][i].abs() < 1e-13 * col_norm {
+        let norm = r[..=i]
+            .iter()
+            .map(|row| (row[i] / scale).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if (r[i][i] / scale).abs() < 1e-13 * norm {
             return Ok(None);
         }
     }
-    let mut x = [0.0; MAX_COLUMNS];
-    for i in (0..n).rev() {
-        x[i] = (r[i][MAX_COLUMNS] - (i + 1..n).map(|j| r[i][j] * x[j]).sum::<f64>()) / r[i][i];
+    let mut x = [0.0; N];
+    for i in (0..N).rev() {
+        x[i] = (r[i][W - 1] - (i + 1..N).map(|j| r[i][j] * x[j]).sum::<f64>()) / r[i][i];
     }
     // Covariance is R^-1 R^-T; its clock diagonal is ||R^-T e0||².
-    let mut inverse_row = [0.0; MAX_COLUMNS];
-    for i in 0..n {
+    let mut inverse_row = [0.0; N];
+    for i in 0..N {
         inverse_row[i] = (f64::from(u8::from(i == 0))
             - (0..i).map(|j| r[j][i] * inverse_row[j]).sum::<f64>())
             / r[i][i];
@@ -1226,5 +1240,38 @@ pub fn solve(
         Ok(Some((result, var)))
     } else {
         Err("nonfinite or unrepresentable receiver solution covariance".into())
+    }
+}
+
+/// Solve the generalized least-squares observation model.
+///
+/// Diagonal independent noise and two shared Gaussian zenith atmosphere
+/// modes are modeled with an augmented QR solve and Gaussian priors.
+/// A zero prior sigma disables the mode rather than creating infinite weight.
+/// Insufficient or rank-deficient geometry produces no solution.
+///
+/// # Errors
+/// Invalid observation/prior or unrepresentable numerical solution.
+pub fn solve(
+    obs: &[Observation],
+    position: bool,
+    rate: bool,
+    shared_sigma: [f64; 2],
+) -> Result<Option<Solution>, String> {
+    if shared_sigma.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return Err("invalid shared receiver prior".into());
+    }
+    let design = Design {
+        position,
+        rate,
+        shared_sigma,
+    };
+    match design.physical() + shared_sigma.iter().filter(|&&v| v > 0.0).count() {
+        1 => solve_design::<1, 2>(obs, &design),
+        2 => solve_design::<2, 3>(obs, &design),
+        3 => solve_design::<3, 4>(obs, &design),
+        4 => solve_design::<4, 5>(obs, &design),
+        5 => solve_design::<5, 6>(obs, &design),
+        _ => solve_design::<6, 7>(obs, &design),
     }
 }
